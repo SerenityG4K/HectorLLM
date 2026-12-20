@@ -39,6 +39,16 @@ pub fn launch(staged: &Path, install: &Path) -> Result<(), String> {
         return Err("Cette copie d'HectorLLM n'est pas une version installée : mettez-la à jour depuis les sources.".into());
     }
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    // Copies laissées par les mises à jour précédentes (35 Mo chacune) : effacées, sauf
+    // celle qui tournerait encore.
+    if let Ok(dir) = std::fs::read_dir(std::env::temp_dir()) {
+        for e in dir.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.starts_with("hectorllm-update-") && name.ends_with(".exe") {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
     let helper = std::env::temp_dir().join(format!("hectorllm-update-{}.exe", std::process::id()));
     std::fs::copy(&exe, &helper).map_err(|e| format!("Copie de l'outil de mise à jour impossible : {e}"))?;
     let _ = std::fs::remove_file(log_path());
