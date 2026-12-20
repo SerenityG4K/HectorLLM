@@ -1,0 +1,13 @@
+[package]
+name = "hector-computer"
+description = "Contrôle de l'ordinateur d'Hector Code : lien avec le serveur (requêtes, état, arrêt), exécution sur le trait natif de hector-core, pastille"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+hector-core.workspace = true
+egui.workspace = true
+serde_json.workspace = true
+parking_lot.workspace = true

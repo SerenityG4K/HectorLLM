@@ -1,0 +1,6 @@
+[
+  { "id": 1, "title": "Acheter du pain", "done": true, "createdAt": "2026-09-01" },
+  { "id": 2, "title": "Réparer le vélo", "done": false, "createdAt": "2026-09-03" },
+  { "id": 3, "title": "Écrire à la mairie", "done": false, "createdAt": "2026-09-10" },
+  { "id": 4, "title": "Payer la facture d’électricité", "done": true, "createdAt": "2026-09-12" }
+]

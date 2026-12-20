@@ -1,0 +1,82 @@
+# Client natif de HectorLLM (Rust + egui). Il remplace la coquille Electron et
+# l'interface React : le serveur Node (../server) reste inchangé, le client lui
+# parle en HTTP (REST + SSE) sur 127.0.0.1.
+#
+# Un crate par domaine : chacun se compile seul (`cargo check -p hector-chat`),
+# ce qui garde les temps de compilation courts et les responsabilités nettes.
+
+[workspace]
+resolver = "3"
+members = ["core", "chat", "settings", "code-model", "code-transcript", "code", "gateway", "browser", "terminal", "computer", "app"]
+default-members = ["app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "MIT"
+
+[workspace.dependencies]
+hector-core = { path = "core" }
+hector-chat = { path = "chat" }
+hector-settings = { path = "settings" }
+hector-code = { path = "code" }
+hector-code-model = { path = "code-model" }
+hector-code-transcript = { path = "code-transcript" }
+hector-gateway = { path = "gateway" }
+hector-browser = { path = "browser" }
+hector-terminal = { path = "terminal" }
+hector-computer = { path = "computer" }
+
+egui = "0.37"
+eframe = { version = "0.37", default-features = false, features = ["glow", "wgpu", "accesskit", "default_fonts", "clipboard", "links"] }
+egui_extras = { version = "0.37", default-features = false, features = ["svg", "image"] }
+egui_kittest = { version = "0.37", features = ["eframe", "wgpu", "snapshot"] }
+
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+pulldown-cmark = { version = "0.13", default-features = false }
+syntect = { version = "5.3", default-features = false, features = ["default-fancy"] }
+two-face = { version = "0.5", default-features = false, features = ["syntect-fancy"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
+base64 = "0.22"
+rfd = { version = "0.17", default-features = false, features = ["common-controls-v6"] }
+opener = { version = "0.8", features = ["reveal"] }
+parking_lot = "0.12"
+time = { version = "0.3", features = ["local-offset", "formatting", "parsing", "macros"] }
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_Dwm",
+    "Win32_Storage_Xps",
+    # Contrôle de l'ordinateur (app/src/platform/) : entrées, DPI par écran, presse-papiers,
+    # crochet clavier, paquets des applis du Store.
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_HiDpi",
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
+    "Win32_System_LibraryLoader",
+    "Win32_Storage_Packaging_Appx",
+] }
+winresource = "0.1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+strip = "symbols"
+panic = "unwind"
+
+# L'interface et la coloration syntaxique restent fluides même en développement.
+[profile.dev.package."*"]
+opt-level = 2
+
+# Dessin de la grille du terminal (milliers de cellules par image) : fluide aussi en
+# développement, comme les dépendances.
+[profile.dev.package.hector-terminal]
+opt-level = 2

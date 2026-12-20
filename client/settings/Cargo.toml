@@ -1,0 +1,17 @@
+[package]
+name = "hector-settings"
+description = "Réglages de HectorLLM (fournisseurs, confidentialité et mémoire, outils, Hector Code) et assistant de premier démarrage"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+hector-core.workspace = true
+# Routes d'Hector Code des réglages (serveurs MCP et de langage) : client typé partagé.
+hector-code-model.workspace = true
+egui.workspace = true
+serde_json.workspace = true
+# Contrôle des « matcher » de hooks (expressions régulières façon JavaScript :
+# anticipations et références arrière comprises). Déjà présent via syntect.
+fancy-regex = "0.16"

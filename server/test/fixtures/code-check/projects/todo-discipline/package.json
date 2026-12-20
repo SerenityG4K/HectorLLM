@@ -1,0 +1,10 @@
+{
+  "name": "mini-facture",
+  "version": "0.2.0",
+  "description": "Factures texte avec des montants en centimes, sans dépendance.",
+  "main": "src/invoice.js",
+  "scripts": {
+    "test": "node test.js"
+  },
+  "license": "MIT"
+}

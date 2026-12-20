@@ -1,0 +1,10 @@
+{
+  "name": "petites-stats",
+  "version": "1.2.0",
+  "description": "Statistiques descriptives sur des listes de nombres, sans dépendance.",
+  "main": "src/index.js",
+  "scripts": {
+    "test": "node test.js"
+  },
+  "license": "MIT"
+}

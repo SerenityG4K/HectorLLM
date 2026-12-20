@@ -1,0 +1,11 @@
+{
+  "name": "frais-de-port",
+  "version": "2.7.0",
+  "description": "Calcul des frais de port de la boutique (module historique partagé avec la caisse).",
+  "main": "src/shipping.js",
+  "scripts": {
+    "test": "node test.js"
+  },
+  "license": "UNLICENSED",
+  "private": true
+}

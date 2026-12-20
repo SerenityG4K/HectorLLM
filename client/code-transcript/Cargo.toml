@@ -1,0 +1,20 @@
+[package]
+name = "hector-code-transcript"
+description = "Hector Code : rendu de la transcription (messages, blocs d'outils, diffs) et des demandes (permissions, questions, plan)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+hector-core.workspace = true
+hector-code-model.workspace = true
+egui.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# Images jointes aux demandes (data URL).
+base64.workspace = true
+# Date complète au survol d'une demande.
+time.workspace = true
+# Sorties d'outils (codes de sortie, identifiants de shells…) : moteur pur Rust.
+regex = "1"

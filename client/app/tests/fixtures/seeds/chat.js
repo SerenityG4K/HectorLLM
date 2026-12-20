@@ -1,0 +1,96 @@
+'use strict'
+// Complément « chat » du serveur de test (scénario demo+chat) : taille de contexte
+// du modèle de test, une discussion clôturée, une discussion avec l'activité des
+// outils (sources web, météo, fichiers, image, erreur, appel interrompu) et une
+// galerie de tous les widgets, construits par les vrais outils du serveur à
+// partir de server/test/widget-fixtures.js.
+
+const zlib = require('node:zlib')
+
+// PNG en mémoire (dégradé), sans dépendance : en-tête, IHDR, IDAT, IEND.
+function crc32(buf) {
+  let c = ~0
+  for (const b of buf) {
+    c ^= b
+    for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (0xedb88320 & -(c & 1))
+  }
+  return ~c >>> 0
+}
+function chunk(type, data) {
+  const len = Buffer.alloc(4)
+  len.writeUInt32BE(data.length)
+  const body = Buffer.concat([Buffer.from(type, 'ascii'), data])
+  const crc = Buffer.alloc(4)
+  crc.writeUInt32BE(crc32(body))
+  return Buffer.concat([len, body, crc])
+}
+function png(width, height) {
+  const ihdr = Buffer.alloc(13)
+  ihdr.writeUInt32BE(width, 0)
+  ihdr.writeUInt32BE(height, 4)
+  ihdr[8] = 8 // profondeur
+  ihdr[9] = 2 // RVB
+  const raw = Buffer.alloc((width * 3 + 1) * height)
+  for (let y = 0; y < height; y++) {
+    const row = y * (width * 3 + 1)
+    for (let x = 0; x < width; x++) {
+      const i = row + 1 + x * 3
+      raw[i] = 224 - Math.round((x / width) * 120)
+      raw[i + 1] = 175 - Math.round((y / height) * 90)
+      raw[i + 2] = 160
+    }
+  }
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))])
+}
+
+module.exports = (ctx) => {
+  const { app, conversations } = ctx
+  const { registry, validateArguments } = ctx.requireServer('utils/tools')
+  const { saveArtifact } = ctx.requireServer('utils/tools/storage')
+  const fixtures = ctx.requireServer('test/widget-fixtures')
+
+  // « panne » dans le message : le fournisseur répond par une erreur HTTP.
+  app.post('/fake/v1/chat/completions', (req, res, next) => {
+    if (!/panne/i.test(ctx.lastUserText(req.body?.messages))) return next()
+    res.status(500).json({ error: { message: 'Panne simulée du fournisseur.' } })
+  })
+
+  // API native de LM Studio : taille de contexte du modèle de test.
+  app.get('/fake/api/v0/models', (_req, res) => res.json({ data: ctx.MODELS.map((id) => ({ id, max_context_length: 32768, loaded_context_length: 32768 })) }))
+
+  // --- Discussion clôturée ---
+  conversations.createConversation({ id: 'c-close', title: 'Discussion clôturée', providerId: 'lmstudio', model: 'modele-test' })
+  conversations.addMessage({ id: 'c-close_m1', conversationId: 'c-close', role: 'user', content: 'Dernière question ?' })
+  conversations.addMessage({ id: 'c-close_m2', conversationId: 'c-close', role: 'assistant', content: 'Dernière réponse avant la clôture.' })
+  conversations.closeConversation('c-close')
+
+  // --- Activité des outils ---
+  conversations.createConversation({ id: 'c-tools', title: 'Météo et sources', providerId: 'lmstudio', model: 'modele-test' })
+  const image = png(320, 160)
+  conversations.addMessage({ id: 'c-tools_m1', conversationId: 'c-tools', role: 'user', content: 'Quel temps fait-il à Lyon ? Voici une capture.', attachments: [{ name: 'capture.png', type: 'image/png', dataUrl: 'data:image/png;base64,' + image.toString('base64') }] })
+  conversations.addMessage({ id: 'c-tools_m2', conversationId: 'c-tools', role: 'assistant', content: 'Il fait **doux** à Lyon cette semaine ; les sources sont ci-dessus.' })
+  const report = saveArtifact('c-tools', 'rapport.md', '# Rapport\n\nContenu de démonstration.\n')
+  const picture = saveArtifact('c-tools', 'graphique.png', image)
+  conversations.updateMessageTools('c-tools', 'c-tools_m2', [
+    { id: 't-web', name: 'web_search', label: 'Recherche sur le Web', status: 'success', arguments: { query: 'météo Lyon' }, result: { results: [{ title: 'Prévisions pour Lyon', url: 'https://example.org/meteo/lyon', snippet: 'Temps doux et ensoleillé.' }, { title: 'Normales saisonnières', url: 'https://example.org/normales', snippet: '' }] } },
+    { id: 't-weather', name: 'weather', label: 'Météo', status: 'success', arguments: { query: 'Lyon' }, result: { timezone: 'Europe/Paris', current: { time: '2026-12-05T14:00', temperature_2m: 12.4, wind_speed_10m: 9, relative_humidity_2m: 71 }, daily: { time: ['2026-12-05', '2026-12-06'], temperature_2m_min: [6.1, 5.2], temperature_2m_max: [13, 11.5], precipitation_probability_max: [10, 40] } } },
+    { id: 't-files', name: 'present_files', label: 'Fichiers disponibles', status: 'success', result: { files: [report] } },
+    { id: 't-image', name: 'plot', label: 'Image produite', status: 'success', result: { image: picture } },
+    { id: 't-fail', name: 'web_fetch', label: 'Lecture d’une page', status: 'error', arguments: { url: 'https://example.org/indisponible' }, error: 'La page ne répond pas.' },
+    { id: 't-stop', name: 'web_fetch', label: 'Lecture interrompue', status: 'running', arguments: { url: 'https://example.org/long' } },
+  ], [])
+  conversations.setTokenCount('c-tools', 9876)
+
+  // --- Galerie des widgets (dans l'ordre des fixtures) ---
+  conversations.createConversation({ id: 'c-widgets', title: 'Galerie des widgets', providerId: 'lmstudio', model: 'modele-test' })
+  conversations.addMessage({ id: 'c-widgets_m0', conversationId: 'c-widgets', role: 'user', content: 'Montre-moi tous les widgets.' })
+  for (const [name, args] of Object.entries(fixtures)) {
+    const t = registry.find((x) => x.name === name)
+    if (!t) continue
+    const id = 'w-' + name
+    conversations.addMessage({ id, conversationId: 'c-widgets', role: 'assistant', content: '' })
+    conversations.updateMessageTools('c-widgets', id, [{ id, name, label: t.label, status: 'success', result: t.execute(validateArguments(t, args), { state: { designRead: true } }) }], [])
+  }
+  conversations.addMessage({ id: 'w-research', conversationId: 'c-widgets', role: 'assistant', content: '' })
+  conversations.updateMessageTools('c-widgets', 'w-research', [{ id: 'w-research', name: 'suggest_research', label: 'Recherche approfondie', status: 'success', result: { widget: { type: 'research', title: 'Recherche approfondie', topic: 'Démonstration locale', scope: 'Validation du lancement et de l’annulation.' } } }], [])
+}

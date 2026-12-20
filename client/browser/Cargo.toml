@@ -1,0 +1,20 @@
+[package]
+name = "hector-browser"
+description = "Navigateur intégré d'Hector Code : panneau (onglets, barre d'adresse), vues WebView2 (wry) et protocole hôte du serveur"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+hector-core.workspace = true
+egui.workspace = true
+serde_json.workspace = true
+# Poignée de la fenêtre native qui reçoit les vues (même version que wry et eframe).
+raw-window-handle = "0.6"
+
+# Vues WebView2 (Windows) : pur Rust, aucune dépendance C/C++. Ailleurs, le navigateur
+# est indisponible (le panneau l'explique, le serveur utilise Edge sans fenêtre).
+[target.'cfg(windows)'.dependencies]
+# `os-webview` : `webview_version` (les dépendances GTK de cette fonction sont propres à Linux).
+wry = { version = "0.58", default-features = false, features = ["os-webview"] }

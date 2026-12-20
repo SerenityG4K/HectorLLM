@@ -1,0 +1,25 @@
+{
+  "name": "hector-llm",
+  "version": "0.1.0",
+  "description": "Interface de chat desktop pour LLM locaux — client natif Rust (egui) + serveur Express local (archi inspirée d'AnythingLLM & Claude Desktop)",
+  "author": "HectorLLM contributors",
+  "license": "MIT",
+  "private": true,
+  "workspaces": [
+    "server"
+  ],
+  "scripts": {
+    "dev": "concurrently -k -n server,client -c green,magenta \"npm:dev:server\" \"npm:dev:client\"",
+    "dev:server": "node --watch server/index.js",
+    "dev:client": "wait-on tcp:127.0.0.1:3001 && cargo run --manifest-path client/Cargo.toml",
+    "build": "cargo build --release --manifest-path client/Cargo.toml",
+    "start": "cargo run --release --manifest-path client/Cargo.toml",
+    "test": "npm --workspace server test && npm run test:client",
+    "test:client": "cargo test --manifest-path client/Cargo.toml --workspace",
+    "package": "powershell -NoProfile -ExecutionPolicy Bypass -File client/scripts/package.ps1"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.0",
+    "wait-on": "^8.0.1"
+  }
+}

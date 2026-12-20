@@ -1,0 +1,56 @@
+[package]
+name = "hectorllm"
+description = "HectorLLM — client natif (egui) du serveur local"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "HectorLLM"
+path = "src/main.rs"
+
+[dependencies]
+hector-core.workspace = true
+hector-chat.workspace = true
+hector-settings.workspace = true
+hector-code.workspace = true
+hector-gateway.workspace = true
+hector-browser.workspace = true
+# Contrôle de l'ordinateur : lien avec le serveur et pastille (natif dans src/platform/).
+hector-computer.workspace = true
+parking_lot.workspace = true
+egui.workspace = true
+eframe.workspace = true
+egui_extras.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+image.workspace = true
+rfd.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
+# Contrôle de l'ordinateur (src/platform/) : UI Automation et Shell (COM). Déjà dans
+# Cargo.lock (0.62.2, utilisé par wry, accesskit et gpu-allocator) : rien à télécharger.
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Ole",
+    "Win32_System_Variant",
+    "Win32_UI_Accessibility",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+egui_kittest.workspace = true
+# tests/code_model.rs : magasin d'Hector Code piloté contre le vrai serveur.
+hector-code-model.workspace = true
+# tests/ui_code_transcript.rs : transcription et demandes rendues hors écran.
+hector-code-transcript.workspace = true
+# tests/ui_terminal.rs : panneau du terminal simulé (événements injectés, saisie relevée).
+hector-terminal.workspace = true
+
+[build-dependencies]
+winresource.workspace = true

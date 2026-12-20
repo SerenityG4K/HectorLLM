@@ -1,0 +1,12 @@
+[package]
+name = "hector-gateway"
+description = "Passerelle MCP de l'orchestrateur : les agents extérieurs se branchent au client, qui relaie au serveur"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+hector-core.workspace = true
+serde_json.workspace = true
+parking_lot.workspace = true

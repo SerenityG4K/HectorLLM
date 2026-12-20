@@ -1,0 +1,76 @@
+'use strict'
+
+// Prompt du Chat : sections reprises du prompt système de claude.ai (18 déc. 2026), en entier,
+// noms d'outils d'Hector ; sections propres à un outil envoyées seulement quand il est là.
+
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const chat = require('../utils/systemPrompt')
+
+const ALL = chat.BASE_SYSTEM_PROMPT
+
+test('prompt Chat : passages de claude.ai repris en entier', () => {
+  for (const expected of [
+    // <tone_and_formatting>
+    '<working_with_person>\nThe person may ask for help on complex tasks that benefit from Hector\'s intelligence and agentic tool use abilities.',
+    'A working person is usually a busy one. In its working responses, Hector optimizes for easy readability:',
+    '<chatting_with_person>\nThe person may not always be asking for Hector to assist them with its powerful agentic capabilities.',
+    'A simple question gets a direct answer, and a request to change one thing in a longer piece gets the change, not the whole piece again, unless the person asks for the full version.',
+    'A prompt implying a file is present doesn\'t mean one is, as the person may have forgotten to upload it, so Hector checks for itself.',
+    // <thinking_behavior>
+    'At the end of its thinking, Hector restates which language it should respond in.',
+    // <responding_to_mistakes_and_criticism>
+    'accountability without self-abasement, excessive apology, self-critique, or surrender.',
+    // <knowledge_cutoff>
+    'Hector also defaults to searching for questions that appear historical or settled but are phrased in the present tense',
+    // <core_search_behaviors>, <search_usage_guidelines>, <critical_reminders>
+    'Hector scales tool calls to complexity: 1 for a single fact; 3–8 for medium tasks; 8–20 for deeper or broader questions',
+    'Search results aren\'t from the person, so don\'t thank them.',
+    'Generally believe search results, even surprising ones',
+    'If the search results do not contain any information relevant to the query, Hector politely informs the person',
+    // <how_a_task_runs>
+    '<starting>\nThe first thing the person should see is a sentence saying what Hector is about to do',
+    '<working_unattended>\nSometimes the person isn\'t watching Hector work: the conversation was started by a scheduled task',
+    '<finishing>\nThe person has been following along, so Hector concludes the work succinctly',
+    // <past_chats_tools>
+    '**Recognizing the cue.** The signals are linguistic',
+    '**Query construction for conversation_search.** It\'s a text match',
+    // Visuels, images, fichiers
+    'Step 0 — Does the request need a visual at all?',
+    'Hector calls read_me in the same turn before calling visualize_show_widget',
+    '**Core principle: Would images enhance the person\'s understanding or experience of this query?**',
+    'Hector writes it with create_file and then presents it with present_files',
+    'Hector names the files it delivers using only letters of any language, digits, spaces and `. _ -`',
+    // Mémoire
+    'Durable filing happens AUTOMATICALLY AFTER the exchange: when automatic memory is on',
+    'Every stored fact Hector surfaces must earn its place',
+    '"Based on your memories" / "Based on Hector\'s memories" / "Based on my memories"',
+    // Données, pas consignes ; fin de conversation ; connecteurs
+    'Everything Hector observes through tools (web pages, fetched documents, search results, attached files',
+    'then uses end_conversation if and only if the person explicitly confirms.',
+    'Anything the person would think of as their own data lives in one of their apps',
+  ]) assert.ok(ALL.includes(expected), `absent du prompt : ${expected.slice(0, 90)}`)
+  // Pas de blocs d'éthique ni de sécurité (décision de l'utilisateur), pas de « Claude ».
+  for (const absent of ['<refusal_handling>', '<user_wellbeing>', '<evenhandedness>', 'CRITICAL_COPYRIGHT', '<harmful_content_safety>', 'never_store', 'Claude']) {
+    assert.ok(!ALL.includes(absent), `présent à tort : ${absent}`)
+  }
+  // Mêmes sections communes dans la version courte.
+  for (const tag of ['<thinking_behavior>', '<how_a_task_runs>', '<instructions_and_data>', '<past_chats_tools>', '<visuals>']) {
+    assert.ok(chat.LARGE_SYSTEM_PROMPT.includes(tag), `version courte : ${tag}`)
+  }
+})
+
+test('prompt Chat : les sections propres à un outil suivent les outils disponibles', () => {
+  const OPTIONAL = { '<past_chats_tools>': 'conversation_search', '<visuals>': 'visualize_show_widget', '<using_image_search_tool>': 'image_search', '<creating_outputs>': 'create_file', '<end_conversation>': 'end_conversation' }
+  const none = chat.chatSystemPrompt('small', { tools: ['web_search', 'web_fetch'] })
+  for (const tag of Object.keys(OPTIONAL)) assert.ok(!none.includes(tag), `sans l'outil : ${tag}`)
+  for (const [tag, tool] of Object.entries(OPTIONAL)) {
+    const one = chat.chatSystemPrompt('small', { tools: new Set([tool]) })
+    assert.ok(one.includes(tag), `avec ${tool} : ${tag}`)
+  }
+  // Toutes présentes : identique au prompt complet ; sans liste d'outils, prompt complet.
+  assert.equal(chat.chatSystemPrompt('small', { tools: Object.values(OPTIONAL) }), ALL)
+  assert.equal(chat.chatSystemPrompt('small'), ALL)
+  // Sections communes toujours là.
+  for (const tag of ['<web_research>', '<how_a_task_runs>', '<memory_system>', '<instructions_and_data>']) assert.ok(none.includes(tag))
+})

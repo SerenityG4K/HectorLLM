@@ -1,0 +1,12 @@
+node_modules/
+**/node_modules/
+release/
+.data/
+*.log
+.DS_Store
+.env
+.env.local
+client/target/
+# Graphe de code et réglages locaux des outils (propres à cette machine).
+graphify-out/
+.claude/

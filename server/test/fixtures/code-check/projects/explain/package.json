@@ -1,0 +1,10 @@
+{
+  "name": "api-inscription",
+  "version": "0.4.0",
+  "description": "API HTTP minimale d'inscription, sans dépendance.",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js"
+  },
+  "license": "MIT"
+}

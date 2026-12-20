@@ -1,0 +1,15 @@
+[package]
+name = "hector-code-model"
+description = "Hector Code : état des sessions, réducteur d'événements, API et flux SSE (sans interface)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+hector-core.workspace = true
+egui.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# Analyse des sorties d'outils (format.rs) : moteur d'expressions régulières pur Rust.
+regex = "1"
