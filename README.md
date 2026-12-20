@@ -1,731 +1,721 @@
 # HectorLLM
 
-Interface de chat **desktop** pour vos **LLM locaux** : un **client natif Rust
-(egui)** au-dessus d'un **serveur local Node/Express** (architecture inspirée
-d'AnythingLLM et de l'esprit local-first de **Claude Desktop**), avec **Hector
-Code**, un agent de programmation à la Claude Code qui travaille dans vos dossiers.
-Fonctionne avec **Ollama**, **LM Studio** et **llama.cpp** (et tout serveur compatible OpenAI) ;
-les API cloud (**Claude**, **GPT**, **Gemini**) sont optionnelles, et votre
-**abonnement Claude** s'utilise dans Hector Code via le Claude Code officiel.
-Conversations et mémoire restent locales. Les outils web et les fournisseurs cloud
-sont optionnels : lorsqu'ils sont utilisés, leurs requêtes quittent la machine.
+A **desktop** chat interface for your **local LLMs**: a **native Rust (egui) client**
+on top of a **local Node/Express server** (an architecture inspired by AnythingLLM
+and by the local-first spirit of **Claude Desktop**), with **Hector Code**, a
+Claude Code–style programming agent that works in your folders.
+It works with **Ollama**, **LM Studio** and **llama.cpp** (and any OpenAI-compatible
+server); the cloud APIs (**Claude**, **GPT**, **Gemini**) are optional, and your
+**Claude subscription** can be used in Hector Code through the official Claude Code.
+Conversations and memory stay local. Web tools and cloud providers are optional:
+when they are used, their requests leave the machine.
+
+The interface is in French: this README gives each label as it appears in the app,
+with its meaning in English.
 
 ![stack](https://img.shields.io/badge/Rust-egui_0.37-B7410E) ![stack](https://img.shields.io/badge/Express-4-000000) ![stack](https://img.shields.io/badge/SQLite-better--sqlite3-003B57)
 
 ## Architecture
 
 ```
-client/ (Rust + egui, HectorLLM.exe)  ──REST + SSE──▶  server/ (Express + SQLite)  ──▶  LLM local
-        └── lance « node server/index.js » (job Windows) ou se branche sur :3001
+client/ (Rust + egui, HectorLLM.exe)  ──REST + SSE──▶  server/ (Express + SQLite)  ──▶  local LLM
+        └── starts "node server/index.js" (Windows job) or attaches to :3001
 ```
 
-- **`client/`** — application native (workspace Cargo, egui 0.37) : un crate par
-  domaine (`core`, `chat`, `settings`, `code-model`, `code-transcript`, `code`, `gateway`, `app`).
-  Elle démarre le serveur sans console et l'arrête avec elle, ou se branche sur un
-  serveur déjà lancé (développement). Conventions et tests : **[client/AGENTS.md](client/AGENTS.md)**.
-- **`server/`** — Express : providers en **classes**, persistance **SQLite**,
-  endpoints REST/SSE. Lançable seul (`node server/index.js`).
+- **`client/`** — the native application (Cargo workspace, egui 0.37): one crate per
+  domain (`core`, `chat`, `settings`, `code-model`, `code-transcript`, `code`, `gateway`, `app`).
+  It starts the server without a console window and stops it when it exits, or attaches
+  to a server that is already running (development). Conventions and tests:
+  **[client/AGENTS.md](client/AGENTS.md)** (in French).
+- **`server/`** — Express: providers as **classes**, **SQLite** persistence,
+  REST/SSE endpoints. It can run on its own (`node server/index.js`).
 
-## Démarrage rapide
+## Quick start
 
-Prérequis : **Node.js 22+** et **Rust** (toolchain MSVC sous Windows).
+Requirements: **Node.js 22+** and **Rust** (MSVC toolchain on Windows).
 
 ```bash
-# 1. Installer les dépendances du serveur (monorepo npm workspaces)
+# 1. Install the server dependencies (npm workspaces monorepo)
 npm install
 
-# 2. Lancer un serveur LLM local, par exemple :
-#    Ollama    -> ollama serve   (puis: ollama pull llama3.2)
-#    LM Studio -> onglet "Local Server" > Start   (http://127.0.0.1:1234)
+# 2. Start a local LLM server, for example:
+#    Ollama    -> ollama serve   (then: ollama pull llama3.2)
+#    LM Studio -> "Local Server" tab > Start   (http://127.0.0.1:1234)
 
-# 3. Développement : serveur en mode --watch + client natif
+# 3. Development: server in --watch mode + native client
 npm run dev
-#    ou seulement le client (il démarre lui-même le serveur) :
+#    or only the client (it starts the server itself):
 npm start
 ```
 
-Au premier lancement, un assistant configure le premier **fournisseur** et le
-**modèle**. Tout se règle ensuite dans ⚙ **Réglages** (zone utilisateur, en bas
-de la barre latérale).
+On first launch, an assistant sets up the first **provider** and **model**. Everything
+else is set in ⚙ **Réglages** (Settings), from the user area at the bottom of the
+sidebar.
 
 ## Build / distribution
 
 ```bash
-npm run build     # client en mode release (client/target/release/HectorLLM.exe)
-npm run package   # release\HectorLLM\ : HectorLLM.exe + node.exe + server\ (dépendances de production)
-npm test          # tests du serveur puis du client (unitaires + interface hors écran)
+npm run build     # client in release mode (client/target/release/HectorLLM.exe)
+npm run package   # release\HectorLLM\: HectorLLM.exe + node.exe + server\ (production dependencies)
+npm test          # server tests, then client tests (unit + off-screen interface)
 ```
 
-Les données restent dans `~/.hectorllm` (ou `HECTOR_DATA_DIR`). Les préférences
-de l'interface (mode Chat/Code, taille de la fenêtre…) sont dans
-`%APPDATA%\HectorLLM\client.json`. Variables utiles : `HECTOR_PORT` (port du
-serveur, 3001 par défaut), `HECTOR_NODE` et `HECTOR_SERVER_DIR` (emplacements
-imposés de Node et du serveur).
+Data stays in `~/.hectorllm` (or `HECTOR_DATA_DIR`). Interface preferences (Chat/Code
+mode, window size…) are in `%APPDATA%\HectorLLM\client.json`. Useful variables:
+`HECTOR_PORT` (server port, 3001 by default), `HECTOR_NODE` and `HECTOR_SERVER_DIR`
+(forced locations of Node and of the server).
 
-### Installer et mettre à jour
+### Install and update
 
-Les versions sont publiées sur GitHub, dans
+Versions are published on GitHub, under
 [Releases](https://github.com/SerenityG4K/HectorLLM/releases).
 
-- **Installer :** décompressez `HectorLLM-<version>-windows-x64.zip` où vous voulez, puis
-  lancez `HectorLLM\HectorLLM.exe`. Node.js est fourni avec l'archive.
-- **Mettre à jour :** passez par **Réglages › Mises à jour**. HectorLLM demande à GitHub sa
-  dernière version, au démarrage et au plus une fois toutes les 12 heures. Seule cette
-  question part ; la recherche se désactive dans le même onglet.
-  - Une mise à jour se télécharge, puis son empreinte SHA-256 est vérifiée.
-  - « Redémarrer et mettre à jour » ferme l'application, remplace ses fichiers et la
-    relance.
-  - L'ancienne version reste dans `HectorLLM\.previous\`. Si le remplacement échoue, elle
-    est remise en place et relancée.
-  - Vos données (`~/.hectorllm`) ne sont jamais touchées.
-- **Copie compilée depuis les sources :** elle est seulement prévenue d'une nouvelle
-  version. Elle se met à jour par le dépôt.
+- **Install:** unzip `HectorLLM-<version>-windows-x64.zip` wherever you like, then run
+  `HectorLLM\HectorLLM.exe`. Node.js ships with the archive.
+- **Update:** go to **Réglages › Mises à jour** (Settings › Updates). HectorLLM asks
+  GitHub for its latest version at startup, at most once every 12 hours. Only that
+  question is sent; the check can be turned off in the same tab.
+  - An update is downloaded, then its SHA-256 fingerprint is checked.
+  - « Redémarrer et mettre à jour » (Restart and update) closes the application,
+    replaces its files and starts it again.
+  - The previous version stays in `HectorLLM\.previous\`. If the replacement fails, it
+    is put back in place and started again.
+  - Your data (`~/.hectorllm`) is never touched.
+- **A copy built from source** is only told that a new version exists. It is updated
+  through the repository.
 
-### Publier une version
+### Publish a version
 
-1. Mettez la même version dans `client/Cargo.toml`, `package.json` et
+1. Put the same version in `client/Cargo.toml`, `package.json` and
    `server/package.json`.
-2. Validez vos changements.
-3. Lancez :
+2. Commit your changes.
+3. Run:
 
    ```powershell
    powershell -ExecutionPolicy Bypass -File client\scripts\release.ps1
    ```
 
-Le script :
-- construit le paquet (dans `client\target\package`, sans toucher à l'application en cours) ;
-- crée l'étiquette `v<version>` ;
-- publie la version GitHub avec l'archive et son empreinte (`.sha256`), en passant par `gh`.
+The script:
+- builds the package (in `client\target\package`, without touching the running
+  application);
+- creates the `v<version>` tag;
+- publishes the GitHub release with the archive and its fingerprint (`.sha256`),
+  through `gh`.
 
-## Fonctionnalités
+## Features
 
-- 💬 Chat en **streaming SSE** token par token, avec bouton **Stop**.
-- 🔌 **Multi-providers locaux** (Ollama, LM Studio, llama.cpp) — providers en classes, extensible.
-- 🗂️ Conversations multiples, persistées en **SQLite** côté serveur.
-- 🎨 Rendu **Markdown** + coloration syntaxique.
-- ⚡ **Discussions en parallèle** : chaque discussion répond pour son compte, et la
-  barre latérale signale celles qui travaillent. Pendant une réponse, un nouveau
-  message prend la **file d'attente** de sa discussion et part à la fin du tour —
-  ou tout de suite avec « Envoyer maintenant ». Dans une session Hector Code, le
-  même bouton glisse le message **dans** le tour en cours : Hector le reçoit à son
-  prochain appel, sans attendre la fin de sa réponse.
-- ↩️ **Répondre à une partie d'un message** (chat et Hector Code) : sélectionnez un
-  passage, puis faites un clic droit dessus et choisissez « Joindre comme contexte »
-  (le même bouton apparaît aussi dans les actions du message ; le menu propose aussi
-  « Copier »). L'extrait se joint comme contexte, en carte au-dessus de la zone de
-  saisie (la croix le retire, plusieurs extraits peuvent se joindre). Il part avec votre question, que le
-  modèle lit comme une réponse à ce passage, et la bulle le remontre en carte. Dans
-  Hector Code, une commande « / », « ! » ou « # » part seule : l'extrait attend la
-  demande suivante.
-- 🔒 Renderer sandboxé ; tout le trafic LLM passe par le serveur local.
-- 🛠️ Outils exécutables par le modèle : recherche web, lecture de pages,
-  lecture/recherche mémoire, ajout, correction et suppression de souvenirs.
-  Chaque appel apparaît dans le chat, avec son résultat ou son erreur.
-- 🧑‍💻 **Hector Code** : agent de programmation dans vos dossiers (lecture,
-  modification, shell, recherche, web, tâches, sous-agents), modes de permission,
-  retour en arrière, avec le modèle de votre choix ou votre abonnement Claude.
-- ☁️ **Fournisseurs cloud** optionnels : API Anthropic (Claude), OpenAI (GPT),
-  Google Gemini, avec clés stockées localement et jamais renvoyées à l'interface.
-- 🎛️ **Aucune intervention sur l'inférence** par défaut : HectorLLM n'impose ni
-  température ni longueur de réponse ; le serveur du modèle décide.
+- 💬 Chat **streamed over SSE** token by token, with a **Stop** button.
+- 🔌 **Multiple local providers** (Ollama, LM Studio, llama.cpp) — providers as classes,
+  extensible.
+- 🗂️ Multiple conversations, persisted in **SQLite** on the server.
+- 🎨 **Markdown** rendering + syntax highlighting.
+- ⚡ **Parallel conversations**: each conversation answers on its own, and the sidebar
+  shows which ones are working. While a reply is being written, a new message joins its
+  conversation's **queue** and is sent at the end of the turn — or right away with
+  « Envoyer maintenant » (Send now). In a Hector Code session, the same button slips the
+  message **into** the current turn: Hector receives it at its next model call, without
+  waiting for the end of its reply.
+- ↩️ **Reply to part of a message** (chat and Hector Code): select a passage, then
+  right-click it and choose « Joindre comme contexte » (Attach as context). The same
+  button also appears in the message's actions, and the menu also offers « Copier »
+  (Copy). The excerpt is attached as context, as a card above the input box (the cross
+  removes it; several excerpts can be attached). It is sent with your question, which
+  the model reads as a reply to that passage, and the bubble shows it again as a card.
+  In Hector Code, a « / », « ! » or « # » command is sent on its own: the excerpt waits
+  for the next request.
+- 🔒 Sandboxed renderer; all LLM traffic goes through the local server.
+- 🛠️ Tools the model can run: web search, page reading, memory reading/search,
+  adding, correcting and deleting memories. Each call appears in the chat, with its
+  result or its error.
+- 🧑‍💻 **Hector Code**: a programming agent in your folders (reading, editing, shell,
+  search, web, tasks, sub-agents), permission modes, rewind, with the model of your
+  choice or your Claude subscription.
+- ☁️ Optional **cloud providers**: Anthropic API (Claude), OpenAI (GPT), Google Gemini,
+  with keys stored locally and never sent back to the interface.
+- 🎛️ **No intervention on inference** by default: HectorLLM imposes neither a
+  temperature nor a reply length; the model's server decides.
 
 ## Hector Code
 
-Basculez sur **Code** (en haut de la barre latérale), puis **Nouvelle session** :
-choisissez un dossier et un **moteur**. Pour une question, un essai ou un script jetable,
-**Sans dossier** (dans la même boîte, ou « Session sans dossier » sur l'accueil) crée une
-session qui travaille dans un espace vide à elle seule, rangé dans les données
-d'HectorLLM et effacé avec elle ; ces sessions se regroupent sous « Sans dossier ».
-La barre latérale range les sessions par
-dossier ; au survol, la corbeille d'une session la supprime, celle d'un dossier (ou la
-touche Suppr sur son en-tête) supprime le dossier de la liste avec toutes ses sessions,
-après confirmation sur place. Les fichiers du dossier ne sont jamais touchés. Une
-pastille donne l'état de chaque session : grise quand elle travaille, orange quand elle
-attend votre réponse (autorisation, question, plan), bleue quand elle a fini pendant que
-vous étiez ailleurs (elle s'efface quand vous l'ouvrez) ; un dossier replié montre l'état
-le plus pressant de ses sessions.
+Switch to **Code** (at the top of the sidebar), then **Nouvelle session** (New session):
+choose a folder and an **engine**. For a question, an experiment or a throwaway script,
+**Sans dossier** (No folder — in the same dialog, or « Session sans dossier » on the home
+screen) creates a session that works in an empty space of its own, kept in HectorLLM's
+data and deleted with it; these sessions are grouped under « Sans dossier ».
+The sidebar groups sessions by folder. On hover, a session's trash icon deletes it; a
+folder's trash icon (or the Delete key on its header) removes the folder from the list
+with all its sessions, after an in-place confirmation. The folder's files are never
+touched. A dot gives the state of each session: grey while it works, orange while it
+waits for your answer (permission, question, plan), blue when it finished while you
+were elsewhere (it clears when you open the session); a collapsed folder shows the most
+urgent state of its sessions.
 
-- **Hector** : le modèle choisi dans vos fournisseurs (local ou cloud) avec les
-  outils d'Hector Code, recréés d'après Claude Code :
-  - fichiers et code : `Read`, `Write`, `Edit` (une modification, ou plusieurs du même
-    fichier avec `edits`), `NotebookEdit`, `Grep`, `LSP` (si un serveur de langage est
-    installé). Pour lister un dossier ou trouver des fichiers par leur nom, le modèle
-    écrit lui-même sa commande dans le shell (`ls`, `find`, `Get-ChildItem`) : `LS` et
-    `Glob` ont été retirés, et `MultiEdit` est devenu un alias d'`Edit`. `Read` lit aussi
-    les images et les PDF comme un lecteur : le texte et l'image de chaque page
-    (`pages: "1-5"`, 20 pages au plus par appel ; obligatoire au-delà de 10 pages),
-    avec les pages blanches signalées. Les images de pages sont limitées à environ
-    30 % du contexte du modèle ;
-  - navigateur intégré (bouton globe de l'en-tête, ou Edge sans fenêtre quand la
-    fenêtre est fermée) : `BrowserNavigate`, `BrowserReadPage`, `BrowserFind`,
-    `BrowserAction` (clics, saisie, captures), `BrowserFormInput`, `BrowserPageText`,
+- **Hector**: the model chosen among your providers (local or cloud), with Hector Code's
+  tools, recreated from Claude Code:
+  - files and code: `Read`, `Write`, `Edit` (one edit, or several in the same file with
+    `edits`), `NotebookEdit`, `Grep`, `LSP` (if a language server is installed). To list
+    a folder or find files by name, the model writes its own shell command (`ls`,
+    `find`, `Get-ChildItem`): `LS` and `Glob` were removed, and `MultiEdit` became an
+    alias of `Edit`. `Read` also reads images, and reads PDFs the way a reader does: the
+    text and the image of each page (`pages: "1-5"`, at most 20 pages per call; required
+    beyond 10 pages), with blank pages flagged. Page images are limited to about 30 % of
+    the model's context;
+  - integrated browser (the globe button in the header, or headless Edge when the window
+    is closed): `BrowserNavigate`, `BrowserReadPage`, `BrowserFind`, `BrowserAction`
+    (clicks, typing, screenshots), `BrowserFormInput`, `BrowserPageText`,
     `BrowserJavascript`, `BrowserConsole`, `BrowserNetwork`, `BrowserResize`,
-    `BrowserTabs`, `BrowserBatch`, et `PreviewStart`/`PreviewStop`/`PreviewList`/
-    `PreviewLogs` pour le serveur de développement du projet. Hector s'en sert pour
-    vérifier visuellement une interface et pour les pages construites en JavaScript
-    (WebFetch et `curl` l'y renvoient quand une page arrive vide ou en page
-    d'attente) ;
-  - commandes : `Bash`, `PowerShell` (Windows), `Monitor`, et pour les tâches en
-    arrière-plan `TaskOutput` / `TaskStop` : quand une tâche de fond se termine,
-    Hector est prévenu, et une session inactive se réveille d'elle-même ;
-  - terminal intégré, surtout pour les TUI et programmes interactifs (voir
-    « Terminal intégré » plus bas) : `TerminalRun` (lance un programme que vous voyez :
-    menu, invite, vim, htop, REPL, serveur de dev), `TerminalTabs` (le pilote au clavier :
-    flèches, Entrée, Tab, Échap, Ctrl+C… ; liste, ouvre, interrompt, ferme les onglets)
-    et `TerminalRead` (lit l'écran d'un programme ou ce que vous avez lancé) ;
-  - contrôle de l'ordinateur, Windows (voir « Contrôle de l'ordinateur » plus bas) :
-    `ComputerAccess` (demande l'accès à des applis), `ComputerApps` (fenêtres, applis,
-    ouverture, premier plan, écrans), `ComputerReadScreen` (arbre d'accessibilité d'une
-    fenêtre, avec des références) et `ComputerAction` (captures, clics, saisie, touches,
-    défilement, presse-papiers) ;
-  - organisation : `TodoWrite` ou `TaskCreate`/`TaskGet`/`TaskList`/`TaskUpdate`,
+    `BrowserTabs`, `BrowserBatch`, and `PreviewStart`/`PreviewStop`/`PreviewList`/
+    `PreviewLogs` for the project's development server. Hector uses it to check an
+    interface visually and for pages built with JavaScript (WebFetch and `curl` send it
+    there when a page comes back empty or as a waiting page);
+  - commands: `Bash`, `PowerShell` (Windows), `Monitor`, and for background tasks
+    `TaskOutput` / `TaskStop`: when a background task ends, Hector is notified, and an
+    idle session wakes up on its own;
+  - integrated terminal, mostly for TUIs and interactive programs (see "Integrated
+    terminal" below): `TerminalRun` (starts a program you can see: menu, prompt, vim,
+    htop, REPL, dev server), `TerminalTabs` (drives it from the keyboard: arrows, Enter,
+    Tab, Esc, Ctrl+C…; lists, opens, interrupts and closes tabs) and `TerminalRead`
+    (reads the screen of a program, or of what you started);
+  - computer control, on Windows (see "Computer control" below): `ComputerAccess` (asks
+    for access to apps), `ComputerApps` (windows, apps, opening, foreground, screens),
+    `ComputerReadScreen` (accessibility tree of a window, with references) and
+    `ComputerAction` (screenshots, clicks, typing, keys, scrolling, clipboard);
+  - organisation: `TodoWrite` or `TaskCreate`/`TaskGet`/`TaskList`/`TaskUpdate`,
     `AskUserQuestion`, `EnterPlanMode`, `ExitPlanMode`, `CronCreate`/`CronList`/
-    `CronDelete` et `/loop` (tâches planifiées), `EnterWorktree`/`ExitWorktree` ;
-  - agents : `Agent` (sous-agents Explore, Plan, généraliste et les vôtres dans
-    `.hector/agents/`, au premier plan ou en arrière-plan), `SendMessage`,
-    `ListAgents`, `Workflow` ;
-  - et aussi `WebSearch`, `WebFetch`, `Skill` (skills `.hector/skills/<nom>/SKILL.md`,
-    compatibles `.claude/skills`), `ToolSearch`, `PushNotification`, `SendUserFile`,
-    `ReportFindings`, `REPL` (désactivé par défaut) et les outils des serveurs MCP
-    (`Réglages › Hector Code`, `.mcp.json` du projet après votre accord, et vos
-    connecteurs : voir « Connecteurs »). Hector peut aussi ajouter, modifier, retirer,
-    activer ou tester lui-même un serveur MCP (`McpConfig`) : chaque changement vous
-    est demandé, et les outils du serveur servent dans le même tour.
-- **Claude Code · abonnement** : votre **Claude Code officiel** (installé sur la
-  machine), avec votre abonnement Claude Pro/Max. HectorLLM le lance en arrière-plan
-  dans le dossier de la session et affiche son travail dans la même interface
-  (transcription, demandes de permission, questions, plan, tâches, retour arrière).
-  HectorLLM ne lit, ne stocke ni ne transmet vos identifiants : la connexion se fait
-  dans Claude Code lui-même (bouton **Se connecter**, qui ouvre `claude auth login`
-  dans un terminal). Prérequis : [Claude Code installé](https://code.claude.com/docs/en/setup).
+    `CronDelete` and `/loop` (scheduled tasks), `EnterWorktree`/`ExitWorktree`;
+  - agents: `Agent` (Explore, Plan and general-purpose sub-agents, and your own in
+    `.hector/agents/`, in the foreground or in the background), `SendMessage`,
+    `ListAgents`, `Workflow`;
+  - and also `WebSearch`, `WebFetch`, `Skill` (skills in `.hector/skills/<name>/SKILL.md`,
+    compatible with `.claude/skills`), `ToolSearch`, `PushNotification`, `SendUserFile`,
+    `ReportFindings`, `REPL` (off by default) and the tools of MCP servers
+    (`Réglages › Hector Code`, the project's `.mcp.json` once you agree, and your
+    connectors: see "Connectors"). Hector can also add, change, remove, enable or test an
+    MCP server itself (`McpConfig`): each change is put to you, and the server's tools
+    can be used in the same turn.
+- **Claude Code · abonnement** (subscription): your **official Claude Code** (installed
+  on the machine), with your Claude Pro/Max subscription. HectorLLM runs it in the
+  background in the session's folder and shows its work in the same interface
+  (transcript, permission requests, questions, plan, tasks, rewind). HectorLLM never
+  reads, stores or sends your credentials: you sign in within Claude Code itself (the
+  **Se connecter** button — Sign in — opens `claude auth login` in a terminal).
+  Requirement: [Claude Code installed](https://code.claude.com/docs/en/setup).
 
-Dans les deux cas :
+In both cases:
 
-- **Modes de permission** (sélecteur de l'en-tête, `Maj+Tab`, `/mode`) :
-  *Normal* (demande avant modifications et commandes non sûres), *Auto*,
-  *Plan* (lecture seule, puis plan à approuver), *Sans permissions*
-  (tout sauf vos règles de refus). Un changement pendant un tour s'applique
-  aussitôt, y compris à une demande affichée.
-- **Mode Auto** (comme le mode auto de Claude Code) : les modifications du projet
-  passent d'office ; toute autre action qui vous serait demandée est jugée par un
-  classifieur (Réglages › Hector Code › *Modèle du mode Auto*, par défaut le modèle
-  de la session), qui l'autorise ou la bloque avec une raison. Une action bloquée
-  n'est pas coupée : elle vous est demandée comme en mode Normal, avec la raison du
-  blocage. Seuls un agent en arrière-plan et un tour envoyé par un orchestrateur,
-  où personne ne peut répondre, voient l'action refusée ; le modèle reçoit alors la
-  raison. *Vérification des verdicts* : un second modèle, de préférence spécialisé
-  dans les décisions, relit chaque verdict et rend le sien ; l'action ne s'exécute
-  sans vous que si les deux l'autorisent, sinon elle vous est demandée avec leurs
-  raisons. *Aucune vérification* (par défaut) : le verdict du classifieur s'applique
-  seul.
-- **Règles** « toujours autoriser » par session ou par projet, règles de refus
-  globales (Réglages › Hector Code).
-- **Mémoire du projet** : `HECTOR.md` (ou `CLAUDE.md` pour le moteur Claude Code) ;
-  `#note` l'enrichit, `/init` la crée.
-- **Commandes** : `/help`, `/init`, `/review`, `/compact`, `/model`, `/mode`,
-  `/rewind`, `/add-dir`, `/export`… et vos commandes de `.hector/commands/`.
-- **Questions à côté** : `/btw <question>` (ou le bouton de l'en-tête) pose une question
-  sur la session, même pendant un tour, sans l'interrompre ni l'ajouter à la conversation ;
-  le modèle voit toute la session mais n'a aucun outil. Les réponses s'affichent dans un
-  panneau à droite, où l'on peut enchaîner les questions (les 20 dernières sont gardées).
-  Avec le moteur Claude Code, les commandes inconnues d'Hector (les vôtres et
-  celles de Claude Code) lui sont transmises telles quelles.
-- `!commande` s'exécute directement dans le shell du projet ; `@` mentionne un
-  fichier, un dossier, une session, une conversation, une application ou une fenêtre
-  (voir « Mentions « @ » » plus bas).
-- **Retour en arrière** (`Échap Échap` ou `/rewind`) : code et/ou conversation.
-- **Hooks** façon Claude Code (Réglages › Hector Code).
+- **Permission modes** (selector in the header, `Shift+Tab`, `/mode`):
+  *Normal* (asks before edits and unsafe commands), *Auto*,
+  *Plan* (read-only, then a plan to approve), *Sans permissions* (No permissions:
+  everything except your deny rules). A change during a turn applies at once,
+  including to a request already on screen.
+- **Auto mode** (like Claude Code's auto mode): edits to the project go through
+  directly; any other action that would be put to you is judged by a classifier
+  (Réglages › Hector Code › *Modèle du mode Auto* — Auto mode model — by default the
+  session's model), which allows it or blocks it with a reason. A blocked action is not
+  cut off: it is put to you as in Normal mode, with the reason for the block. Only a
+  background agent and a turn sent by an orchestrator, where nobody can answer, see the
+  action refused; the model then receives the reason. *Vérification des verdicts*
+  (Verdict check): a second model, preferably one specialised in decisions, reviews
+  each verdict and gives its own; the action runs without you only if both allow it,
+  otherwise it is put to you with their reasons. *Aucune vérification* (No check — the
+  default): the classifier's verdict applies on its own.
+- **"Always allow" rules** per session or per project, global deny rules
+  (Réglages › Hector Code).
+- **Project memory**: `HECTOR.md` (or `CLAUDE.md` for the Claude Code engine);
+  `#note` adds to it, `/init` creates it.
+- **Commands**: `/help`, `/init`, `/review`, `/compact`, `/model`, `/mode`,
+  `/rewind`, `/add-dir`, `/export`… and your commands from `.hector/commands/`.
+- **Side questions**: `/btw <question>` (or the header button) asks a question about the
+  session, even during a turn, without interrupting it or adding it to the conversation;
+  the model sees the whole session but has no tools. Answers appear in a panel on the
+  right, where questions can follow one another (the last 20 are kept).
+  With the Claude Code engine, commands Hector does not know (yours and Claude Code's)
+  are passed to it as they are.
+- `!command` runs directly in the project's shell; `@` mentions a file, a folder, a
+  session, a conversation, an application or a window (see "@ mentions" below).
+- **Rewind** (`Esc Esc` or `/rewind`): code and/or conversation.
+- Claude Code–style **hooks** (Réglages › Hector Code).
 
-### Terminal intégré
+### Integrated terminal
 
-Bouton **Terminal** de l'en-tête d'une session (ou `Ctrl+²` sur un clavier AZERTY,
-`` Ctrl+` `` en QWERTY : la touche sous Échap ; `Ctrl+Maj+²` ouvre un onglet) : un
-panneau en bas de la zone de travail, avec des onglets de shell ouverts dans le
-dossier de la session.
+The **Terminal** button in a session's header (or `Ctrl+²` on an AZERTY keyboard,
+`` Ctrl+` `` on QWERTY: the key below Esc; `Ctrl+Shift+²` opens a tab): a panel at the
+bottom of the work area, with shell tabs opened in the session's folder.
 
-- **Shells** : PowerShell 7 s'il est installé, sinon Windows PowerShell (par défaut,
-  avec votre profil), Invite de commandes, Git Bash (menu ▾ à côté de « + »).
-  Le shell par défaut se choisit dans Réglages › Hector Code, qui peut aussi
-  désactiver le terminal.
-- **Dans la vue** : toutes les touches vont au shell (Tab, flèches, Échap) ;
-  `Ctrl+C` copie s'il y a une sélection, sinon interrompt ; `Ctrl+V` colle ;
-  `Maj+PageHaut/PageBas` et la molette parcourent l'historique ; clic droit pour
-  copier, coller, tout sélectionner ou effacer. Couleurs, programmes plein écran et
-  souris des programmes (vim, htop…) sont pris en charge.
-- **Les shells tournent dans le serveur**, sur la même machine que les outils
-  `Bash`/`PowerShell` d'Hector : ils survivent à une reconnexion de la fenêtre et
-  s'arrêtent avec le serveur. Fermer un onglet arrête aussi ce qu'il a lancé.
-- **Avec Hector**, le terminal sert surtout aux **TUI et programmes interactifs** :
-  il lance dans un onglet à lui un menu ou une invite (`npm create vite`,
-  `git add -p`), un programme plein écran (vim, htop, lazygit) ou un REPL, puis le
-  pilote au clavier : flèches, Entrée, Tab, Maj+Tab, Échap, Retour arrière, Suppr,
-  Page préc./suiv., F1–F12, Ctrl+lettre, Alt+lettre, et du texte. Il lit l'écran
-  après chaque série de touches : curseur et élément surligné (le choix d'un menu,
-  la ligne sélectionnée). Le panneau s'ouvre sur l'onglet, et la transcription montre
-  les touches envoyées (« ↓ ×2 · Entrée ») et l'écran obtenu. Pour une commande dont
-  seul le résultat compte, il garde `Bash`/`PowerShell`.
-- Il lit aussi ce que vous avez lancé (« regarde l'erreur dans mon terminal »). Il
-  n'écrit dans un de vos onglets que si vous le lui désignez. Ses commandes passent
-  par les mêmes autorisations que `Bash`/`PowerShell` ; ses touches passent sans
-  demande dans un programme qu'il a lancé lui-même, sauf une ligne validée par
-  Entrée dans un shell ou un interpréteur (python, node, ssh…), et avec demande
-  dans un de vos onglets. Un bloc « Voir dans le terminal » de la transcription
-  ramène à l'onglet.
-- Prérequis : le module `node-pty` (installé avec les dépendances du serveur, binaires
-  précompilés pour Windows et macOS). Sans lui, le panneau explique que le terminal
-  est indisponible.
+- **Shells**: PowerShell 7 if it is installed, otherwise Windows PowerShell (the default,
+  with your profile), Command Prompt, Git Bash (the ▾ menu next to « + »). The default
+  shell is chosen in Réglages › Hector Code, which can also turn the terminal off.
+- **In the view**: every key goes to the shell (Tab, arrows, Esc); `Ctrl+C` copies if
+  there is a selection, otherwise interrupts; `Ctrl+V` pastes; `Shift+PageUp/PageDown`
+  and the mouse wheel scroll through the history; right-click to copy, paste, select
+  all or clear. Colours, full-screen programs and program mouse support (vim, htop…)
+  are handled.
+- **The shells run in the server**, on the same machine as Hector's `Bash`/`PowerShell`
+  tools: they survive a reconnection of the window and stop with the server. Closing a
+  tab also stops what it started.
+- **With Hector**, the terminal is mostly for **TUIs and interactive programs**: in a
+  tab of its own, it starts a menu or a prompt (`npm create vite`, `git add -p`), a
+  full-screen program (vim, htop, lazygit) or a REPL, then drives it from the keyboard:
+  arrows, Enter, Tab, Shift+Tab, Esc, Backspace, Delete, Page Up/Down, F1–F12,
+  Ctrl+letter, Alt+letter, and text. It reads the screen after each series of keys:
+  cursor and highlighted item (the chosen menu entry, the selected line). The panel
+  opens on the tab, and the transcript shows the keys sent (« ↓ ×2 · Entrée ») and the
+  resulting screen. For a command where only the result matters, it keeps to
+  `Bash`/`PowerShell`.
+- It also reads what you started ("look at the error in my terminal"). It writes in
+  one of your tabs only if you point it to it. Its commands go through the same
+  permissions as `Bash`/`PowerShell`; its keys go through without asking in a program
+  it started itself, except a line confirmed with Enter in a shell or an interpreter
+  (python, node, ssh…), and with a request in one of your tabs. A « Voir dans le
+  terminal » (Show in terminal) block in the transcript brings you back to the tab.
+- Requirement: the `node-pty` module (installed with the server's dependencies,
+  prebuilt binaries for Windows and macOS). Without it, the panel explains that the
+  terminal is unavailable.
 
-### Contrôle de l'ordinateur
+### Computer control
 
-Sous Windows, dans l'application de bureau, Hector Code peut voir l'écran et piloter
-les applis de bureau (Paint, la Calculatrice, l'Explorateur, un logiciel métier…) à la
-souris et au clavier. Le web passe par le navigateur intégré, les commandes et les
-fichiers par leurs propres outils.
+On Windows, in the desktop application, Hector Code can see the screen and drive
+desktop apps (Paint, Calculator, File Explorer, line-of-business software…) with the
+mouse and keyboard. The web goes through the integrated browser, commands and files
+through their own tools.
 
-- **Accès par appli, pour la session** : avant d'agir, Hector demande les applis dont
-  il a besoin ; une carte les liste avec leur niveau. Les **navigateurs** sont en
-  **lecture seule** (visibles, pas de clic ni de saisie) ; les **terminaux et
-  éditeurs** (Windows Terminal, VS Code, JetBrains…) en **clic seulement** (clic
-  gauche et défilement) ; les autres applis en **contrôle complet**. Le bureau, la
-  barre des tâches et le menu Démarrer relèvent de l'Explorateur. HectorLLM lui-même
-  n'est jamais pilotable. Chaque action vérifie l'appli au premier plan ou sous le
-  pointeur ; un refus explique au modèle quoi faire à la place.
-- **Lecture de l'écran** : Hector lit d'abord une fenêtre par l'accessibilité de
-  Windows (UI Automation : boutons, champs, menus, avec leurs références), puis agit
-  sur une référence (clic, valeur d'un champ) ou prend une capture et clique à des
-  coordonnées. Les captures apparaissent en vignette dans la transcription.
-- **Pastille** : pendant qu'il pilote, la fenêtre d'Hector se réduit en une pastille
-  toujours au premier plan, invisible aux captures, qui affiche l'action en cours et
-  s'écarte d'un clic qui la viserait. **Arrêter** (ou la touche **Échap** du clavier
-  physique) interrompt le tour ; **Agrandir** rend la fenêtre, le tour continue.
-- Réglages › Hector Code › « Contrôle de l'ordinateur » le désactive. En mode plan,
-  seules les captures et la lecture sont permises. Ailleurs que sous Windows, ou
-  sans la fenêtre d'Hector, les outils Computer* répondent qu'ils sont indisponibles.
+- **Access per app, for the session**: before acting, Hector asks for the apps it
+  needs; a card lists them with their level. **Browsers** are **read-only** (visible,
+  no clicking or typing); **terminals and editors** (Windows Terminal, VS Code,
+  JetBrains…) are **click-only** (left click and scrolling); other apps get **full
+  control**. The desktop, the taskbar and the Start menu belong to File Explorer.
+  HectorLLM itself can never be driven. Each action checks the app in the foreground
+  or under the pointer; a refusal tells the model what to do instead.
+- **Reading the screen**: Hector first reads a window through Windows accessibility (UI
+  Automation: buttons, fields, menus, with their references), then acts on a reference
+  (click, value of a field) or takes a screenshot and clicks at coordinates.
+  Screenshots appear as thumbnails in the transcript.
+- **Pill**: while it drives, Hector's window shrinks into a pill that stays on top,
+  invisible to screenshots, which shows the current action and moves out of the way of
+  a click aimed at it. **Arrêter** (Stop — or the **Esc** key of the physical keyboard)
+  interrupts the turn; **Agrandir** (Expand) restores the window, and the turn goes on.
+- Réglages › Hector Code › « Contrôle de l'ordinateur » (Computer control) turns it
+  off. In plan mode, only screenshots and reading are allowed. Outside Windows, or
+  without Hector's window, the Computer* tools answer that they are unavailable.
 
-## Mentions « @ »
+## @ mentions
 
-Dans le chat comme dans Hector Code, `@` ouvre un menu pour désigner :
+In the chat as in Hector Code, `@` opens a menu to point to:
 
-- un **fichier** ou un **dossier**, du projet ou n'importe où (`@C:\…`, `@~/…` ;
-  `@"` permet les noms avec des espaces, `Tab` entre dans un dossier, `Entrée` le
-  choisit) ;
-- une **session Hector Code** ou une **conversation** : leurs derniers échanges sont
-  joints au message ;
-- une **application** du menu Démarrer : le modèle reçoit de quoi la lancer ;
-- une **fenêtre ouverte** : elle est capturée au moment de l'envoi et jointe en image
-  (la miniature apparaît dans le message ; une fenêtre réduite ne peut pas l'être).
+- a **file** or a **folder**, in the project or anywhere (`@C:\…`, `@~/…`; `@"` allows
+  names with spaces, `Tab` enters a folder, `Enter` picks it);
+- a **Hector Code session** or a **conversation**: their latest exchanges are attached
+  to the message;
+- an **application** from the Start menu: the model receives what it needs to launch it;
+- an **open window**: it is captured when the message is sent and attached as an image
+  (the thumbnail appears in the message; a minimised window cannot be captured).
 
-Le message affiché garde le texte tapé ; le contenu des éléments mentionnés est
-ajouté pour le modèle seulement. Dans Hector Code, un fichier du projet n'est pas
-recopié : le modèle le lit lui-même. Dans le chat, les fichiers et dossiers sont
-cherchés sur la machine de l'application : un fichier mentionné part avec le message
-comme une pièce jointe (voir ci-dessous), un dossier est listé par l'application.
+The message on screen keeps the text you typed; the content of the mentioned items is
+added for the model only. In Hector Code, a project file is not copied: the model reads
+it itself. In the chat, files and folders are looked up on the application's machine: a
+mentioned file is sent with the message as an attachment (see below), and a folder is
+listed by the application.
 
-## Fichiers joints au chat
+## Files attached to the chat
 
-Le trombone, un glisser-déposer sur la fenêtre ou `Ctrl+V` (images) joignent des
-fichiers au message. Ce que le chat sait lire :
+The paperclip, a drag and drop onto the window or `Ctrl+V` (images) attach files to the
+message. What the chat can read:
 
-| Famille | Formats |
+| Family | Formats |
 | --- | --- |
-| Texte et code | tout fichier texte (UTF-8, UTF-16, Windows-1252…) : code, Markdown, CSV, JSON, YAML, XML, journaux… |
-| PDF | texte page par page ; un PDF scanné (sans texte) part en images de ses 8 premières pages |
-| Word | `.docx` (titres, listes, tableaux, liens, notes, commentaires), `.doc` 97-2003, `.rtf` |
-| Tableurs | `.xlsx`, `.xls` 97-2003, `.ods` : chaque feuille en CSV (dates et formules calculées, feuilles masquées signalées) |
-| Présentations | `.pptx`, `.ppt` 97-2003, `.odp` : diapositives dans l'ordre, tableaux, notes de l'orateur |
-| OpenDocument | `.odt`, `.ods`, `.odp`, `.odg` et leurs versions à plat (`.fodt`…) |
-| Autres | e-mails `.eml` / `.msg`, livres `.epub`, carnets Jupyter `.ipynb`, pages HTML, liste d'une archive `.zip` |
-| Images | PNG, JPEG, GIF, WebP, BMP (TIFF, AVIF… convertis) : pour un modèle de vision |
+| Text and code | any text file (UTF-8, UTF-16, Windows-1252…): code, Markdown, CSV, JSON, YAML, XML, logs… |
+| PDF | text page by page; a scanned PDF (no text) is sent as images of its first 8 pages |
+| Word | `.docx` (headings, lists, tables, links, notes, comments), `.doc` 97-2003, `.rtf` |
+| Spreadsheets | `.xlsx`, `.xls` 97-2003, `.ods`: each sheet as CSV (dates and formulas computed, hidden sheets flagged) |
+| Presentations | `.pptx`, `.ppt` 97-2003, `.odp`: slides in order, tables, speaker notes |
+| OpenDocument | `.odt`, `.ods`, `.odp`, `.odg` and their flat versions (`.fodt`…) |
+| Other | `.eml` / `.msg` e-mails, `.epub` books, `.ipynb` Jupyter notebooks, HTML pages, the listing of a `.zip` archive |
+| Images | PNG, JPEG, GIF, WebP, BMP (TIFF, AVIF… converted): for a vision model |
 
-Audio, vidéo et formats inconnus sont joints sans contenu : le modèle sait seulement
-leur nom et leur taille. Chaque fichier part au serveur dès qu'il est joint ; sa puce
-dit ce qui en a été tiré (« PDF · 12 pages ») ou pourquoi il n'a pas pu l'être.
-L'envoi attend que chaque fichier soit prêt. 100 Mo au plus par fichier, 20 pièces
-jointes par message.
+Audio, video and unknown formats are attached without content: the model only knows
+their name and size. Each file goes to the server as soon as it is attached; its chip
+says what was extracted from it (« PDF · 12 pages ») or why it could not be. Sending
+waits until every file is ready. At most 100 MB per file, 20 attachments per message.
 
-Le modèle reçoit le texte extrait avec le message (40 000 caractères par fichier,
-100 000 par message). Au-delà, il lit la suite avec l'outil `view` quand les outils du
-chat sont activés (Réglages › Outils, « Fichiers »), sinon il dit n'avoir vu que le
-début. Les fichiers sont rangés dans la discussion (`uploads/`) : la bulle du message
-les propose au téléchargement, un fork les emporte, supprimer la discussion les efface.
+The model receives the extracted text with the message (40,000 characters per file,
+100,000 per message). Beyond that, it reads the rest with the `view` tool when the chat
+tools are enabled (Réglages › Outils, « Fichiers » — Settings › Tools, Files), otherwise
+it says it only saw the beginning. Files are stored in the conversation (`uploads/`):
+the message bubble offers them for download, a fork takes them along, deleting the
+conversation deletes them.
 
-Le chat ne lit jamais le disque d'une machine : c'est l'application qui envoie les
-octets du fichier, et le serveur ne reçoit jamais de chemin. Elle peut donc tourner sur
-un autre ordinateur que le serveur.
+The chat never reads a machine's disk: the application sends the file's bytes, and the
+server never receives a path. The application can therefore run on a different computer
+from the server.
 
-## Fichiers joints dans Hector Code
+## Files attached in Hector Code
 
-Hector Code est un agent qui travaille sur cette machine : un fichier joint (trombone
-« Joindre un fichier » ou glisser-déposer) **pointe sur son emplacement**, rien n'est
-recopié.
+Hector Code is an agent that works on this machine: an attached file (the « Joindre un
+fichier » paperclip — Attach a file — or drag and drop) **points to where it is**;
+nothing is copied.
 
-- **Une image** s'affiche en miniature au-dessus de la saisie, et son chemin s'affiche
-  au survol. Le modèle la voit en réduction (1568 px au plus) et reçoit le chemin du
-  fichier d'origine, pour le copier, le déplacer ou le relire.
-- **Un autre fichier** (PDF, archive, document…) devient une mention
-  `@"C:\…\rapport.pdf"` au bout de la saisie. Le modèle ne reçoit que le chemin et lit
-  le fichier avec `Read` s'il en a besoin. Un dossier déposé est mentionné avec sa liste.
-- **Une image collée** (`Ctrl+V`) ou la capture d'une fenêtre mentionnée n'a pas de
-  fichier. Le serveur l'enregistre dans `~/.hectorllm/code-attachments/<session>/` et
-  en donne le chemin au modèle. Ce dossier est effacé avec la session.
+- **An image** appears as a thumbnail above the input box, and its path shows on hover.
+  The model sees a reduced copy (1568 px at most) and receives the path of the original
+  file, to copy, move or read it again.
+- **Another file** (PDF, archive, document…) becomes a mention
+  `@"C:\…\report.pdf"` at the end of the input. The model only receives the path and
+  reads the file with `Read` if it needs to. A dropped folder is mentioned with its
+  listing.
+- **A pasted image** (`Ctrl+V`) or the capture of a mentioned window has no file. The
+  server saves it in `~/.hectorllm/code-attachments/<session>/` and gives its path to
+  the model. That folder is deleted with the session.
 
-## Connecteurs
+## Connectors
 
-Comme les connecteurs de Claude : reliez Hector à vos services (Notion, Linear,
-GitHub, Atlassian, Sentry, Stripe…) ou à des serveurs MCP de cette machine, une fois,
-dans **Réglages › Connecteurs**. Leurs outils servent dans le chat **et** dans
-Hector Code, avec une seule connexion.
+Like Claude's connectors: link Hector to your services (Notion, Linear, GitHub,
+Atlassian, Sentry, Stripe…) or to MCP servers on this machine, once, in
+**Réglages › Connecteurs** (Settings › Connectors). Their tools work in the chat
+**and** in Hector Code, with a single connection.
 
-- **Ajouter en un clic** : un catalogue d'une trentaine de services officiels
-  (adresses vérifiées sur la documentation des éditeurs). Un clic sur un service
-  l'ajoute, ouvre sa page de connexion dans votre navigateur et, à votre retour, la
-  fiche passe à « Connecté » et HectorLLM revient au premier plan (l'onglet du
-  navigateur tente de se fermer seul). Ou un **connecteur personnalisé** : adresse d'un
-  serveur MCP distant (Streamable HTTP, repli SSE automatique), ou commande d'un serveur
-  MCP local (stdio, variables d'environnement).
-- **Gmail, Google Drive, Google Agenda** : Google n'accepte que les applications
-  déclarées (ni enregistrement automatique, ni client par adresse). La première fois,
-  HectorLLM propose l'**accès Google** : le bouton « Ouvrir la configuration Google »
-  mène à la configuration rapide de Google (une page : vous vous connectez, nommez
-  l'accès, type « Application de bureau »), puis vous collez l'identifiant et le secret
-  affichés. Cet accès sert ensuite à tous les services Google, en un clic. Il ne vaut que
-  pour votre compte ; Google peut afficher « application non validée », normal pour un
-  accès personnel. Un service qui liste ses outils sans compte mais exige un jeton pour
-  les appeler (Gmail) reste « Connexion requise » tant que le compte n'est pas connecté.
-- **Connecter un compte** : OAuth 2.1 selon la spécification MCP (découverte du
-  serveur d'autorisation, enregistrement dynamique de HectorLLM comme application de
-  bureau, PKCE). « Connecter » ouvre la page du service dans votre navigateur ; à votre
-  retour, la fiche passe à « Connecté » d'elle-même. Les jetons restent sur cette
-  machine (jamais renvoyés à l'interface) et sont rafraîchis sans vous. Un service qui
-  n'accepte que les applications déclarées (Asana, HubSpot, Box…) demande un
-  identifiant client : déclarez-y l'adresse de retour indiquée dans Modifier › Avancé
-  (`http://localhost:3001/api/connectors/oauth/callback`). Un service à clé d'API
-  (GitHub, Google Maps…) la prend dans un en-tête.
-- **Autorisations** : chaque outil est « Toujours autoriser », « Demander à chaque
-  fois » ou « Ne jamais autoriser ». Par défaut, les outils en lecture seule (déclarés
-  comme tels par le serveur) s'exécutent seuls et les autres vous demandent votre
-  accord. Dans le chat, la réponse se met en pause sur une carte **Autoriser une fois /
-  Toujours autoriser / Refuser** avec les paramètres de l'appel ; une tâche planifiée
-  ne peut pas demander, elle refuse donc ces outils. Dans Hector Code, « Toujours »
-  s'exécute sans demande et « Demander » passe par les permissions habituelles (mode
-  plan compris).
-- **Disponibilité** : chaque connecteur sert au chat, à Hector Code ou aux deux ; le
-  menu **Outils** du chat les allume et les éteint en un clic.
-- Le modèle découvre leurs outils à la demande (`tool_search` dans le chat,
-  `ToolSearch` dans Hector Code) : ils s'appellent `mcp__<connecteur>__<outil>`.
-- **Appels longs** : un appel d'outil (génération de vidéo, rendu, compilation…) peut
-  durer aussi longtemps qu'il le faut, même sans nouvelles du serveur. Seul « Arrêter »
-  l'interrompt, ou une limite que vous fixez avec la variable d'environnement
-  `MCP_TOOL_TIMEOUT` (en millisecondes, comme dans Claude Code ; par défaut ≈ 28 h).
-  C'est aussi vrai pour les serveurs MCP d'Hector Code.
+- **Add in one click**: a catalogue of about thirty official services (addresses checked
+  against the vendors' documentation). One click on a service adds it, opens its sign-in
+  page in your browser and, when you come back, the entry switches to « Connecté »
+  (Connected) and HectorLLM comes back to the foreground (the browser tab tries to close
+  on its own). Or a **custom connector**: the address of a remote MCP server (Streamable
+  HTTP, with automatic SSE fallback), or the command of a local MCP server (stdio,
+  environment variables).
+- **Gmail, Google Drive, Google Calendar**: Google only accepts declared applications
+  (neither automatic registration nor a client given by address). The first time,
+  HectorLLM offers **Google access**: the « Ouvrir la configuration Google » (Open Google
+  setup) button leads to Google's quick setup (one page: you sign in, name the access,
+  type "Desktop app"), then you paste the client ID and secret it shows. That access then
+  serves every Google service, in one click. It only works for your account; Google may
+  show "unverified app", which is normal for personal access. A service that lists its
+  tools without an account but requires a token to call them (Gmail) stays
+  « Connexion requise » (Sign-in required) until the account is connected.
+- **Connecting an account**: OAuth 2.1 following the MCP specification (discovery of the
+  authorization server, dynamic registration of HectorLLM as a desktop application,
+  PKCE). « Connecter » (Connect) opens the service's page in your browser; when you come
+  back, the entry switches to « Connecté » on its own. Tokens stay on this machine (never
+  sent back to the interface) and are refreshed without you. A service that only accepts
+  declared applications (Asana, HubSpot, Box…) asks for a client ID: declare the redirect
+  address shown in Modifier › Avancé (Edit › Advanced) with that service
+  (`http://localhost:3001/api/connectors/oauth/callback`). A service with an API key
+  (GitHub, Google Maps…) takes it in a header.
+- **Permissions**: each tool is « Toujours autoriser » (Always allow), « Demander à
+  chaque fois » (Ask every time) or « Ne jamais autoriser » (Never allow). By default,
+  read-only tools (declared as such by the server) run on their own and the others ask
+  for your approval. In the chat, the reply pauses on a card — **Autoriser une fois /
+  Toujours autoriser / Refuser** (Allow once / Always allow / Deny) — with the call's
+  parameters; a scheduled task cannot ask, so it refuses these tools. In Hector Code,
+  "Always" runs without asking and "Ask" goes through the usual permissions (plan mode
+  included).
+- **Availability**: each connector serves the chat, Hector Code or both; the chat's
+  **Outils** (Tools) menu turns them on and off in one click.
+- The model discovers their tools on demand (`tool_search` in the chat, `ToolSearch` in
+  Hector Code): they are named `mcp__<connector>__<tool>`.
+- **Long calls**: a tool call (video generation, rendering, compilation…) can last as
+  long as it needs, even without news from the server. Only « Arrêter » (Stop)
+  interrupts it, or a limit you set with the `MCP_TOOL_TIMEOUT` environment variable (in
+  milliseconds, as in Claude Code; by default ≈ 28 h). The same holds for Hector Code's
+  MCP servers.
 
-Les anciens serveurs MCP de l'onglet « Outils du chat » sont convertis en connecteurs
-au premier démarrage (réservés au chat, écritures refusées si elles l'étaient).
+The former MCP servers of the « Outils du chat » (Chat tools) tab are converted into
+connectors on first startup (reserved for the chat, writes refused if they were).
 
-## Mode orchestrateur (MCP)
+## Orchestrator mode (MCP)
 
-Un agent extérieur (Claude Code, Codex…) peut piloter Hector Code : créer des
-sessions, envoyer des messages au modèle, lire la transcription et les fichiers du
-projet. Activez-le dans Réglages › Hector Code › **Mode orchestrateur** :
-le client ouvre alors une passerelle MCP locale (`http://127.0.0.1:3002/mcp` par
-défaut) qui relaie au serveur. Le bouton **Copier le prompt d'installation** donne
-un texte à coller dans votre agent : il ajoute lui-même le serveur MCP « hector » et
-vérifie la connexion. Pour un agent sans HTTP : `HectorLLM.exe --mcp-stdio`. Les
-messages de l'orchestrateur s'affichent dans une bulle à part, à son nom.
+An external agent (Claude Code, Codex…) can drive Hector Code: create sessions, send
+messages to the model, read the transcript and the project's files. Turn it on in
+Réglages › Hector Code › **Mode orchestrateur** (Orchestrator mode): the client then
+opens a local MCP gateway (`http://127.0.0.1:3002/mcp` by default) that relays to the
+server. The **Copier le prompt d'installation** (Copy the installation prompt) button
+gives a text to paste into your agent: it adds the "hector" MCP server itself and checks
+the connection. For an agent without HTTP: `HectorLLM.exe --mcp-stdio`. The
+orchestrator's messages appear in a separate bubble, under its name.
 
-**Un orchestrateur n'a pas vos pouvoirs.** Il pilote le modèle, il ne commande pas
-votre machine :
+**An orchestrator does not have your powers.** It drives the model; it does not command
+your machine:
 
-- **pas de terminal intégré** dans les tours qu'il envoie, ni de saisie `!` (elle
-  passerait sans aucun contrôle) : le serveur les refuse, quel que soit le mode de
-  permission ;
-- **des commandes jugées, les destructrices signalées** : le modèle lance ses
-  commandes (`Bash`, `PowerShell`) pour construire, tester et vérifier son travail,
-  selon le mode de permission ; en mode Auto, le classifieur juge celles qui
-  demanderaient un accord, et vos règles d'autorisation de commandes ne l'en
-  dispensent pas. Une commande destructrice (suppression de ce que la session n'a
-  pas créé, `git reset --hard`, push forcé…) est signalée et refusée tout de suite :
-  ni une règle, ni un hook, ni le classifieur ne la laissent passer, et le tour
-  continue sans elle (le modèle vous la laisse dans son compte rendu, au lieu
-  d'attendre une réponse que personne ne donnerait en votre absence). Les fichiers
-  que la session a créés elle-même (scripts jetables, bases d'essai) restent
-  supprimables. Si le classifieur ne rend pas de verdict, l'appel est refusé de la
-  même façon ;
-- **rien de programmé** : il ne peut pas créer de tâche planifiée ni de réveil (le
-  tour déclenché plus tard ne serait plus le sien et retrouverait tous les droits) ;
-- **mode plafonné au mode Auto** : il crée ses sessions en « Auto », ne peut pas
-  les passer en « Sans permissions », et si *vous* avez mis la session en « Sans
-  permissions », ses tours redescendent quand même à « Auto » ;
-- **lui seul ne valide rien** : autoriser un appel, répondre à une question et
-  approuver un plan restent à vous, dans la fenêtre. Il peut refuser (avec un
-  commentaire pour le modèle) et interrompre, rien de plus ;
-- **le modèle sait d'où vient la demande** : chaque message d'orchestrateur porte
-  un rappel qui le dit, et le prompt système lui demande de ne faire aucune action
-  destructrice ou difficile à défaire venue d'un orchestrateur : il vous la laisse
-  et le dit dans son compte rendu ; un refus de l'orchestrateur lui est présenté
-  comme tel, jamais comme le vôtre.
+- **no integrated terminal** in the turns it sends, and no `!` input (it would go
+  through without any check): the server refuses them, whatever the permission mode;
+- **commands are judged, destructive ones flagged**: the model runs its commands
+  (`Bash`, `PowerShell`) to build, test and check its work, according to the permission
+  mode; in Auto mode, the classifier judges those that would require approval, and your
+  command allow rules do not exempt it from this. A destructive command (deleting what
+  the session did not create, `git reset --hard`, a force push…) is flagged and refused
+  at once: neither a rule, nor a hook, nor the classifier lets it through, and the turn
+  goes on without it (the model leaves it to you in its report, instead of waiting for
+  an answer nobody would give in your absence). Files the session created itself
+  (throwaway scripts, test databases) can still be deleted. If the classifier gives no
+  verdict, the call is refused the same way;
+- **nothing scheduled**: it cannot create a scheduled task or a wake-up (the turn
+  triggered later would no longer be its own and would get back all the rights);
+- **mode capped at Auto**: it creates its sessions in "Auto", cannot switch them to
+  "Sans permissions", and if *you* put the session in "Sans permissions", its turns
+  still come down to "Auto";
+- **it approves nothing on its own**: allowing a call, answering a question and approving
+  a plan remain yours, in the window. It can refuse (with a comment for the model) and
+  interrupt, nothing more;
+- **the model knows where the request comes from**: each orchestrator message carries a
+  reminder saying so, and the system prompt asks it to take no destructive or
+  hard-to-undo action coming from an orchestrator: it leaves the action to you and says
+  so in its report; a refusal from the orchestrator is presented to it as such, never as
+  yours.
 
-Chaque appel MCP attend au plus 55 s puis rend l'état du tour : Claude Code coupe
-un appel d'outil MCP au bout de 60 s (« The operation timed out », réglage
-`MCP_TOOL_TIMEOUT`). L'orchestrateur rappelle alors `wait_for_turn`.
+Each MCP call waits at most 55 s, then returns the state of the turn: Claude Code cuts
+an MCP tool call after 60 s ("The operation timed out", setting `MCP_TOOL_TIMEOUT`). The
+orchestrator then calls `wait_for_turn` again.
 
-Le serveur MCP n'écoute que sur la machine locale et refuse les requêtes dont
-l'en-tête `Host` n'est pas local (anti « DNS rebinding »).
+The MCP server only listens on the local machine and refuses requests whose `Host` header
+is not local (protection against DNS rebinding).
 
-## Chat : tâches planifiées, outils, instructions
+## Chat: scheduled tasks, tools, instructions
 
-- **Tâches planifiées** (icône horloge de la barre latérale, ou demande au modèle) :
-  un message envoyé une fois, toutes les heures, chaque jour, en semaine, chaque
-  semaine, chaque mois ou selon une expression cron, dans une nouvelle conversation
-  ou toujours la même. Les échéances manquées pendant que l'application était
-  fermée sont rattrapées au démarrage.
-- **Menu des outils** sous la zone de saisie : recherche web, lecture de pages,
-  mémoire, tâches planifiées et connecteurs, activables en un clic.
-- **Instructions personnalisées** (Réglages › Instructions) : plusieurs consignes,
-  chacune activable et réservée au chat, à Hector Code ou aux deux.
-- **Thème sombre** (Réglages › Apparence) : clair, sombre ou celui de Windows.
-- **Animations** (Réglages › Apparence) : transitions entre les écrans, messages qui entrent en scène (cascade à l'ouverture d'une discussion, bulle qui éclot à l'envoi), réponse écrite à un rythme lissé, pastilles qui glissent vers l'élément choisi, menus et fenêtres qui éclosent, dépliages adoucis. « Système » suit le réglage d'animations de Windows ; « Réduites » pose tout directement à sa place.
+- **Scheduled tasks** (clock icon in the sidebar, or ask the model): a message sent once,
+  every hour, every day, on weekdays, every week, every month or according to a cron
+  expression, in a new conversation or always the same one. Deadlines missed while the
+  application was closed are caught up at startup.
+- **Tools menu** below the input box: web search, page reading, memory, scheduled tasks
+  and connectors, each toggled in one click.
+- **Custom instructions** (Réglages › Instructions): several instructions, each one
+  switchable and reserved for the chat, for Hector Code or for both.
+- **Dark theme** (Réglages › Apparence — Appearance): light, dark or the Windows theme.
+- **Animations** (Réglages › Apparence): transitions between screens, messages that make
+  an entrance (a cascade when a conversation opens, a bubble that blooms when sent), a
+  reply written at a smoothed pace, highlights that glide to the chosen item, menus and
+  windows that bloom, a soft ripple from the point where you press any clickable item,
+  disclosure chevrons that turn, and unfolded content that slides in with a fade.
+  « Système » follows Windows' animation setting; « Réduites » (Reduced) puts
+  everything straight in place.
+- **A loaded screen stays smooth**: long conversations and long Hector Code sessions
+  only draw what is near the visible area (when no screen reader is running), and at
+  rest the interface no longer asks for any frame.
 
-## Fournisseurs de modèles
+## Model providers
 
-Réglages › **Fournisseurs & modèle** : LM Studio, **llama.cpp**, Ollama, tout serveur
-compatible OpenAI, et les API cloud **Anthropic**, **OpenAI** et **Gemini** (clé API de la
-console de chaque éditeur, facturée à l'usage). Les clés restent dans la base
-locale ; l'interface n'en voit que les 4 derniers caractères. Avec un fournisseur
-cloud, les messages et contenus envoyés aux outils quittent la machine.
+Réglages › **Fournisseurs & modèle** (Providers & model): LM Studio, **llama.cpp**,
+Ollama, any OpenAI-compatible server, and the **Anthropic**, **OpenAI** and **Gemini**
+cloud APIs (an API key from each vendor's console, billed per use). Keys stay in the
+local database; the interface only sees their last 4 characters. With a cloud provider,
+messages and the content sent to tools leave the machine.
 
-**llama.cpp** (`llama-server`, URL par défaut `http://127.0.0.1:8080/v1`) : HectorLLM lit
-les routes natives du serveur. Modèle unique (`-m`) : son nom de fichier sans `.gguf`
-(ou `--alias`). Mode routeur (`--models-dir`, `--models-preset`) : tous les modèles avec
-leur état, chargés à la demande. La fenêtre de contexte est celle d'un emplacement
-(`/props`, donc `-c` divisé par `--parallel` sans `--kv-unified`), sinon `-c` des arguments
-d'un modèle du routeur pas encore chargé ; aucune route n'est appelée d'une façon qui
-chargerait un modèle. Raisonnement : niveaux que le gabarit annonce
-(`chat_template_caps.reasoning_effort_levels`), « Sans » coupe la réflexion, « Par
-défaut » laisse `--reasoning-effort` et `--reasoning-budget` du serveur s'appliquer.
-Le raisonnement passé revient à sa place dans l'historique (`<think>…</think>`).
+**llama.cpp** (`llama-server`, default URL `http://127.0.0.1:8080/v1`): HectorLLM reads
+the server's native routes. Single model (`-m`): its file name without `.gguf` (or
+`--alias`). Router mode (`--models-dir`, `--models-preset`): all models with their state,
+loaded on demand. The context window is that of one slot (`/props`, so `-c` divided by
+`--parallel` without `--kv-unified`), otherwise `-c` from the arguments of a router model
+not loaded yet; no route is ever called in a way that would load a model. Reasoning: the
+levels the template announces (`chat_template_caps.reasoning_effort_levels`), « Sans »
+(None) turns thinking off, « Par défaut » (Default) lets the server's
+`--reasoning-effort` and `--reasoning-budget` apply. Past reasoning goes back to its
+place in the history (`<think>…</think>`).
 
-L'abonnement Claude (Pro/Max) ne donne pas de clé API : il s'utilise avec le moteur
-**Claude Code · abonnement** d'Hector Code (voir ci-dessus).
+The Claude subscription (Pro/Max) does not give an API key: it is used with Hector
+Code's **Claude Code · abonnement** engine (see above).
 
-## Paramètres d'inférence
+## Inference parameters
 
-Par défaut, HectorLLM **n'envoie aucun paramètre d'inférence** (température,
-top-p, longueur maximale…) : le serveur du modèle (LM Studio, llama.cpp, Ollama) ou l'API
-applique ses propres réglages, sans changement caché de température ni limite
-arbitraire de longueur. Pour les régler depuis l'application, décochez
-**Laisser le serveur du modèle gérer les paramètres** dans les Réglages.
+By default, HectorLLM **sends no inference parameter** (temperature, top-p, maximum
+length…): the model's server (LM Studio, llama.cpp, Ollama) or the API applies its own
+settings, with no hidden temperature change and no arbitrary length limit. To set them
+from the application, untick **Laisser le serveur du modèle gérer les paramètres** (Let
+the model's server manage the parameters) in the Settings.
 
-**Raisonnement** (bouton « cerveau » sous la zone de saisie, Chat et Hector Code,
-ou `/effort <niveau>`) : « Par défaut » n'envoie rien. Les autres niveaux sont ceux que
-le modèle accepte, traduits dans le paramètre de chaque fournisseur. Avec LM Studio,
-ce sont exactement les options qu'il annonce pour le modèle (`GET /api/v1/models` :
-off/on pour Gemma 4 ou ternary-bonsai, off/low/high/xhigh pour Qwen4), envoyées dans
-`reasoning_effort`. **Garder le raisonnement** (réflexion des étapes et des tours
-précédents renvoyée au modèle) : avec LM Studio, c'est le réglage **Preserve Thinking**
-du modèle dans LM Studio qui décide. LM Studio ne le prend pas par requête, alors
-HectorLLM le lit (réglage de l'utilisateur, puis valeur du model.yaml, puis gabarit du
-modèle) et l'applique. Ailleurs, le choix se fait dans le menu : tour en cours, toute
-la session (avec `preserve_thinking: true` passé au gabarit de llama.cpp et des serveurs
-compatibles comme vLLM) ou jamais.
+**Reasoning** (the "brain" button below the input box, in Chat and Hector Code, or
+`/effort <level>`): « Par défaut » (Default) sends nothing. The other levels are those
+the model accepts, translated into each provider's parameter. With LM Studio, they are
+exactly the options it announces for the model (`GET /api/v1/models`: off/on for Gemma 4
+or ternary-bonsai, off/low/high/xhigh for Qwen4), sent in `reasoning_effort`. **Keep the
+reasoning** (thinking from previous steps and turns sent back to the model): with LM
+Studio, the model's **Preserve Thinking** setting in LM Studio decides. LM Studio does
+not take it per request, so HectorLLM reads it (the user's setting, then the value in
+model.yaml, then the model's template) and applies it. Elsewhere, the choice is made in
+the menu: the current turn, the whole session (with `preserve_thinking: true` passed to
+the template of llama.cpp and of compatible servers such as vLLM) or never.
 
-**Délai d'attente** : une requête au modèle est abandonnée seulement si le serveur
-n'envoie rien pendant **1000 s** (en-têtes ou jetons), au lieu des 300 s par défaut de
-Node. Un long prompt traité sur un GPU déjà occupé peut prendre plusieurs minutes
-avant son premier jeton. Le message d'erreur le dit (« n’a rien envoyé pendant
-1000 s »). Le bouton Arrêter interrompt toujours tout de suite.
+**Timeout**: a request to the model is abandoned only if the server sends nothing for
+**1000 s** (headers or tokens), instead of Node's default 300 s. A long prompt processed
+on a GPU that is already busy can take several minutes before its first token. The error
+message says so (« n’a rien envoyé pendant 1000 s » — sent nothing for 1000 s). The Stop
+button always interrupts at once.
 
-## Outils du chat
+## Chat tools
 
-Activez **Outils → Autoriser les appels d’outils**, puis les catégories utiles.
-Les outils sont désactivés par défaut. HectorLLM utilise les appels de fonctions
-natifs d’Ollama et LM Studio ; le modèle doit les prendre en charge. Le chargement
-à la demande des définitions vise aussi les modèles 8B+, sans garantir la fiabilité
-de tous les modèles d’une même taille.
+Turn on **Outils → Autoriser les appels d’outils** (Tools → Allow tool calls), then the
+categories you need. Tools are off by default. HectorLLM uses the native function calling
+of Ollama and LM Studio; the model must support it. Loading definitions on demand also
+targets 8B+ models, without guaranteeing the reliability of every model of a given size.
 
-Le catalogue comporte **39 outils de chat**, regroupés ainsi :
+The catalogue has **39 chat tools**, grouped as follows:
 
-| Domaine | Outils |
+| Domain | Tools |
 | --- | --- |
 | Web | `web_search`, `web_fetch`, `image_search` |
-| Historique | `conversation_search`, `recent_chats`, `read_conversation` |
-| Fichiers | `create_file`, `str_replace`, `view`, `present_files` |
-| Mémoire | `memory_read`, `memory_write`, `memory_append`, `memory_str_replace`, `memory_delete`, `memory_list` |
-| Données externes | `weather_fetch`, `places_search`, `fetch_sports_data` |
-| Graphiques et apprentissage | `chart_display_v0`, `quiz_display_v0`, `recipe_display_v0`, `translation_display_v0`, `step_card_display_v0` |
-| Choix et recommandations | `options_card_display_v0`, `comparison_card_display_v0`, `featured_card_display_v0`, `product_carousel_display_v0`, `link_preview_display_v0` |
-| Lieux et voyage | `places_map_display_v0`, `places_list_display_v0`, `itinerary_display_v0` |
+| History | `conversation_search`, `recent_chats`, `read_conversation` |
+| Files | `create_file`, `str_replace`, `view`, `present_files` |
+| Memory | `memory_read`, `memory_write`, `memory_append`, `memory_str_replace`, `memory_delete`, `memory_list` |
+| External data | `weather_fetch`, `places_search`, `fetch_sports_data` |
+| Charts and learning | `chart_display_v0`, `quiz_display_v0`, `recipe_display_v0`, `translation_display_v0`, `step_card_display_v0` |
+| Choices and recommendations | `options_card_display_v0`, `comparison_card_display_v0`, `featured_card_display_v0`, `product_carousel_display_v0`, `link_preview_display_v0` |
+| Places and travel | `places_map_display_v0`, `places_list_display_v0`, `itinerary_display_v0` |
 | Interaction | `message_compose_v1`, `ask_user_input_v0`, `read_me`, `visualize:show_widget` |
-| Méta | `tool_search`, `suggest_research`, `end_conversation` |
+| Meta | `tool_search`, `suggest_research`, `end_conversation` |
 
-Le nom transmis au protocole pour `visualize:show_widget` est
-`visualize_show_widget` (les deux-points ne sont pas acceptés par tous les backends).
-Les anciens noms mémoire/recherche restent compatibles avec les historiques.
-Aucun outil de commande shell ni conteneur n’est intégré.
+The name passed to the protocol for `visualize:show_widget` is `visualize_show_widget`
+(colons are not accepted by every backend). The old memory/search names remain compatible
+with existing histories. No shell-command or container tool is built in.
 
-### Configuration des services
+### Service configuration
 
-- **Recherche web** : le moteur se choisit dans Réglages · Outils du chat. Par
-  défaut — et sans rien configurer — le **méta-moteur intégré** répond : ni clé
-  d’API, ni compte, ni service à héberger.
+- **Web search**: the engine is chosen in Réglages · Outils du chat (Settings · Chat
+  tools). By default — and with nothing to configure — the **built-in meta-engine**
+  answers: no API key, no account, no service to host.
 
-  | Choix | Ce qu’il faut fournir |
+  | Choice | What you need to provide |
   | --- | --- |
-  | Moteurs intégrés *(défaut)* | rien |
-  | Instance SearXNG | l’adresse de votre instance, `json` autorisé dans `search.formats` |
-  | Brave Search API | une clé (`api-dashboard.search.brave.com`) |
-  | Tavily | une clé (`tavily.com`) |
-  | Serper — résultats Google | une clé (`serper.dev`) |
-  | Google Programmable Search | une clé et l’identifiant du moteur (`cx`) |
+  | Built-in engines *(default)* | nothing |
+  | SearXNG instance | the address of your instance, with `json` allowed in `search.formats` |
+  | Brave Search API | a key (`api-dashboard.search.brave.com`) |
+  | Tavily | a key (`tavily.com`) |
+  | Serper — Google results | a key (`serper.dev`) |
+  | Google Programmable Search | a key and the engine ID (`cx`) |
 
-  Un moteur choisi mais incomplet n’est pas proposé au modèle : mieux vaut qu’il
-  annonce ne pas pouvoir chercher plutôt qu’échouer à chaque appel. Les clés restent
-  dans la base locale et ne partent qu’au fournisseur concerné.
+  An engine that is chosen but incomplete is not offered to the model: better that it
+  says it cannot search than that it fails at every call. Keys stay in the local
+  database and only go to the provider concerned.
 
-  Le méta-moteur intégré interroge les pages de résultats publiques de DuckDuckGo,
-  Bing, Yahoo, Seznam et Brave comme le ferait un navigateur, puis fusionne leurs
-  classements par rang réciproque : une page citée par deux index passe devant une
-  page que seul l’un d’eux met en avant, et chaque résultat indique les moteurs qui
-  l’ont renvoyée. Jusqu’à 10 résultats, 2 par domaine au maximum.
+  The built-in meta-engine queries the public results pages of DuckDuckGo, Bing, Yahoo,
+  Seznam and Brave as a browser would, then merges their rankings by reciprocal rank: a
+  page cited by two indexes comes before a page that only one of them puts forward, and
+  each result shows the engines that returned it. Up to 10 results, at most 2 per
+  domain.
 
-  Aucun moteur n’y est indispensable. Une recherche n’en sollicite que deux à la
-  fois, pris dans des index différents et par ordre d’ancienneté d’appel ; les
-  suivants ne sont ajoutés que si la moisson est trop maigre. Un moteur qui refuse
-  (429, 403, page anti-robot) est mis en quarantaine — 2, 5, 15 puis 60 minutes —
-  pendant que les autres répondent à sa place ; une coupure réseau, elle,
-  n’incrimine personne. Les recherches identiques sont mises en cache 5 minutes.
-  En dernier recours, la recherche Wikipédia sert de filet, restreinte aux articles
-  dont le titre reprend un mot de la requête : mieux vaut un échec franc qu’une
-  source hors sujet.
+  No engine is indispensable. A search only calls on two at a time, taken from
+  different indexes and by how long ago they were last called; the next ones are added
+  only if the harvest is too thin. An engine that refuses (429, 403, anti-bot page) is
+  quarantined — 2, 5, 15, then 60 minutes — while the others answer in its place; a
+  network outage, on the other hand, blames no one. Identical searches are cached for
+  5 minutes. As a last resort, Wikipedia search serves as a safety net, restricted to
+  articles whose title contains a word of the query: better a clear failure than an
+  off-topic source.
 
-  Un moteur mal aiguillé ne renvoie pas une erreur : il renvoie dix résultats bien
-  formés qui parlent d’autre chose. Bing, interrogé sans indication de langue,
-  répondait ainsi « nouveaux parfums Kilian » par des définitions du mot « nouveau ».
-  La langue de la requête lui est donc transmise, et un contrôle de pertinence
-  s’applique ensuite à tous les moteurs : un résultat doit partager au moins un mot
-  porteur avec la requête — les mots creux (« nouveau », « meilleur », « prix »,
-  « date »…) ne comptent pas, puisqu’un contresens les partagerait aussi. Un moteur
-  dont tous les résultats sont écartés est traité comme muet, et la vague suivante
-  prend le relais.
+  A misdirected engine does not return an error: it returns ten well-formed results
+  about something else. Bing, queried without a language hint, thus answered "new
+  Kilian perfumes" with definitions of the word "new". The query's language is
+  therefore passed to it, and a relevance check then applies to every engine: a result
+  must share at least one meaningful word with the query — empty words ("new", "best",
+  "price", "date"…) do not count, since a misreading would share them too. An engine
+  whose results are all discarded is treated as silent, and the next wave takes over.
 
-  Ces moteurs restent des services tiers : ils voient les mots-clés et l’adresse IP,
-  et peuvent limiter le débit d’une adresse trop insistante. Si vous cherchez depuis
-  une adresse partagée, un VPN, ou à un rythme soutenu, une clé d’API donne une
-  régularité que les pages publiques ne garantissent pas.
+  These engines remain third-party services: they see the keywords and the IP address,
+  and may throttle an address that insists too much. If you search from a shared
+  address, a VPN, or at a sustained pace, an API key gives a regularity that the public
+  pages do not guarantee.
 
-  `node server/test/search-preview.js` lance l’interface sur des données jetables
-  avec un modèle simulé qui déclenche une vraie recherche : de quoi vérifier le
-  parcours complet sans dépendre d’un LLM local.
-- **Boucle de recherche** : un modèle local livré à lui-même fait une recherche,
-  lit dix extraits et répond — sans ouvrir une seule page. Hector le conduit
-  ailleurs par trois leviers convergents. Le prompt système des petits modèles
-  (`<web_research>`, envoyé par défaut à tous les modèles depuis le 18 déc. 2026 ; avec le
-  réglage `promptProfile` à `auto`, un modèle cloud ou local de 70B et plus reçoit une version
-  qui laisse l’effort de recherche à son jugement) décrit une boucle explicite : chercher, lire les deux ou trois meilleures pages
-  avec `web_fetch`, rechercher avec d’autres mots si elles ne suffisent pas, répondre
-  en citant les pages lues. Les définitions d’outils disent la même chose à l’endroit
-  où le modèle choisit : `web_search` rend des *pistes*, `web_fetch` est la
-  vérification, `view` (préchargé) la suite d’une page tronquée. Enfin, chaque
-  résultat porte son étape suivante dans un champ `next` — « lisez avant de
-  répondre », le chemin exact à passer à `view`, et la citation Markdown prête à
-  coller pour la page lue — parce que c’est ce que le modèle a sous les yeux au
-  moment de décider. Un appel répété à l’identique dans le même tour ressort du
-  cache avec un champ `repeated` qui le dit. Et parce qu’un modèle local oublie
-  parfois le lien même quand il l’a sous les yeux, la boucle ajoute elle-même
-  « Sources consultées : … » à toute réponse bâtie sur des pages lues qui n’en lie
-  aucune — le modèle propose, le code garantit. Le tout tient en ~6 000 tokens.
-  `node server/test/research-check.js <identifiant-chargé> ["question"]` rejoue la
-  boucle sur un modèle LM Studio réel avec le préfixe exact du chat et juge : au
-  moins une recherche, une page lue, un lien vers une page lue dans la réponse.
-- **Recherche d’images** : [Openverse](https://openverse.org/) puis
-  [Wikimedia Commons](https://commons.wikimedia.org/), sans clé. Jusqu’à 5 images
-  par appel, avec le lien vers la page source et la licence quand elle est connue.
-- **Lecture web** : pages HTML et texte publiques, sans clé. L’URL doit avoir été
-  fournie dans la conversation ou renvoyée par un outil. Le texte intégral extrait
-  est sauvegardé dans les fichiers du chat ; l’extrait et les liens sont transmis au
-  modèle, qui peut poursuivre avec `view`. Maximum 2 Mo par page ; pas de PDF,
-  de rendu JavaScript ni de connexion à un compte. Les adresses privées sont refusées.
-- **Météo** : [Open-Meteo](https://open-meteo.com/en/docs), coordonnées explicites,
-  conditions actuelles et jusqu’à 7 jours. L’API publique sans clé a des conditions
-  et limites d’usage, notamment pour les usages commerciaux ; ce n’est pas une
-  offre gratuite illimitée pour tous les déploiements.
-- **Lieux** : [Nominatim / OpenStreetMap](https://operations.osmfoundation.org/policies/nominatim/)
-  sans clé, avec cache et espacement des requêtes. Recherche textuelle de lieux et
-  adresses ; couverture des commerces variable, sans photos fournies par défaut.
-  Le connecteur [Google Places](https://developers.google.com/maps/documentation/places/web-service/text-search)
-  accepte une clé dans les réglages et restitue les photos disponibles avec leurs
-  attributions. Quotas et facturation dépendent du compte Google.
-- **Sport** : aucun fournisseur gratuit à couverture restreinte n’est imposé.
-  Utilisez un **connecteur HTTP multisport** ou des outils MCP. Le connecteur HTTP
-  reçoit en POST un JSON `{ sport, operation, query, league?, season?, match_id? }`
-  avec `operation` égal à `scores`, `standings` ou `statistics`, et renvoie un JSON.
-  Un jeton Bearer est facultatif. L’adaptateur API-Football reste disponible pour
-  le football uniquement avec une clé. La couverture dépend toujours du fournisseur.
-- **MCP** : voir « Connecteurs » (Réglages › Connecteurs) — serveurs distants avec
-  connexion du compte, ou locaux. `tool_search` charge leurs définitions avant
-  l’appel ; les outils qui modifient demandent votre accord par défaut.
+  `node server/test/search-preview.js` starts the interface on throwaway data with a
+  simulated model that triggers a real search: a way to check the whole path without
+  depending on a local LLM.
+- **Research loop**: a local model left to itself makes one search, reads ten snippets
+  and answers — without opening a single page. Hector steers it elsewhere with three
+  converging levers. The small-model system prompt (`<web_research>`, sent by default
+  to every model since 18 December 2026; with the `promptProfile` setting at `auto`, a
+  cloud or local model of 70B and above receives a version that leaves the research
+  effort to its judgement) describes an explicit loop: search, read the two or three
+  best pages with `web_fetch`, search again with other words if they are not enough,
+  answer citing the pages read. The tool definitions say the same thing at the place
+  where the model chooses: `web_search` returns *leads*, `web_fetch` is the check,
+  `view` (preloaded) the rest of a truncated page. Finally, each result carries its next
+  step in a `next` field — "read before answering", the exact path to pass to `view`,
+  and the ready-to-paste Markdown citation for the page read — because that is what the
+  model has in front of it when it decides. A call repeated identically in the same turn
+  comes back from the cache with a `repeated` field saying so. And because a local model
+  sometimes forgets the link even when it has it in front of it, the loop itself adds
+  « Sources consultées : … » (Sources consulted) to any reply built on pages read that
+  links none of them — the model proposes, the code guarantees. The whole thing fits in
+  ~6,000 tokens. `node server/test/research-check.js <loaded-identifier> ["question"]`
+  replays the loop on a real LM Studio model with the chat's exact prefix and judges:
+  at least one search, one page read, one link to a page read in the reply.
+- **Image search**: [Openverse](https://openverse.org/) then
+  [Wikimedia Commons](https://commons.wikimedia.org/), with no key. Up to 5 images per
+  call, with the link to the source page and the licence when it is known.
+- **Web reading**: public HTML and text pages, with no key. The URL must have been given
+  in the conversation or returned by a tool. The full extracted text is saved in the
+  chat's files; the extract and the links are passed to the model, which can go on with
+  `view`. At most 2 MB per page; no PDF, no JavaScript rendering and no signing in to an
+  account. Private addresses are refused.
+- **Weather**: [Open-Meteo](https://open-meteo.com/en/docs), explicit coordinates,
+  current conditions and up to 7 days. The public key-free API has terms and usage
+  limits, notably for commercial use; it is not an unlimited free offer for every
+  deployment.
+- **Places**: [Nominatim / OpenStreetMap](https://operations.osmfoundation.org/policies/nominatim/)
+  with no key, with caching and spacing between requests. Text search for places and
+  addresses; business coverage varies, no photos provided by default. The
+  [Google Places](https://developers.google.com/maps/documentation/places/web-service/text-search)
+  connector accepts a key in the settings and returns the available photos with their
+  attributions. Quotas and billing depend on the Google account.
+- **Sport**: no free provider with restricted coverage is imposed. Use a **multi-sport
+  HTTP connector** or MCP tools. The HTTP connector receives a POST with a JSON
+  `{ sport, operation, query, league?, season?, match_id? }`, where `operation` is
+  `scores`, `standings` or `statistics`, and returns JSON. A Bearer token is optional.
+  The API-Football adapter remains available for football only, with a key. Coverage
+  always depends on the provider.
+- **MCP**: see "Connectors" (Réglages › Connecteurs) — remote servers with account
+  sign-in, or local ones. `tool_search` loads their definitions before the call; tools
+  that make changes ask for your approval by default.
 
-### Fichiers, mémoire et interaction
+### Files, memory and interaction
 
-Les fichiers sont isolés par conversation. `create_file` refuse d’écraser un
-chemin existant ; `str_replace` exige une seule occurrence. `view` lit les lignes,
-les dossiers et les images ; les fichiers peuvent être téléchargés avec
-`present_files`. Un fork copie les fichiers dans leur état courant et réécrit
-les liens de téléchargement ; il ne reconstitue pas leurs versions historiques.
+Files are isolated per conversation. `create_file` refuses to overwrite an existing
+path; `str_replace` requires a single occurrence. `view` reads lines, folders and
+images; files can be downloaded with `present_files`. A fork copies the files in their
+current state and rewrites the download links; it does not rebuild their past versions.
 
-Les six outils mémoire travaillent sur plusieurs fichiers Markdown/texte. Seul
-`MEMORY.md` est injecté automatiquement ; le modèle découvre les autres avec
-`memory_list`. La lecture respecte le réglage de confidentialité. L’écriture
-nécessite également son interrupteur. Les modifications sont journalisées et
-annulables, avec détection des conflits si un fichier a changé depuis.
-Le gestionnaire de mémoire donne accès à la liste des fichiers et au journal.
-« Importer une mémoire… » y récupère ce que ChatGPT, Claude, Gemini ou un autre
-assistant sait de vous : un prompt à coller chez lui, sa réponse à coller ici, ou les
-fichiers mémoire d’un agent (Claude Code, Codex…). L’agent mémoire range chaque
-souvenir sans doublon et sans rien supprimer ; l’import entre au journal, annulable.
+The six memory tools work on several Markdown/text files. Only `MEMORY.md` is injected
+automatically; the model discovers the others with `memory_list`. Reading respects the
+privacy setting. Writing also requires its own switch. Changes are logged and can be
+undone, with conflict detection if a file has changed since.
+The memory manager gives access to the list of files and to the log.
+« Importer une mémoire… » (Import a memory…) retrieves what ChatGPT, Claude, Gemini or
+another assistant knows about you: a prompt to paste over there, its reply to paste
+here, or an agent's memory files (Claude Code, Codex…). The memory agent files each
+memory without duplicates and without deleting anything; the import goes into the log,
+and can be undone.
 
-Les widgets natifs proposent graphiques, QCM/flashcards, portions ajustables,
-minuteurs, traductions copiables, étapes, comparatifs, carrousels, cartes, onglets
-et variantes de brouillons. Les brouillons ne sont jamais envoyés. Les tracés de
-carte relient les coordonnées fournies ; aucun calcul d’itinéraire routier n’est
-impliqué. Le client natif ne charge ni tuiles de carte ni images distantes : la
-carte est dessinée localement (avec un lien vers OpenStreetMap) et les images
-d’autres sites sont remplacées par des liens. Le HTML/SVG interactif nécessite
-d’abord `read_me` ; il s’ouvre dans le navigateur comme fichier local, sous la même
-politique sans réseau que l’ancienne iframe sandboxée.
+The native widgets offer charts, quizzes/flashcards, adjustable servings, timers,
+copyable translations, steps, comparisons, carousels, maps, tabs and draft variants.
+Drafts are never sent. Map routes join the coordinates provided; no road routing is
+involved. The native client loads neither map tiles nor remote images: the map is drawn
+locally (with a link to OpenStreetMap) and images from other sites are replaced by
+links. Interactive HTML/SVG first requires `read_me`; it opens in the browser as a local
+file, under the same no-network policy as the former sandboxed iframe.
 
-`ask_user_input_v0` suspend le tour ; un bouton ou une réponse libre relance le
-chat avec le choix réel. `suggest_research` propose une recherche que l’utilisateur
-lance depuis sa carte. Elle s’exécute en arrière-plan, peut être annulée et ajoute
-un rapport téléchargeable au chat. Durée indicative 5–10 minutes, plafond 10 minutes,
-24 appels ; la publication exige la consultation d’au moins deux sites distincts.
-La qualité de la synthèse et des citations dépend du modèle.
+`ask_user_input_v0` suspends the turn; a button or a free-form answer restarts the chat
+with the actual choice. `suggest_research` proposes a research task that the user starts
+from its card. It runs in the background, can be cancelled and adds a downloadable
+report to the chat. Indicative duration 5–10 minutes, 10-minute ceiling, 24 calls;
+publishing requires consulting at least two distinct sites. The quality of the summary
+and of the citations depends on the model.
 
-`end_conversation` clôture définitivement la discussion aux nouveaux messages et
-conserve tout l’historique. Un fork permet de poursuivre dans une autre discussion.
-Le bouton **Stop** annule les requêtes en cours ; les actions déjà réalisées restent
-conservées. La régénération propose les outils en lecture seule.
+`end_conversation` closes the conversation to new messages for good and keeps the whole
+history. A fork lets you continue in another conversation. The **Stop** button cancels
+the requests in progress; actions already carried out are kept. Regeneration offers the
+read-only tools.
 
-### Vérification
+### Verification
 
-`npm test` exécute les tests isolés (SQLite, mémoire, fichiers, fournisseurs LLM
-locaux et cloud simulés, MCP, recherche, Hector Code et son moteur Claude Code
-contre un faux binaire au même protocole). `npm run test:client` lance les tests du client natif.
-Après compilation, `node server/test/preview.js` ouvre un serveur de démonstration
-sur le port 3187, avec des données temporaires ; Ctrl+C le ferme et les nettoie.
-L’essai facultatif `node server/test/local-model-check.js <identifiant-chargé>`
-vérifie la découverte, création et présentation d’un fichier via LM Studio sans
-charger ni décharger de modèle ; `node server/test/research-check.js
-<identifiant-chargé>` fait de même pour la boucle de recherche web (recherche,
-lecture, citation). L’identifiant doit être celui d’un modèle déjà chargé :
-`GET http://127.0.0.1:1234/api/v0/models` indique l’état de chacun. Les tests simulés ne prouvent pas la fiabilité
-d’un modèle réel.
+`npm test` runs the isolated tests (SQLite, memory, files, local and simulated cloud LLM
+providers, MCP, search, Hector Code and its Claude Code engine against a fake binary
+speaking the same protocol). `npm run test:client` runs the native client's tests.
+After building, `node server/test/preview.js` opens a demo server on port 3187, with
+temporary data; Ctrl+C closes it and cleans up. The optional check
+`node server/test/local-model-check.js <loaded-identifier>` verifies the discovery,
+creation and presentation of a file through LM Studio without loading or unloading a
+model; `node server/test/research-check.js <loaded-identifier>` does the same for the
+web research loop (search, reading, citation). The identifier must be that of a model
+that is already loaded: `GET http://127.0.0.1:1234/api/v0/models` gives the state of
+each. Simulated tests do not prove the reliability of a real model.
 
 ## Documentation
 
-Architecture complète, API REST/SSE, et guide pour **ajouter un provider** ou
-**des workspaces** : **[project.md](project.md)**.
+Full architecture, REST/SSE API, and a guide to **adding a provider** or **workspaces**:
+**[project.md](project.md)** (in French).
 
-## Licence
+## License
 
 MIT
