@@ -27,8 +27,13 @@ $tag = "v$version"
 
 Push-Location $root
 try {
-    gh release view $tag *> $null
-    if ($LASTEXITCODE -eq 0) { throw "La version $tag est déjà publiée." }
+    # PowerShell 5.1 change la sortie d'erreur redirigée d'un programme en erreur : la
+    # vérification se fait sans arrêt sur erreur, d'après le code de sortie.
+    $ErrorActionPreference = 'Continue'
+    gh release view $tag 2>&1 | Out-Null
+    $published = $LASTEXITCODE -eq 0
+    $ErrorActionPreference = 'Stop'
+    if ($published) { throw "La version $tag est déjà publiée." }
     $dirty = git status --porcelain
     if ($dirty) { throw 'Des modifications ne sont pas validées : validez-les avant de publier.' }
 
