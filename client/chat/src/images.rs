@@ -138,7 +138,7 @@ impl ImageCache {
             .data
             .entry(key)
             .or_insert_with(|| {
-                let raw = decode_data_url(url)?;
+                let raw = decode_data_url(url).filter(|b| !hector_core::media::too_big(b))?;
                 let size = dimensions(&raw);
                 Some((Arc::from(raw), size))
             })
@@ -153,7 +153,7 @@ impl ImageCache {
         }
         let entry = self.local.entry(path.to_owned()).or_insert_with(|| {
             let (api, p) = (api.clone(), path.to_owned());
-            Remote::Loading(Task::spawn(ctx, move || api.get_bytes(&p).ok().map(Arc::from)))
+            Remote::Loading(Task::spawn(ctx, move || api.get_bytes(&p).ok().filter(|b| !hector_core::media::too_big(b)).map(Arc::from)))
         });
         if let Remote::Loading(task) = entry {
             match task.take() {

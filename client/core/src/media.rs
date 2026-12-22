@@ -128,9 +128,20 @@ impl Item {
 
     /// Octets du média (bloquant : fil de travail).
     pub fn bytes(&self) -> Result<Arc<[u8]>, String> {
+        self.bytes_max(u64::MAX)
+    }
+
+    /// Comme [`Item::bytes`], refusé au-delà de `max` octets, d'où que vienne le média. La
+    /// lecture elle-même est bornée : la taille annoncée peut manquer ou être fausse.
+    fn bytes_max(&self, max: u64) -> Result<Arc<[u8]>, String> {
+        let too_big = || format!("{TOO_BIG}.");
+        if self.size.is_some_and(|n| n > max) {
+            return Err(too_big());
+        }
         match &self.source {
-            Source::File(p) => std::fs::read(p).map(Arc::from).map_err(|e| unreadable(&e)),
-            Source::Server { api, path } => api.get_bytes(path).map(Arc::from).map_err(|e| e.message),
+            Source::File(p) => read_file(p, max).map_err(|e| unreadable(&e))?.map(Arc::from).ok_or_else(too_big),
+            Source::Server { api, path } => api.get_bytes_max(path, max).map(Arc::from).map_err(|e| e.message),
+            Source::Bytes(b) if b.len() as u64 > max => Err(too_big()),
             Source::Bytes(b) => Ok(b.clone()),
         }
     }
@@ -147,13 +158,21 @@ impl Item {
         if std::fs::metadata(&file).is_ok_and(|m| m.len() > 0) {
             return Ok(file);
         }
-        let bytes = self.bytes()?;
+        let bytes = self.bytes_max(if self.kind == Kind::Image { DECODED_MAX } else { u64::MAX })?;
         // Écrit à côté puis renommé : une copie interrompue n'est jamais prise pour le fichier.
         let part = file.with_extension(format!("part{}", std::process::id()));
         std::fs::write(&part, &bytes).map_err(|e| format!("Copie impossible : {e}"))?;
         std::fs::rename(&part, &file).map_err(|e| format!("Copie impossible : {e}"))?;
         Ok(file)
     }
+}
+
+/// Fichier entier, ou None s'il dépasse `max` octets (jamais plus d'un octet de trop lu).
+fn read_file(path: &Path, max: u64) -> std::io::Result<Option<Vec<u8>>> {
+    use std::io::Read;
+    let mut out = Vec::new();
+    std::fs::File::open(path)?.take(max.saturating_add(1)).read_to_end(&mut out)?;
+    Ok((out.len() as u64 <= max).then_some(out))
 }
 
 fn unreadable(e: &std::io::Error) -> String {
@@ -274,6 +293,11 @@ pub struct Decoded {
 /// borne, quelques octets annonçant 60 000 × 60 000 feraient réserver des gigaoctets et
 /// emporteraient l'application (un échec d'allocation ne se rattrape pas).
 const DECODED_MAX: u64 = 512 * 1024 * 1024;
+/// Taille d'un fichier SVG au plus : du texte, qui devient bien plus lourd une fois analysé.
+const SVG_MAX: u64 = 32 * 1024 * 1024;
+/// Formats décodés ici : jamais confiés au système, même en cas d'échec. Windows ne reçoit
+/// que ceux que l'application ne sait pas lire.
+const DECODED_HERE: &[ImageFormat] = &[ImageFormat::Png, ImageFormat::Jpeg, ImageFormat::Gif, ImageFormat::WebP, ImageFormat::Bmp];
 /// Pixels gardés au plus pour une animation (4 octets chacun).
 const ANIMATION_BUDGET: u64 = 64_000_000;
 /// Pixels décodés au plus pour une animation, à sa taille d'origine : borne le temps de calcul.
@@ -292,48 +316,45 @@ pub fn decode(item: &Item, max: u32, animated: bool) -> Result<Decoded, String> 
     if SYSTEM_IMAGE_EXT.contains(&ext.as_str()) {
         return decode_by_system(item, max);
     }
-    if item.path().and_then(|p| std::fs::metadata(p).ok()).is_some_and(|m| m.len() > DECODED_MAX) {
-        return Err(format!("{TOO_BIG}."));
-    }
-    let bytes = item.bytes()?;
     if ext == "svg" {
         let folder = item.path().and_then(Path::parent);
-        return decode_svg(&bytes, max, folder);
+        return decode_svg(&item.bytes_max(SVG_MAX)?, max, folder);
     }
-    match decode_bytes(&bytes, max, animated) {
-        Ok(d) => Ok(d),
-        // Le système la décoderait dans ce processus, sans borne connue.
-        Err(Refused::TooBig(e)) => Err(e),
-        // Extension trompeuse, ou variante que seul le système connaît.
-        Err(Refused::Unreadable(e)) => decode_by_system(item, max).map_err(|_| e),
+    let bytes = item.bytes_max(DECODED_MAX)?;
+    // Le contenu décide, pas l'erreur : un fichier d'un format connu mais refusé ou abîmé ne va
+    // jamais au système, qui le décoderait sans borne connue.
+    match image::guess_format(&bytes) {
+        Ok(f) if DECODED_HERE.contains(&f) => decode_bytes(&bytes, max, animated),
+        // Extension trompeuse (HEIC nommé « .jpg »…).
+        _ => decode_by_system(item, max).map_err(|_| UNREADABLE.to_owned()),
     }
 }
 
 const TOO_BIG: &str = "Image trop grande pour être ouverte ici";
+const UNREADABLE: &str = "Image illisible : le fichier est abîmé ou d’un format inconnu.";
 
-/// Pourquoi une image n'est pas décodée ici.
-#[derive(Debug, PartialEq)]
-enum Refused {
-    /// Au-delà des bornes : à ne confier à aucun autre décodeur.
-    TooBig(String),
-    Unreadable(String),
+/// Erreur d'un décodeur, en clair.
+fn refusal(e: image::ImageError) -> String {
+    if matches!(e, image::ImageError::Limits(_)) { format!("{TOO_BIG}.") } else { UNREADABLE.to_owned() }
 }
 
-impl From<image::ImageError> for Refused {
-    fn from(e: image::ImageError) -> Self {
-        match e {
-            image::ImageError::Limits(_) => Refused::TooBig(format!("{TOO_BIG}.")),
-            _ => Refused::Unreadable("Image illisible : le fichier est abîmé ou d’un format inconnu.".into()),
-        }
-    }
+/// Mémoire que prendra une image décodée, d'après son en-tête. Tout finit en RGBA, 4 octets
+/// par pixel ; un format à 16 bits en prend davantage.
+fn weight(decoder: &impl ImageDecoder) -> u64 {
+    let (w, h) = decoder.dimensions();
+    (w as u64 * h as u64).saturating_mul(4).max(decoder.total_bytes())
 }
 
 /// Refuse une image dont l'en-tête annonce plus que [`DECODED_MAX`], avant toute réservation.
-fn check_size(decoder: &impl ImageDecoder) -> Result<(), Refused> {
+fn check_size(decoder: &impl ImageDecoder) -> Result<(), String> {
     let (w, h) = decoder.dimensions();
-    // Tout finit en RGBA, 4 octets par pixel ; un format à 16 bits en prend davantage.
-    let bytes = (w as u64 * h as u64).saturating_mul(4).max(decoder.total_bytes());
-    if bytes > DECODED_MAX { Err(Refused::TooBig(format!("{TOO_BIG} ({w} × {h})."))) } else { Ok(()) }
+    if weight(decoder) > DECODED_MAX { Err(format!("{TOO_BIG} ({w} × {h}).")) } else { Ok(()) }
+}
+
+/// Image que les chargeurs d'egui ne doivent pas recevoir : ils réservent sans borne la taille
+/// que l'en-tête annonce.
+pub fn too_big(bytes: &[u8]) -> bool {
+    ImageReader::new(Cursor::new(bytes)).with_guessed_format().ok().and_then(|r| r.into_decoder().ok()).is_some_and(|d| check_size(&d).is_err())
 }
 
 /// Mêmes bornes pour ce que les décodeurs réservent eux-mêmes en chemin.
@@ -372,11 +393,11 @@ fn to_color(img: &DynamicImage, max: u32) -> ColorImage {
 }
 
 /// Image en mémoire (hors SVG).
-fn decode_bytes(bytes: &[u8], max: u32, animated: bool) -> Result<Decoded, Refused> {
-    let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format().map_err(image::ImageError::IoError)?;
+fn decode_bytes(bytes: &[u8], max: u32, animated: bool) -> Result<Decoded, String> {
+    let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format().map_err(|_| UNREADABLE.to_owned())?;
     let format = reader.format();
     reader.limits(limits());
-    let mut decoder = reader.into_decoder()?;
+    let mut decoder = reader.into_decoder().map_err(refusal)?;
     // Vaut aussi pour les animations : la même toile, lue dans le même en-tête.
     check_size(&decoder)?;
     if animated {
@@ -400,7 +421,7 @@ fn decode_bytes(bytes: &[u8], max: u32, animated: bool) -> Result<Decoded, Refus
         }
     }
     let orientation = decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
-    let mut img = DynamicImage::from_decoder(decoder)?;
+    let mut img = DynamicImage::from_decoder(decoder).map_err(refusal)?;
     img.apply_orientation(orientation);
     let size = (img.width(), img.height());
     let frame = to_color(&img, max);
@@ -457,29 +478,50 @@ fn svg_href_allowed(href: &str) -> bool {
     !href.contains(':') && Path::new(href).components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
 }
 
-/// Image incorporée ou liée d'un SVG : mêmes bornes qu'une image ouverte seule (un SVG imbriqué
-/// ne charge lui-même aucune image).
-fn svg_image_bounded(kind: resvg::usvg::ImageKind) -> Option<resvg::usvg::ImageKind> {
-    use resvg::usvg::ImageKind::{GIF, JPEG, PNG, SVG, WEBP};
-    let small = match &kind {
-        JPEG(b) | PNG(b) | GIF(b) | WEBP(b) => ImageReader::new(Cursor::new(b.as_slice())).with_guessed_format().ok()?.into_decoder().is_ok_and(|d| check_size(&d).is_ok()),
-        SVG(_) => true,
-    };
-    small.then_some(kind)
+/// Image incorporée ou liée d'un SVG acceptée : une image entière dont le poids décodé tient
+/// dans ce qui reste de `budget`, partagé par toutes celles du dessin, ou un petit SVG non
+/// compressé (qui ne charge lui-même aucune image).
+fn svg_image_allowed(data: &[u8], budget: &Mutex<u64>) -> bool {
+    if image::guess_format(data).is_err() {
+        return data.len() as u64 <= SVG_MAX && !is_gzip(data);
+    }
+    let decoder = ImageReader::new(Cursor::new(data)).with_guessed_format().ok().and_then(|r| r.into_decoder().ok());
+    let mut left = budget.lock();
+    let rest = decoder.and_then(|d| left.checked_sub(weight(&d)));
+    if let Some(n) = rest {
+        *left = n;
+    }
+    rest.is_some()
+}
+
+/// Un SVG compressé (SVGZ) se déplie sans borne : quelques kilo-octets peuvent en donner des
+/// milliards. Il est refusé partout.
+fn is_gzip(data: &[u8]) -> bool {
+    data.starts_with(&[0x1f, 0x8b])
 }
 
 /// SVG rendu net pour la visionneuse. Ses images liées ne sont lues que dans le dossier d'un
 /// fichier de cette machine ; jamais d'adresse distante.
 fn decode_svg(bytes: &[u8], max: u32, folder: Option<&Path>) -> Result<Decoded, String> {
     use resvg::usvg::{ImageHrefResolver, Options, Transform, Tree};
-    let (inside, read, data) = (folder.is_some(), ImageHrefResolver::default_string_resolver(), ImageHrefResolver::default_data_resolver());
+    if is_gzip(bytes) {
+        return Err("SVG compressé : il ne s’ouvre pas ici.".into());
+    }
+    let (from_data, from_file) = (ImageHrefResolver::default_data_resolver(), ImageHrefResolver::default_data_resolver());
+    let budget = Arc::new(Mutex::new(DECODED_MAX));
+    let (left, dir) = (budget.clone(), folder.map(Path::to_path_buf));
     let opt = Options {
         resources_dir: folder.map(Path::to_path_buf),
         font_family: "Segoe UI".into(),
         fontdb: svg_fonts(),
         image_href_resolver: ImageHrefResolver {
-            resolve_data: Box::new(move |mime, bytes, opt| data(mime, bytes, opt).and_then(svg_image_bounded)),
-            resolve_string: Box::new(move |href, opt| if inside && svg_href_allowed(href) { read(href, opt).and_then(svg_image_bounded) } else { None }),
+            resolve_data: Box::new(move |mime, bytes, opt| if svg_image_allowed(&bytes, &budget) { from_data(mime, bytes, opt) } else { None }),
+            resolve_string: Box::new(move |href, opt| {
+                let file = dir.as_ref().filter(|_| svg_href_allowed(href))?.join(href);
+                let bytes = read_file(&file, DECODED_MAX).ok()??;
+                // « text/plain » : la nature du fichier se lit dans son contenu.
+                if svg_image_allowed(&bytes, &left) { from_file("text/plain", Arc::new(bytes), opt) } else { None }
+            }),
         },
         ..Default::default()
     };
@@ -857,18 +899,26 @@ mod tests {
         let bomb = hollow_png(60_000, 60_000);
         assert!(bomb.len() < 100);
         let e = decode_bytes(&bomb, 720, true).err().unwrap();
-        assert_eq!(e, Refused::TooBig("Image trop grande pour être ouverte ici (60000 × 60000).".into()));
+        assert_eq!(e, "Image trop grande pour être ouverte ici (60000 × 60000).");
         // GIF : toile immense, ou toile minuscule et image immense (bornes du décodeur).
         let (canvas, frame) = (hollow_gif(65_535, 65_535), hollow_gif(10, 65_535));
         for gif in [&canvas, &frame] {
-            assert!(matches!(decode_bytes(gif, 720, true).err(), Some(Refused::TooBig(_))));
+            assert!(decode_bytes(gif, 720, true).err().unwrap().starts_with(TOO_BIG));
         }
-        // Rien de tout cela n'est confié au système ; un fichier seulement illisible, si.
+        // Rien de tout cela n'est confié au système, quelle que soit l'erreur du décodeur (un BMP
+        // de plus de 65 535 pixels de côté passe pour abîmé). Un format inconnu, si.
+        let mut bmp = b"BM".to_vec();
+        for n in [54u32, 0, 54, 40, 70_000, 70_000, 1 | 24 << 16, 0, 0, 0, 0, 0, 0] {
+            bmp.extend(n.to_le_bytes());
+        }
+        let cut = &png(8, 8, [1, 2, 3, 255])[..40];
         install(Box::new(Spy));
         let open = |name: &str, bytes: &[u8]| decode(&Item { name: name.into(), kind: Kind::Image, source: Source::Bytes(Arc::from(bytes)), size: None }, 720, true).err().unwrap();
         for (name, bytes) in [("bombe.png", &bomb), ("toile.gif", &canvas), ("image.gif", &frame)] {
             assert!(open(name, bytes).starts_with(TOO_BIG), "{name}");
         }
+        assert_eq!((open("bombe.bmp", &bmp), open("coupee.png", cut)), (UNREADABLE.to_owned(), UNREADABLE.to_owned()));
+        assert!(too_big(&bomb) && !too_big(&png(8, 8, [1, 2, 3, 255])) && !too_big(b"autre chose"), "garde des chargeurs d'egui");
         assert_eq!(SPIED.load(std::sync::atomic::Ordering::Relaxed), 0, "jamais donné au système");
         assert!(open("abimee.png", b"pas une image").starts_with("Image illisible"));
         assert_eq!(SPIED.load(std::sync::atomic::Ordering::Relaxed), 1);
@@ -885,7 +935,45 @@ mod tests {
             d.frames[0].0.pixels[800 * 1600 + 800]
         };
         assert_eq!(embed(&bomb), Color32::from_rgb(0, 0, 255));
+        assert_eq!(embed(&[0x1f, 0x8b, 8, 0]), Color32::from_rgb(0, 0, 255), "SVGZ incorporé ignoré");
+        assert!(decode_svg(&[0x1f, 0x8b, 8, 0], 1600, None).err().unwrap().starts_with("SVG compressé"));
+        // Le budget est commun à toutes les images d'un dessin.
+        let budget = Mutex::new(DECODED_MAX);
+        let half = hollow_png(9000, 9000);
+        assert_eq!([(); 3].map(|()| svg_image_allowed(&half, &budget)), [true, false, false]);
         assert_eq!(embed(&png(4, 4, [255, 0, 0, 255])), Color32::from_rgb(255, 0, 0), "image ordinaire gardée");
+    }
+
+    #[test]
+    fn reading_stops_at_the_limit_whatever_the_source() {
+        use std::io::{Read, Write};
+        let path = std::env::temp_dir().join(format!("hector-lecture-{}.png", std::process::id()));
+        std::fs::write(&path, [7u8; 100]).unwrap();
+        let file = |size| Item { name: "a.png".into(), kind: Kind::Image, source: Source::File(path.clone()), size };
+        assert_eq!(file(None).bytes_max(100).unwrap().len(), 100);
+        assert!(file(None).bytes_max(99).unwrap_err().starts_with(TOO_BIG), "taille inconnue");
+        assert!(file(Some(5)).bytes_max(99).unwrap_err().starts_with(TOO_BIG), "taille annoncée fausse");
+        assert!(file(Some(500)).bytes_max(100).unwrap_err().starts_with(TOO_BIG), "refusé sans lire");
+        let _ = std::fs::remove_file(&path);
+        let bytes = Item::image_bytes("a.png", Arc::from([7u8; 100].as_slice()));
+        assert!(bytes.bytes_max(100).is_ok() && bytes.bytes_max(99).is_err());
+
+        // Serveur qui n'annonce pas de taille et n'en finit pas d'écrire.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let api = Api::local(listener.local_addr().unwrap().port());
+        let server = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let _ = s.read(&mut [0u8; 1024]);
+            let _ = s.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n");
+            let mut sent = 0u64;
+            while sent < 200_000_000 && s.write_all(&[7u8; 64 * 1024]).is_ok() {
+                sent += 64 * 1024;
+            }
+            sent
+        });
+        let item = Item::server(&api, "/api/artifacts/x", "a.png", None).unwrap();
+        assert!(item.bytes_max(1_000_000).unwrap_err().contains("trop volumineux"));
+        assert!(server.join().unwrap() < 100_000_000, "connexion coupée à la limite");
     }
 
     #[test]

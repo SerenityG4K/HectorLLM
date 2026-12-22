@@ -37,7 +37,7 @@ impl ImageCache {
                 if !head.starts_with("data:image/") || !head.ends_with(";base64") {
                     return None;
                 }
-                base64::engine::general_purpose::STANDARD.decode(data.trim()).ok().map(Arc::from)
+                base64::engine::general_purpose::STANDARD.decode(data.trim()).ok().filter(|b| !hector_core::media::too_big(b)).map(Arc::from)
             })
             .clone();
         (key, bytes)

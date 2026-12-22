@@ -160,10 +160,20 @@ impl Api {
 
     /// Corps brut d'une réponse (fichiers et images servis par le serveur local).
     pub fn get_bytes(&self, path: &str) -> ApiResult<Vec<u8>> {
+        self.get_bytes_max(path, u64::MAX)
+    }
+
+    /// Comme [`Api::get_bytes`], arrêté dès que le corps dépasse `max` octets : la taille
+    /// annoncée peut manquer ou être fausse.
+    pub fn get_bytes_max(&self, path: &str, max: u64) -> ApiResult<Vec<u8>> {
         let req = Request { method: "GET", path, body: None, accept: "*/*", idle_timeout: Some(REST_TIMEOUT), cancel: None };
         let resp = http::send(self.inner.addr, &req).map_err(ApiError::network)?;
         let status = resp.status;
-        let raw = resp.read_all().map_err(ApiError::network)?;
+        let mut raw = Vec::new();
+        resp.take(max.saturating_add(1)).read_to_end(&mut raw).map_err(ApiError::network)?;
+        if raw.len() as u64 > max {
+            return Err(ApiError { status, message: "Ce fichier est trop volumineux pour être ouvert ici.".into(), data: None });
+        }
         if (200..300).contains(&status) {
             Ok(raw)
         } else {

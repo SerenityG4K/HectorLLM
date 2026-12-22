@@ -324,6 +324,16 @@ tour d'un orchestrateur) finit en bloc refusé « Bloqué par le mode Auto : …
   vidéo ; chaque image, réduite à sa taille à l'écran, devient une texture. Sans eux (autres
   systèmes, tests qui ne les installent pas), la visionneuse propose une autre application.
 - Une vidéo du serveur est copiée dans `%TEMP%\hectorllm-media-<pid>`, effacé en quittant.
+- **Un média vient d'un fichier dont on ne sait rien** : tout ce qui s'y lit est borné.
+  - Lecture : `Item::bytes_max`, pour toutes les sources (512 Mo par image, 32 Mo par SVG).
+  - Décodage : la taille annoncée par l'en-tête est vérifiée avant toute réservation
+    (`check_size`, 512 Mo décodés) ; une animation s'arrête à un nombre d'images, de pixels
+    et de secondes (`ANIMATION_*`).
+  - Windows ne reçoit que les formats que l'application ne lit pas (`DECODED_HERE`), jamais
+    un fichier qu'elle a refusé.
+  - Une image donnée aux chargeurs d'egui (`Image::from_bytes`) passe d'abord par
+    `media::too_big` : eux réservent sans borne.
+  - Un SVG compressé est refusé, et les images d'un même SVG partagent un budget.
 - Un SVG ne lit que des images voisines de son fichier (`svg_href_allowed`) : ni adresse, ni
   chemin absolu, ni partage réseau.
 - Piège : un sous-`Ui` posé après un élément qui apparaît et disparaît change
