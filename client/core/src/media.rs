@@ -280,6 +280,9 @@ const ANIMATION_BUDGET: u64 = 64_000_000;
 const ANIMATION_WORK: u64 = 2_000_000_000;
 /// Images au plus dans une animation : celles d'un pixel ne coûtent rien aux deux budgets.
 const ANIMATION_FRAMES: usize = 3000;
+/// Temps de décodage au plus d'une animation. Les pixels comptés sont ceux de la toile ; une
+/// image de GIF peut la dépasser de beaucoup, et seul le temps mesure ce travail-là.
+const ANIMATION_TIME: Duration = Duration::from_secs(10);
 /// Côté d'une animation réduite pour tenir dans ce budget.
 const ANIMATION_SIDE: u32 = 960;
 
@@ -289,6 +292,9 @@ pub fn decode(item: &Item, max: u32, animated: bool) -> Result<Decoded, String> 
     if SYSTEM_IMAGE_EXT.contains(&ext.as_str()) {
         return decode_by_system(item, max);
     }
+    if item.path().and_then(|p| std::fs::metadata(p).ok()).is_some_and(|m| m.len() > DECODED_MAX) {
+        return Err(format!("{TOO_BIG}."));
+    }
     let bytes = item.bytes()?;
     if ext == "svg" {
         let folder = item.path().and_then(Path::parent);
@@ -296,21 +302,38 @@ pub fn decode(item: &Item, max: u32, animated: bool) -> Result<Decoded, String> 
     }
     match decode_bytes(&bytes, max, animated) {
         Ok(d) => Ok(d),
-        // Trop grande : le système la décoderait dans ce processus, sans borne connue.
-        Err(e) if e.starts_with(TOO_BIG) => Err(e),
+        // Le système la décoderait dans ce processus, sans borne connue.
+        Err(Refused::TooBig(e)) => Err(e),
         // Extension trompeuse, ou variante que seul le système connaît.
-        Err(e) => decode_by_system(item, max).map_err(|_| e),
+        Err(Refused::Unreadable(e)) => decode_by_system(item, max).map_err(|_| e),
     }
 }
 
 const TOO_BIG: &str = "Image trop grande pour être ouverte ici";
 
+/// Pourquoi une image n'est pas décodée ici.
+#[derive(Debug, PartialEq)]
+enum Refused {
+    /// Au-delà des bornes : à ne confier à aucun autre décodeur.
+    TooBig(String),
+    Unreadable(String),
+}
+
+impl From<image::ImageError> for Refused {
+    fn from(e: image::ImageError) -> Self {
+        match e {
+            image::ImageError::Limits(_) => Refused::TooBig(format!("{TOO_BIG}.")),
+            _ => Refused::Unreadable("Image illisible : le fichier est abîmé ou d’un format inconnu.".into()),
+        }
+    }
+}
+
 /// Refuse une image dont l'en-tête annonce plus que [`DECODED_MAX`], avant toute réservation.
-fn check_size(decoder: &impl ImageDecoder) -> Result<(), String> {
+fn check_size(decoder: &impl ImageDecoder) -> Result<(), Refused> {
     let (w, h) = decoder.dimensions();
     // Tout finit en RGBA, 4 octets par pixel ; un format à 16 bits en prend davantage.
     let bytes = (w as u64 * h as u64).saturating_mul(4).max(decoder.total_bytes());
-    if bytes > DECODED_MAX { Err(format!("{TOO_BIG} ({w} × {h}).")) } else { Ok(()) }
+    if bytes > DECODED_MAX { Err(Refused::TooBig(format!("{TOO_BIG} ({w} × {h})."))) } else { Ok(()) }
 }
 
 /// Mêmes bornes pour ce que les décodeurs réservent eux-mêmes en chemin.
@@ -349,13 +372,11 @@ fn to_color(img: &DynamicImage, max: u32) -> ColorImage {
 }
 
 /// Image en mémoire (hors SVG).
-pub fn decode_bytes(bytes: &[u8], max: u32, animated: bool) -> Result<Decoded, String> {
-    let bad = |_| "Image illisible : le fichier est abîmé ou d’un format inconnu.".to_owned();
-    let reader = || ImageReader::new(Cursor::new(bytes)).with_guessed_format().map_err(|e| e.to_string());
-    let format = reader()?.format();
-    let mut limited = reader()?;
-    limited.limits(limits());
-    let mut decoder = limited.into_decoder().map_err(bad)?;
+fn decode_bytes(bytes: &[u8], max: u32, animated: bool) -> Result<Decoded, Refused> {
+    let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format().map_err(image::ImageError::IoError)?;
+    let format = reader.format();
+    reader.limits(limits());
+    let mut decoder = reader.into_decoder()?;
     // Vaut aussi pour les animations : la même toile, lue dans le même en-tête.
     check_size(&decoder)?;
     if animated {
@@ -364,13 +385,13 @@ pub fn decode_bytes(bytes: &[u8], max: u32, animated: bool) -> Result<Decoded, S
             Some(ImageFormat::Gif) => image::codecs::gif::GifDecoder::new(Cursor::new(bytes))
                 .and_then(|mut d| d.set_limits(limits()).map(|()| d))
                 .ok()
-                .map(|d| animation(d.into_frames(), max)),
-            Some(ImageFormat::WebP) => image::codecs::webp::WebPDecoder::new(Cursor::new(bytes)).ok().filter(|d| d.has_animation()).map(|d| animation(d.into_frames(), max)),
+                .map(|d| animation(d.into_frames(), max, ANIMATION_TIME)),
+            Some(ImageFormat::WebP) => image::codecs::webp::WebPDecoder::new(Cursor::new(bytes)).ok().filter(|d| d.has_animation()).map(|d| animation(d.into_frames(), max, ANIMATION_TIME)),
             Some(ImageFormat::Png) => image::codecs::png::PngDecoder::with_limits(Cursor::new(bytes), limits())
                 .ok()
                 .filter(|d| d.is_apng().unwrap_or(false))
                 .and_then(|d| d.apng().ok())
-                .map(|d| animation(d.into_frames(), max)),
+                .map(|d| animation(d.into_frames(), max, ANIMATION_TIME)),
             _ => None,
         };
         if let Some((frames, size)) = frames.filter(|(f, _)| f.len() > 1) {
@@ -379,7 +400,7 @@ pub fn decode_bytes(bytes: &[u8], max: u32, animated: bool) -> Result<Decoded, S
         }
     }
     let orientation = decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
-    let mut img = DynamicImage::from_decoder(decoder).map_err(bad)?;
+    let mut img = DynamicImage::from_decoder(decoder)?;
     img.apply_orientation(orientation);
     let size = (img.width(), img.height());
     let frame = to_color(&img, max);
@@ -388,8 +409,9 @@ pub fn decode_bytes(bytes: &[u8], max: u32, animated: bool) -> Result<Decoded, S
 }
 
 /// Images d'une animation, réduites et bornées : une longue animation est coupée plutôt que
-/// de remplir la mémoire.
-fn animation(frames: image::Frames<'_>, max: u32) -> (Vec<(ColorImage, Duration)>, (u32, u32)) {
+/// de remplir la mémoire ou d'occuper le fil plus de `time`.
+fn animation(frames: image::Frames<'_>, max: u32, time: Duration) -> (Vec<(ColorImage, Duration)>, (u32, u32)) {
+    let start = std::time::Instant::now();
     let mut out = Vec::new();
     let mut size = (0, 0);
     let (mut spent, mut work) = (0u64, 0u64);
@@ -406,7 +428,7 @@ fn animation(frames: image::Frames<'_>, max: u32) -> (Vec<(ColorImage, Duration)
         spent += (color.size[0] * color.size[1]) as u64;
         work += size.0 as u64 * size.1 as u64;
         out.push((color, delay));
-        if spent > ANIMATION_BUDGET || work > ANIMATION_WORK || out.len() >= ANIMATION_FRAMES {
+        if spent > ANIMATION_BUDGET || work > ANIMATION_WORK || out.len() >= ANIMATION_FRAMES || start.elapsed() > time {
             break;
         }
     }
@@ -815,19 +837,41 @@ mod tests {
         [&b"GIF89a"[..], &c, &c, &[0x80, 0, 0, 0, 0, 0, 255, 255, 255, 0x2c, 0, 0, 0, 0], &f, &f, &[0, 2, 1, 0x2c, 0, 0x3b]].concat()
     }
 
+    /// Système simulé : compte les aperçus demandés, n'en rend aucun.
+    struct Spy;
+    static SPIED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    impl Backend for Spy {
+        fn open(&self, _: &Path, _: Arc<dyn Fn() + Send + Sync>) -> Result<Box<dyn Player>, String> {
+            Err("simulé".into())
+        }
+        fn poster(&self, _: &Path, _: u32) -> Result<Poster, String> {
+            SPIED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Err("simulé".into())
+        }
+    }
+
     #[test]
     fn a_header_cannot_reserve_gigabytes() {
         // 60 000 × 60 000 en RGBA : 14 Go annoncés par moins de cent octets.
         let bomb = hollow_png(60_000, 60_000);
         assert!(bomb.len() < 100);
         let e = decode_bytes(&bomb, 720, true).err().unwrap();
-        assert_eq!(e, "Image trop grande pour être ouverte ici (60000 × 60000).");
-        assert!(decode_bytes(&hollow_gif(65_535, 65_535), 720, true).err().unwrap().starts_with(TOO_BIG), "toile du GIF");
-        // Toile minuscule, image immense : refusée par les bornes du décodeur.
-        assert!(decode_bytes(&hollow_gif(10, 65_535), 720, true).is_err());
-        // Pas de second essai par le système.
-        let item = Item { name: "bombe.png".into(), kind: Kind::Image, source: Source::Bytes(Arc::from(bomb.clone())), size: None };
-        assert!(decode(&item, 720, true).err().unwrap().starts_with(TOO_BIG));
+        assert_eq!(e, Refused::TooBig("Image trop grande pour être ouverte ici (60000 × 60000).".into()));
+        // GIF : toile immense, ou toile minuscule et image immense (bornes du décodeur).
+        let (canvas, frame) = (hollow_gif(65_535, 65_535), hollow_gif(10, 65_535));
+        for gif in [&canvas, &frame] {
+            assert!(matches!(decode_bytes(gif, 720, true).err(), Some(Refused::TooBig(_))));
+        }
+        // Rien de tout cela n'est confié au système ; un fichier seulement illisible, si.
+        install(Box::new(Spy));
+        let open = |name: &str, bytes: &[u8]| decode(&Item { name: name.into(), kind: Kind::Image, source: Source::Bytes(Arc::from(bytes)), size: None }, 720, true).err().unwrap();
+        for (name, bytes) in [("bombe.png", &bomb), ("toile.gif", &canvas), ("image.gif", &frame)] {
+            assert!(open(name, bytes).starts_with(TOO_BIG), "{name}");
+        }
+        assert_eq!(SPIED.load(std::sync::atomic::Ordering::Relaxed), 0, "jamais donné au système");
+        assert!(open("abimee.png", b"pas une image").starts_with("Image illisible"));
+        assert_eq!(SPIED.load(std::sync::atomic::Ordering::Relaxed), 1);
         // La borne laisse passer les grandes images réelles (11 585 × 11 585 pixels).
         let head = |w, h| check_size(&ImageReader::with_format(Cursor::new(hollow_png(w, h)), ImageFormat::Png).into_decoder().unwrap());
         assert!(head(11_585, 11_585).is_ok() && head(11_586, 11_586).is_err());
@@ -847,8 +891,15 @@ mod tests {
     #[test]
     fn an_endless_animation_stops() {
         let endless = std::iter::repeat_with(|| Ok(Frame::new(RgbaImage::new(1, 1))));
-        let (frames, size) = animation(image::Frames::new(Box::new(endless)), 720);
+        let (frames, size) = animation(image::Frames::new(Box::new(endless)), 720, Duration::from_secs(60));
         assert_eq!((frames.len(), size), (ANIMATION_FRAMES, (1, 1)));
+        // Images lentes à décoder dont la toile ne dit rien : arrêtées par le temps.
+        let slow = std::iter::repeat_with(|| {
+            std::thread::sleep(Duration::from_millis(10));
+            Ok(Frame::new(RgbaImage::new(1, 1)))
+        });
+        let (frames, _) = animation(image::Frames::new(Box::new(slow)), 720, Duration::from_millis(100));
+        assert!((1..=11).contains(&frames.len()), "{}", frames.len());
     }
 
     #[test]
