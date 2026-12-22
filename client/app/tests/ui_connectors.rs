@@ -279,3 +279,31 @@ fn one_click_catalog_and_google_access() {
     assert_no_panic(&h);
 }
 
+#[test]
+fn chat_adds_a_connector_with_approval_and_sign_in() {
+    let _gpu = gpu();
+    let server = FixtureServer::start("connectors_ai_add", "demo+connectors");
+    let mut h = harness(&server, SIZE);
+    settle(&mut h, "chat chargé", |h| has_text(h, "Question rapide"));
+
+    // Hector propose le connecteur : carte d'accord (adresse, disponibilité, raison).
+    send(&mut h, "Ajoute le wiki de l'équipe");
+    settle(&mut h, "demande d'ajout", |h| exists(h, Role::Button, "Ajouter") && has_text(h, "Hector veut ajouter le connecteur « Wiki IA »"));
+    assert!(has_text(&h, "Chat et Hector Code"), "disponibilité affichée");
+    assert!(has_text(&h, "« Pour lire et créer vos pages. »"), "raison affichée");
+    assert!(!exists(&h, Role::Button, "Toujours autoriser"), "pas de « toujours » pour un connecteur");
+    assert!(server.api().get("/api/connectors").unwrap().arr_of("connectors").is_empty(), "rien n'est créé avant l'accord");
+    capture(&mut h, "connectors-13-ia-demande");
+
+    // Accord : la connexion du compte attend le navigateur.
+    click(&mut h, Role::Button, "Ajouter");
+    settle(&mut h, "connexion du compte", |h| has_text(h, "Connectez votre compte Wiki IA") && exists(h, Role::Button, "Rouvrir la page de connexion"));
+    capture(&mut h, "connectors-14-ia-connexion");
+    assert_eq!(server.api().post("/fake/oauth/browser", &json!({})).unwrap().i64_of("status"), Some(200));
+    settle(&mut h, "connecteur prêt", |h| has_text(h, "Connecteur : Connected (the user signed in): 3 tools") && exists(h, Role::Button, "Envoyer"));
+    capture(&mut h, "connectors-15-ia-connecte");
+    let c = connector(&server, "wiki-ia");
+    assert_eq!(c.str_of("status"), "connected");
+    assert_no_panic(&h);
+}
+

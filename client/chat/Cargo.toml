@@ -8,6 +8,7 @@ license.workspace = true
 
 [dependencies]
 hector-core.workspace = true
+hector-browser.workspace = true
 egui.workspace = true
 serde.workspace = true
 serde_json.workspace = true

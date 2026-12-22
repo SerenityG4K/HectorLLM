@@ -11,6 +11,7 @@ mod http;
 pub mod icons;
 mod icons_data;
 pub mod markdown;
+pub mod media;
 pub mod mention_picker;
 pub mod mentions;
 pub mod motion;
@@ -25,6 +26,7 @@ pub mod task;
 pub mod theme;
 pub mod util;
 pub mod update;
+pub mod viewer;
 pub mod widgets;
 
 pub use api::{Api, ApiError, JsonExt};

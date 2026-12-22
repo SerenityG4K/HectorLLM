@@ -272,12 +272,20 @@ fn address_field(b: &mut Browser, ui: &mut Ui, width: f32, url: &str, loading: b
 // ---------------------------------------------------------------------------
 // Bandeaux
 
-/// Pastille « Hector Code agit : … » à droite de la rangée des onglets ; renvoie sa largeur.
+/// Qui agit dans le navigateur affiché : Hector (navigateur d'une discussion du Chat, session
+/// « chat-<id> ») ou Hector Code (session Code).
+pub fn actor(session: Option<&str>) -> &'static str {
+    if session.is_some_and(|s| s.starts_with("chat-")) { "Hector" } else { "Hector Code" }
+}
+
+/// Pastille « Hector Code agit : … » (« Hector agit » dans le Chat) à droite de la rangée des
+/// onglets ; renvoie sa largeur.
 fn activity_pill(b: &Browser, ui: &mut Ui, strip: Rect, tab: Option<&str>, label: &str) -> f32 {
     let other = tab.filter(|t| b.active_id() != Some(*t)).and_then(|t| b.tab(t)).map(|t| address::tab_title(&t.title, &t.url));
+    let who = actor(b.session());
     let text = match other {
-        Some(title) => format!("Hector Code agit : {label} (onglet « {title} »)"),
-        None => format!("Hector Code agit : {label}"),
+        Some(title) => format!("{who} agit : {label} (onglet « {title} »)"),
+        None => format!("{who} agit : {label}"),
     };
     let max_w = (strip.width() * 0.62).max(120.0);
     let mut job = LayoutJob::single_section(text.clone(), TextFormat::simple(strong(12.5), *ON_ACCENT_SOFT));
@@ -350,7 +358,8 @@ fn page_area(b: &mut Browser, ui: &mut Ui, rect: Rect) {
         ui.painter().rect_filled(rect, CornerRadius::ZERO, *BG);
         let mut new_tab = false;
         centered(ui, rect, |ui| {
-            widgets::empty_state(ui, "globe", "Aucune page ouverte", "Saisissez une adresse ci-dessus, ou laissez Hector Code ouvrir une page.");
+            let hint = format!("Saisissez une adresse ci-dessus, ou laissez {} ouvrir une page.", actor(b.session()));
+            widgets::empty_state(ui, "globe", "Aucune page ouverte", &hint);
             ui.add_space(10.0);
             if Btn::new("Nouvel onglet").icon("plus").small().show(ui).clicked() {
                 new_tab = true;

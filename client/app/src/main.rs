@@ -78,6 +78,10 @@ fn main() -> ExitCode {
     // Contrôle de l'ordinateur d'Hector Code (écrans, entrées, UI Automation…).
     #[cfg(windows)]
     hector_core::computer::install(Box::new(hectorllm::platform::WinComputer::new()));
+    // Vidéos et aperçus de la visionneuse (Media Foundation, Shell).
+    #[cfg(windows)]
+    hector_core::media::install(Box::new(hectorllm::platform::WinMedia));
+    let _ = std::thread::Builder::new().name("hector-menage".into()).spawn(hector_core::media::sweep);
     let prefs_path = Prefs::default_path();
     let size = Prefs::load(prefs_path.clone())
         .get("window")

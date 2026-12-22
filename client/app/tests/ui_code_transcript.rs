@@ -1353,6 +1353,17 @@ fn mcp_config_permission_preview() {
         assert!(has(&h, t), "« {t} » absent");
     }
     shot(&mut h, "prompt_permission_mcp_config");
+
+    // Connecteur (partagé avec le chat) : portée, disponibilité, connexion du compte annoncée.
+    let mut h = card(
+        json!({ "type": "permission_request", "requestId": "pcon", "tool": "McpConfig", "label": "Connecteurs", "input": { "action": "add", "scope": "connector" }, "reason": "Pour suivre vos tickets.", "preview": { "type": "mcp_config", "action": "add", "scope": "connector", "server": { "name": "Linear", "type": "http", "enabled": true, "url": "https://mcp.linear.app/mcp", "headers": [] }, "connector": { "id": "linear", "chat": true, "code": true, "catalog": "linear" }, "reason": "Pour suivre vos tickets." } }),
+        vec2(900.0, 620.0),
+    );
+    arm(&mut h);
+    for t in ["Connecteur", "Autorisez-vous Hector à ajouter ce connecteur ?", "Linear", "connecteur", "https://mcp.linear.app/mcp", "chat et Hector Code", "Si le service demande un compte, sa page de connexion s’ouvrira ensuite dans votre navigateur.", "Pour suivre vos tickets."] {
+        assert!(has(&h, t), "« {t} » absent");
+    }
+    shot(&mut h, "prompt_permission_mcp_config_connector");
 }
 
 #[test]

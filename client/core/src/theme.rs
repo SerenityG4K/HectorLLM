@@ -170,6 +170,14 @@ pub const ON_COLOR: Tok = tok(0xffffff, 0xffffff);
 pub const DANGER_FILL: Tok = tok(0xa8453a, 0xa8453a);
 /// Voile sombre sous les fenêtres modales et sur les vignettes d'images.
 pub const SCRIM: Tok = Tok::new(Color32::from_black_alpha(140), Color32::from_black_alpha(160));
+/// Scène de la visionneuse d'images et de vidéos : sombre dans les deux thèmes, pour que
+/// l'œil ne voie que le média.
+pub const MEDIA_STAGE: Tok = tok(0x1c1b1a, 0x0e0e0e);
+/// Damier sous une image transparente (deux tons).
+pub const MEDIA_CHECK_A: Tok = tok(0x3a3836, 0x2a2a2a);
+pub const MEDIA_CHECK_B: Tok = tok(0x474442, 0x363636);
+/// Pastilles posées sur un média (lecture, durée, nom, commandes) : texte `ON_COLOR`.
+pub const MEDIA_BADGE: Tok = Tok::new(Color32::from_black_alpha(165), Color32::from_black_alpha(175));
 /// Fond par défaut d'une page web qui n'en fixe pas (navigateur intégré) : blanc dans les
 /// deux thèmes, comme dans un navigateur. Un onglet vierge garde le fond `BG` du thème.
 pub const WEB_PAGE_BG: Tok = tok(0xffffff, 0xffffff);

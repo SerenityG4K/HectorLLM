@@ -57,6 +57,15 @@ test('lecture : un JSON devient une ligne par valeur, le texte reste tel quel ; 
   assert.ok(parts.every((p) => p.length <= 2000))
   assert.ok(parts.every((p) => p.split('\n').every((l) => l.startsWith('- souvenir'))), 'aucune ligne coupée')
   assert.deepEqual(agent.splitImport('x'.repeat(5000), 2000).map((p) => p.length), [2000, 2000, 1000])
+  // Un fichier (section « ### … ») reste entier quand il tient dans une partie.
+  const file = (name, n) => `### ${name}\n---\nname: ${name}\n---\n${Array.from({ length: n }, (_, i) => `- ligne ${i} ${'z'.repeat(50)}`).join('\n')}`
+  const files = agent.splitImport([file('a.md', 20), file('b.md', 20), file('c.md', 4)].join('\n\n'), 2000)
+  assert.equal(files.length, 2)
+  assert.ok(files[0].startsWith('### a.md') && !files[0].includes('### b.md'))
+  assert.ok(files[1].startsWith('### b.md') && files[1].includes('### c.md'))
+  // Une section trop longue est coupée entre paragraphes avant de l'être aux lignes.
+  const long = agent.splitImport(`### d.md\n${'p'.repeat(1500)}\n\n${'q'.repeat(1500)}`, 2000)
+  assert.deepEqual(long.map((p) => p.length), [1509, 1500])
 })
 
 test('consigne : source nommée, l’import vaut parole de l’utilisateur, données balisées, aucune suppression', () => {
@@ -69,7 +78,8 @@ test('consigne : source nommée, l’import vaut parole de l’utilisateur, donn
   // Le prompt système connaît le mode.
   assert.match(agent.buildSystemPrompt('# Memory', 'Alex'), /In a MEMORY IMPORT \(the first message says so\)/)
   assert.ok(agent.IMPORT_SOURCES.map((s) => s.id).join(',') === 'chatgpt,claude,gemini,other')
-  assert.match(agent.EXPORT_PROMPT, /Liste chaque souvenir que tu as enregistré à mon sujet/)
+  assert.match(agent.EXPORT_PROMPT, /^Export all of my stored memories and any context you've learned about me from past conversations./)
+  assert.match(agent.EXPORT_PROMPT, /After the code block, state whether this is the complete set or if more remain.$/)
 })
 
 test('import : une passe par partie, faits rangés, suppressions refusées, doublons ignorés', async () => {
@@ -79,6 +89,7 @@ test('import : une passe par partie, faits rangés, suppressions refusées, doub
       act('add_fact', { section: 'Personal context', fact: 'Lives in Lyon.' }),
       act('add_fact', { section: 'Preferences', fact: 'Prefers short answers.' }),
       act('remove_fact', { section: 'Personal context', target: 'Lyon' }),
+      act('update_fact', { section: 'Personal context', target: 'Lyon', fact: 'Lives in Paris.' }),
       act('finish', { message: '1 fait ajouté ; Lyon était déjà connu.' }),
     ],
     [
@@ -94,9 +105,11 @@ test('import : une passe par partie, faits rangés, suppressions refusées, doub
   assert.deepEqual(progress[0], { part: 1, parts: r.parts })
   assert.deepEqual(r.ops.map((o) => `${o.type} ${o.fact}`), ['add Prefers short answers.', 'add Codes in Rust.'])
   assert.ok(steps.includes('Suppression refusée : un import ne retire rien'))
+  assert.ok(steps.includes('Correction refusée : un import ajoute seulement des faits nouveaux'))
   assert.ok(steps.includes('Doublon ignoré (« Personal context »)'))
   const doc = memory.readMemory()
-  assert.match(doc, /Lives in Lyon\./, 'rien retiré')
+  assert.match(doc, /Lives in Lyon\./, 'rien retiré ni corrigé')
+  assert.doesNotMatch(doc, /Paris/)
   assert.match(doc, /Prefers short answers\./)
   assert.match(doc, /Codes in Rust\./)
   assert.deepEqual(r.messages, ['1 fait ajouté ; Lyon était déjà connu.', '1 fait ajouté.'])

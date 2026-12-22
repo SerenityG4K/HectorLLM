@@ -104,6 +104,16 @@ pub struct Source {
     pub size: Option<(u32, u32)>,
 }
 
+impl Source {
+    /// Octets partagés, pour la visionneuse.
+    pub fn shared_bytes(&self) -> Arc<[u8]> {
+        match &self.bytes {
+            Bytes::Shared(b) => b.clone(),
+            Bytes::Static(b) => Arc::from(*b),
+        }
+    }
+}
+
 /// Dimensions d'une image, lues dans son en-tête (sans la décoder).
 pub fn dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?.into_dimensions().ok()

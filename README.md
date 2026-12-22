@@ -123,6 +123,18 @@ The script:
   the model reads as a reply to that passage, and the bubble shows it again as a card.
   In Hector Code, a « / », « ! » or « # » command is sent on its own: the excerpt waits
   for the next request.
+- 🖼️ **Image and video viewer** (chat and Hector Code): images and videos the AI hands
+  over appear as thumbnails, and a click opens them over the application. The same viewer
+  opens screenshots, images you attached, and image or video paths quoted in a Hector Code
+  reply.
+  - Images: PNG, JPEG, GIF and animated WebP, BMP, SVG, plus what Windows can preview
+    (HEIC, AVIF, TIFF…). Zoom with the wheel or `+` `−` `0`, drag to move, double-click for
+    actual size.
+  - Videos: played inside the window by Windows itself (MP4, MOV, MKV, WebM, AVI…,
+    depending on the codecs installed), with sound, speed, loop and full screen. A video
+    Windows cannot read can be opened in another application.
+  - Keyboard: `←` `→` or `Page Up`/`Page Down` for the previous and next file (`←` `→` move
+    by 5 seconds in a video), `Space`, `M` (sound), `F` (full screen), `Esc`.
 - 🔒 Sandboxed renderer; all LLM traffic goes through the local server.
 - 🛠️ Tools the model can run: web search, page reading, memory reading/search,
   adding, correcting and deleting memories. Each call appears in the chat, with its
@@ -191,8 +203,8 @@ urgent state of its sessions.
     `ReportFindings`, `REPL` (off by default) and the tools of MCP servers
     (`Réglages › Hector Code`, the project's `.mcp.json` once you agree, and your
     connectors: see "Connectors"). Hector can also add, change, remove, enable or test an
-    MCP server itself (`McpConfig`): each change is put to you, and the server's tools
-    can be used in the same turn.
+    MCP server or a connector itself (`McpConfig`): each change is put to you, and the
+    server's tools can be used in the same turn.
 - **Claude Code · abonnement** (subscription): your **official Claude Code** (installed
   on the machine), with your Claude Pro/Max subscription. HectorLLM runs it in the
   background in the session's folder and shows its work in the same interface
@@ -409,6 +421,16 @@ Atlassian, Sentry, Stripe…) or to MCP servers on this machine, once, in
   **Outils** (Tools) menu turns them on and off in one click.
 - The model discovers their tools on demand (`tool_search` in the chat, `ToolSearch` in
   Hector Code): they are named `mcp__<connector>__<tool>`.
+- **Added by Hector**: ask "add the Linear connector" or "connect this MCP server:
+  https://…", and Hector adds it itself (chat tools `connector_list`, `connector_add`,
+  `connector_update`, `connector_remove`, `connector_connect`; `McpConfig` with the
+  `connector` scope in Hector Code). Every addition, change or removal is put to you on a
+  card first (« Ajouter / Refuser »: Add / Deny), showing the address or command, the
+  names of the headers or variables (never their values) and where it will be available.
+  If the service needs your account, its sign-in page then opens in your browser and
+  Hector waits for you: its tools work in the same reply. The chat only adds remote
+  connectors (an address); a local one (a command on this computer) goes through Hector
+  Code or the settings. A scheduled task cannot add any (nobody to approve).
 - **Long calls**: a tool call (video generation, rendering, compilation…) can last as
   long as it needs, even without news from the server. Only « Arrêter » (Stop)
   interrupts it, or a limit you set with the `MCP_TOOL_TIMEOUT` environment variable (in
@@ -556,6 +578,22 @@ The catalogue has **39 chat tools**, grouped as follows:
 | Places and travel | `places_map_display_v0`, `places_list_display_v0`, `itinerary_display_v0` |
 | Interaction | `message_compose_v1`, `ask_user_input_v0`, `read_me`, `visualize:show_widget` |
 | Meta | `tool_search`, `suggest_research`, `end_conversation` |
+
+Besides these: the scheduled-task tools (`schedule_create`, `schedule_list`,
+`schedule_delete`), the connector tools (`connector_list`, `connector_add`,
+`connector_update`, `connector_remove`, `connector_connect`, see "Connectors") and the
+browser tools below.
+
+**Built-in browser** (**Outils → Navigateur**, on by default). Hector opens pages in a real
+browser, reads them (accessibility tree with refs, or text), takes screenshots, clicks,
+types and fills forms: `browser_navigate`, `browser_read_page`, `browser_find`,
+`browser_action`, `browser_form_input`, `browser_page_text`, `browser_javascript`,
+`browser_tabs` (the tools of Hector Code's browser, renamed for the chat). Each
+conversation has its own browser: its own tabs, cookies and sign-ins, shown in a column on
+the right (globe button next to **Outils**); deleting the conversation closes its tabs and
+erases its profile. The first time a site is opened in a conversation, and the first time
+Hector acts on a page of a site, a card asks you (**Autoriser** / **Refuser**); local
+addresses ask too. The chat never opens local files (`file://`).
 
 The name passed to the protocol for `visualize:show_widget` is `visualize_show_widget`
 (colons are not accepted by every backend). The old memory/search names remain compatible

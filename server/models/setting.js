@@ -66,6 +66,8 @@ function defaults() {
       research: false,
       // Tâches planifiées créées par Hector à la demande (utils/tools/schedules.js).
       schedules: true,
+      // Navigateur intégré : un navigateur par discussion (utils/tools/browser.js).
+      browser: true,
       mcpServers: [],
     },
     // Confidentialité / mémoire (préférences ; moteur de mémoire à venir).

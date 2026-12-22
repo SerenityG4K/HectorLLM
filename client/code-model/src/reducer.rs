@@ -600,12 +600,22 @@ impl CodeState {
                 }
             }
 
-            EventKind::ToolProgress { id, output } => {
-                let (Some(id), Some(output)) = (id, output.as_deref().filter(|o| !o.is_empty())) else { return };
+            EventKind::ToolProgress { id, output, display } => {
+                let Some(id) = id else { return };
+                let output = output.as_deref().filter(|o| !o.is_empty());
+                if output.is_none() && display.is_none() {
+                    return;
+                }
                 map_block_anywhere(&mut self.messages, None, id, |b| {
-                    let mut live = b.live_output.take().unwrap_or_default();
-                    live.push_str(output);
-                    b.live_output = Some(clip_live(live));
+                    if let Some(output) = output {
+                        let mut live = b.live_output.take().unwrap_or_default();
+                        live.push_str(output);
+                        b.live_output = Some(clip_live(live));
+                    }
+                    // Affichage provisoire (remplacé par celui de la fin de l'appel).
+                    if let Some(d) = display {
+                        b.display = Some(d.clone());
+                    }
                 });
             }
 

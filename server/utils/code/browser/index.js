@@ -701,7 +701,9 @@ class BrowserManager extends EventEmitter {
     // liste des sessions existantes (le client efface les profils des sessions supprimées).
     host.helloInfo = () => {
       try {
-        return { perSession: true, sessions: require('../../../models/codeSession').listSessions().map((s) => s.id) }
+        // Sessions Code, et navigateurs des discussions du Chat (« chat-<id> », utils/tools/browser.js).
+        const chats = require('../../tools/browser').existingSessions()
+        return { perSession: true, sessions: [...require('../../../models/codeSession').listSessions().map((s) => s.id), ...chats] }
       } catch {
         return { perSession: true }
       }

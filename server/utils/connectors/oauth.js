@@ -305,6 +305,11 @@ async function advertisesOAuth(connector) {
 // Parcours en cours
 
 const flows = new Map() // état → { id, url, provider, createdAt }
+// Parcours revenus du navigateur dont l'échange du code est en cours (id → nombre) : encore
+// « en attente » pour qui suit la connexion (utils/connectors/agent.js).
+const finishing = new Map()
+// Dernier échec d'un parcours (refus dans le navigateur, échange refusé), par connecteur.
+const flowErrors = new Map()
 
 function sweepFlows(now = Date.now()) {
   for (const [state, f] of flows) if (now - f.createdAt > FLOW_TTL_MS) flows.delete(state)
@@ -345,6 +350,7 @@ function describeError(err) {
 async function beginFlow(connector, { port } = {}) {
   sweepFlows()
   cancelFlows(connector.id)
+  flowErrors.delete(connector.id)
   const app = connector.oauth?.app
   if (app && !connector.oauth?.clientId && !appConfig(app)) {
     const name = APPS[app]?.name || app
@@ -378,6 +384,20 @@ async function finishFlow({ state, code, error, errorDescription }, connectorFor
   const flow = typeof state === 'string' ? flows.get(state) : null
   if (!flow) throw Object.assign(new Error('Demande de connexion inconnue ou expirée : relancez « Connecter » depuis HectorLLM.'), { status: 400 })
   flows.delete(state)
+  finishing.set(flow.id, (finishing.get(flow.id) || 0) + 1)
+  try {
+    return await exchange(flow, { code, error, errorDescription }, connectorFor)
+  } catch (err) {
+    flowErrors.set(flow.id, err.message)
+    throw err
+  } finally {
+    const n = (finishing.get(flow.id) || 1) - 1
+    if (n > 0) finishing.set(flow.id, n)
+    else finishing.delete(flow.id)
+  }
+}
+
+async function exchange(flow, { code, error, errorDescription }, connectorFor) {
   if (error) {
     const why = error === 'access_denied' ? 'autorisation refusée' : String(errorDescription || error).slice(0, 300)
     throw Object.assign(new Error(`Connexion annulée par le service (${why}).`), { status: 400, id: flow.id })
@@ -411,8 +431,13 @@ function authState(connector) {
     ...(e.tokens?.expires_at ? { expiresAt: e.tokens.expires_at } : {}),
     refreshable: !!e.tokens?.refresh_token,
     clientRegistered: !!(fixedClient(connector) || e.client?.client_id),
-    pending: !!pendingFlow(connector.id),
+    pending: !!pendingFlow(connector.id) || finishing.has(connector.id),
   }
+}
+
+/** Raison du dernier échec de connexion d'un compte (null s'il n'y en a pas). */
+function flowError(id) {
+  return flowErrors.get(id) || null
 }
 
 function backgroundProvider(connector) {
@@ -420,7 +445,7 @@ function backgroundProvider(connector) {
 }
 
 module.exports = {
-  CALLBACK_PATH, APPS, redirectUrlFor, beginFlow, finishFlow, logout, authState, backgroundProvider, authFetch, describeError, pendingFlow,
+  CALLBACK_PATH, APPS, redirectUrlFor, beginFlow, finishFlow, logout, authState, backgroundProvider, authFetch, describeError, pendingFlow, flowError,
   advertisesOAuth, appConfig, fixedClient, decorateAuthorizationUrl,
   _flows: flows, _advertised: advertised,
 }

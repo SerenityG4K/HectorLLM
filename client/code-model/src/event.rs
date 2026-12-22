@@ -37,7 +37,8 @@ pub enum EventKind {
     /// Appel d'outil ouvert, ou mis à jour si son id existe déjà.
     ToolStart { message_id: Option<String>, block: Option<JsonMap> },
     /// Sortie en direct d'une commande.
-    ToolProgress { id: Option<String>, output: Option<String> },
+    /// `display` : affichage provisoire de l'appel en cours (connexion d'un compte…).
+    ToolProgress { id: Option<String>, output: Option<String>, display: Option<Value> },
     /// Fin d'un appel. `Some(Value::Null)` = champ présent mais nul (il remplace la valeur).
     ToolEnd {
         message_id: Option<String>,
@@ -102,7 +103,11 @@ impl CodeEvent {
             "user_message" => EventKind::UserMessage { message: msg("message") },
             "token" => EventKind::Token { message_id: str_nonempty(m, "messageId"), text: m.get("text").and_then(Value::as_str).unwrap_or_default().to_owned() },
             "tool_start" => EventKind::ToolStart { message_id: str_nonempty(m, "messageId"), block: msg("block") },
-            "tool_progress" => EventKind::ToolProgress { id: str_nonempty(m, "id"), output: m.get("output").and_then(Value::as_str).map(str::to_owned) },
+            "tool_progress" => EventKind::ToolProgress {
+                id: str_nonempty(m, "id"),
+                output: m.get("output").and_then(Value::as_str).map(str::to_owned),
+                display: m.get("display").filter(|d| d.is_object()).cloned(),
+            },
             "tool_end" => EventKind::ToolEnd {
                 message_id: str_nonempty(m, "messageId"),
                 id: str_nonempty(m, "id"),

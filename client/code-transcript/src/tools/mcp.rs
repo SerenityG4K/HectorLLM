@@ -32,7 +32,7 @@ pub(crate) fn renderer(name: &str) -> Option<&'static Renderer> {
 
 const MCP: Renderer = Renderer { name: Some(mcp_name), arg: Some(mcp_arg), title: Some(mcp_title), result: mcp_result, result_on_error: Some(has_content), ..GENERIC };
 const LIST_RES: Renderer = Renderer { arg: Some(server_arg), result: list_result, ..GENERIC };
-const CONFIG: Renderer = Renderer { name: Some(config_name), arg: Some(config_arg), result: config_result, waiting_text: Some("En attente de votre accord…"), ..GENERIC };
+const CONFIG: Renderer = Renderer { name: Some(config_name), arg: Some(config_arg), live: Some(config_live), result: config_result, waiting_text: Some("En attente de votre accord…"), ..GENERIC };
 const READ_RES: Renderer = Renderer { arg: Some(uri_arg), mono: true, badge: Some(server_badge), result: read_result, ..GENERIC };
 
 /// (serveur, outil) d'un nom `mcp__serveur__outil`.
@@ -308,6 +308,17 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn connector_config_name_and_signin() {
+        let env = crate::env::test_env();
+        let b = ToolBlock { name: "McpConfig".into(), input: json!({"action":"add","scope":"connector","name":"Wiki"}), display: Some(json!({"signin":{"name":"Wiki","url":"https://auth.example.com/authorize?x=1","open":true}})), ..Default::default() };
+        assert_eq!(config_name(&b, &env).as_deref(), Some("Connecteurs"));
+        assert_eq!(signin_of(&b), Some(("Wiki".into(), "https://auth.example.com/authorize?x=1".into(), true)));
+        let other = ToolBlock { name: "McpConfig".into(), input: json!({"action":"add","name":"notes"}), display: Some(json!({"signin":{"url":"javascript:alert(1)"}})), ..Default::default() };
+        assert_eq!(config_name(&other, &env).as_deref(), Some("Serveurs MCP"));
+        assert_eq!(signin_of(&other), None, "seules les adresses web s'ouvrent");
+    }
+
+    #[test]
     fn mcp_names_and_blocks() {
         assert_eq!(split_mcp_name("mcp__github__search_issues"), Some(("github".into(), "search_issues".into())));
         assert_eq!(split_mcp_name("mcp__mon-serveur__outil__x"), Some(("mon-serveur".into(), "outil__x".into())));
@@ -364,8 +375,33 @@ pub(crate) fn mcp_status_label(status: &str) -> &'static str {
     }
 }
 
-fn config_name(_: &ToolBlock, _: &Env<'_>) -> Option<String> {
-    Some("Serveurs MCP".into())
+fn config_name(b: &ToolBlock, _: &Env<'_>) -> Option<String> {
+    let connector = b.input.get("scope").and_then(Value::as_str) == Some("connector") || dstr(b, "scope") == Some("connector");
+    Some(if connector { "Connecteurs" } else { "Serveurs MCP" }.into())
+}
+
+/// Page de connexion d'un compte (`display.signin` d'une progression) : ouverte une fois
+/// d'elle-même quand elle suit un accord, toujours accessible par le lien.
+pub(crate) fn signin_of(b: &ToolBlock) -> Option<(String, String, bool)> {
+    let s = dget(b, "signin")?;
+    let url = s.get("url").and_then(Value::as_str).filter(|u| u.starts_with("https://") || u.starts_with("http://"))?;
+    let name = s.get("name").and_then(Value::as_str).unwrap_or("le service");
+    Some((name.to_owned(), url.to_owned(), s.get("open").and_then(Value::as_bool).unwrap_or(false)))
+}
+
+fn config_live(ui: &mut Ui, env: &mut Env<'_>, b: &ToolBlock, _: Status<'_>) {
+    let Some((name, url, open)) = signin_of(b) else {
+        return result_line(ui, env, Tone::Muted, &[Seg::text("En cours…")]);
+    };
+    if open {
+        let id = egui::Id::unique(("mcp-config-signin", &b.id));
+        if !ui.data(|d| d.get_temp::<bool>(id).unwrap_or(false)) {
+            ui.data_mut(|d| d.insert_temp(id, true));
+            ui.ctx().open_url(egui::OpenUrl::new_tab(&url));
+        }
+    }
+    let lead = if open { format!("Connectez votre compte {name} dans la page ouverte de votre navigateur — ") } else { format!("Connectez votre compte {name} : ") };
+    result_line(ui, env, Tone::Waiting, &[Seg::Text(lead), Seg::Url { text: if open { "la rouvrir".into() } else { "ouvrir la page de connexion".into() }, href: url }]);
 }
 
 fn config_arg(b: &ToolBlock, _: &Env<'_>) -> Option<Arg> {

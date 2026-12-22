@@ -140,7 +140,11 @@ pub(crate) fn describe(label: &str, tool: &str, preview: Option<&Value>) -> (Str
                 Some("disable") => "désactiver",
                 _ => "ajouter",
             };
-            ("Serveur MCP".into(), format!("Autorisez-vous Hector à {verb} ce serveur MCP ?"), "plug")
+            if preview.and_then(|p| p.get("scope")).and_then(Value::as_str) == Some("connector") {
+                ("Connecteur".into(), format!("Autorisez-vous Hector à {verb} ce connecteur ?"), "plug")
+            } else {
+                ("Serveur MCP".into(), format!("Autorisez-vous Hector à {verb} ce serveur MCP ?"), "plug")
+            }
         }
         _ => {
             let title = if !label.is_empty() { label } else if !tool.is_empty() { tool } else { "Outil" }.to_owned();
@@ -351,7 +355,12 @@ fn preview(ui: &mut Ui, base: Id, input: &Value, preview: Option<&Value>) {
             let get = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).filter(|x| !x.is_empty()).map(str::to_owned);
             let keys = |v: &Value, k: &str| v.get(k).and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")).filter(|x| !x.is_empty());
             let name = get(&server, "name").unwrap_or_else(|| "serveur".into());
-            let scope = if s("scope").as_deref() == Some("project") { "ce projet (.mcp.json)" } else { "tous les projets" };
+            let connector = s("scope").as_deref() == Some("connector");
+            let scope = match s("scope").as_deref() {
+                Some("project") => "ce projet (.mcp.json)",
+                Some("connector") => "connecteur",
+                _ => "tous les projets",
+            };
             preview_head(ui, "plug", &name, true, Some(scope));
             let stdio = get(&server, "type").is_none_or(|t| t == "stdio");
             let mut rows: Vec<(String, String)> = Vec::new();
@@ -374,6 +383,20 @@ fn preview(ui: &mut Ui, base: Id, input: &Value, preview: Option<&Value>) {
                     rows.push(("En-têtes".into(), h));
                 }
             }
+            if connector {
+                let c = p.get("connector").cloned().unwrap_or(Value::Null);
+                let on = |k: &str| c.get(k).and_then(Value::as_bool) != Some(false);
+                let where_ = match (on("chat"), on("code")) {
+                    (true, true) => "chat et Hector Code",
+                    (true, false) => "chat seulement",
+                    (false, true) => "Hector Code seulement",
+                    (false, false) => "nulle part",
+                };
+                rows.push(("Disponible".into(), where_.into()));
+                if let Some(cat) = get(&c, "catalog") {
+                    rows.push(("Service".into(), cat));
+                }
+            }
             if server.get("enabled").and_then(Value::as_bool) == Some(false) {
                 rows.push(("État".into(), "désactivé".into()));
             }
@@ -387,7 +410,9 @@ fn preview(ui: &mut Ui, base: Id, input: &Value, preview: Option<&Value>) {
             }
             let action = s("action").unwrap_or_default();
             if stdio && matches!(action.as_str(), "add" | "update" | "enable") {
-                text_body(ui, "Ce serveur lancera cette commande sur votre ordinateur à chaque session.");
+                text_body(ui, if connector { "Ce connecteur lancera cette commande sur votre ordinateur (chat et Hector Code)." } else { "Ce serveur lancera cette commande sur votre ordinateur à chaque session." });
+            } else if connector && action == "add" {
+                text_body(ui, "Si le service demande un compte, sa page de connexion s’ouvrira ensuite dans votre navigateur.");
             }
             // La raison est celle de la demande, affichée sous l'aperçu.
         }),
@@ -801,6 +826,8 @@ mod tests {
         assert_eq!(describe("Serveurs MCP", "McpConfig", Some(&p)), ("Serveur MCP".into(), "Autorisez-vous Hector à ajouter ce serveur MCP ?".into(), "plug"));
         let p = json!({"type":"mcp_config","action":"disable","server":{"name":"notes"}});
         assert_eq!(describe("Serveurs MCP", "McpConfig", Some(&p)).1, "Autorisez-vous Hector à désactiver ce serveur MCP ?");
+        let p = json!({"type":"mcp_config","action":"add","scope":"connector","server":{"name":"Wiki","type":"http","url":"https://wiki.example.com/mcp"},"connector":{"id":"wiki","chat":true,"code":true}});
+        assert_eq!(describe("Connecteurs", "McpConfig", Some(&p)), ("Connecteur".into(), "Autorisez-vous Hector à ajouter ce connecteur ?".into(), "plug"));
     }
 
     #[test]

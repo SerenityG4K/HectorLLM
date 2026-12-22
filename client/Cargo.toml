@@ -39,6 +39,8 @@ pulldown-cmark = { version = "0.13", default-features = false }
 syntect = { version = "5.3", default-features = false, features = ["default-fancy"] }
 two-face = { version = "0.5", default-features = false, features = ["syntect-fancy"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
+# SVG de la visionneuse (texte compris). Même version que egui_extras ; pur Rust.
+resvg = { version = "0.45", default-features = false, features = ["text", "system-fonts", "raster-images"] }
 base64 = "0.22"
 rfd = { version = "0.17", default-features = false, features = ["common-controls-v6"] }
 opener = { version = "0.8", features = ["reveal"] }

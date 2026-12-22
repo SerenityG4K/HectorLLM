@@ -35,10 +35,11 @@ const fn sw(key: &'static str, label: &'static str, icon: &'static str, default:
 /// Interrupteur général (`tools.enabled`).
 pub const MASTER: Switch = sw("enabled", "Outils", "sparkles", false);
 
-/// Outils web.
-pub const WEB: [Switch; 3] = [
+/// Outils web (`browser` : navigateur intégré, un par discussion, actif par défaut).
+pub const WEB: [Switch; 4] = [
     sw("webSearch", "Recherche web", "search", false),
     sw("webFetch", "Lecture de pages web", "globe", false),
+    sw("browser", "Navigateur", "app-window", true),
     sw("research", "Recherche approfondie", "list-checks", false),
 ];
 
@@ -437,6 +438,8 @@ mod tests {
         let t = json!({});
         assert!(is_on(&t, &OTHERS[0]), "tâches planifiées actives par défaut");
         assert!(!is_on(&t, &WEB[0]));
+        let browser = WEB.iter().find(|s| s.key == "browser").expect("navigateur");
+        assert!(is_on(&t, browser), "navigateur actif par défaut, comme le serveur");
         assert!(!is_on(&json!({"schedules": false}), &OTHERS[0]));
     }
 

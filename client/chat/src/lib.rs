@@ -8,6 +8,7 @@
 
 mod action;
 mod bar;
+mod browser_pane;
 mod chips;
 mod composer;
 mod files;
@@ -34,6 +35,7 @@ use std::collections::VecDeque;
 use std::time::Instant;
 
 use egui::{Frame, Margin, RichText, Ui};
+use hector_browser::Browser;
 use hector_core::mentions::{self, Mention, Prepared};
 use hector_core::reasoning::{Cache as ReasoningCache, Pick, Scope, Setting};
 use hector_core::theme::*;
@@ -138,8 +140,10 @@ impl ChatMode {
         self.store.any_streaming()
     }
 
-    /// Dessine le mode Chat dans toute la fenêtre.
-    pub fn ui(&mut self, ui: &mut Ui, shared: &mut Shared) {
+    /// Dessine le mode Chat dans toute la fenêtre. `browser` : le navigateur intégré de la
+    /// coquille (un navigateur par discussion : session « chat-<id> »), absent tant qu'il n'est
+    /// pas créé.
+    pub fn ui(&mut self, ui: &mut Ui, shared: &mut Shared, mut browser: Option<&mut Browser>) {
         self.store.drain();
         self.schedule_runs(shared);
         self.sync_model(shared);
@@ -177,6 +181,17 @@ impl ChatMode {
             })
             .inner;
 
+        // --- Navigateur de la discussion ouverte (colonne de droite) ---
+        if let Some(b) = browser.as_deref_mut() {
+            let session = self.store.active_id.as_deref().map(browser_pane::session_of);
+            b.set_session(session.as_deref());
+            if b.is_open() {
+                browser_pane::column(ui, b);
+            }
+        }
+        let (browser_open, browser_busy) = browser.as_deref().map(|b| (b.is_open(), b.busy())).unwrap_or((false, false));
+        let mut toggle_browser = false;
+
         // --- Zone principale ---
         let active = self.store.active().cloned();
         let closed = active.as_ref().is_some_and(|c| c.is_closed());
@@ -211,7 +226,17 @@ impl ChatMode {
                 let tools_menu = &mut self.tools_menu;
                 let api = shared.api.clone();
                 let info = bar::model_info(shared);
-                let tools = |ui: &mut Ui| tools_menu.show(ui, shared);
+                let has_browser = browser.is_some();
+                let toggle = &mut toggle_browser;
+                let tools = |ui: &mut Ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        tools_menu.show(ui, shared);
+                        if has_browser && browser_pane::button(ui, browser_open, browser_busy).clicked() {
+                            *toggle = true;
+                        }
+                    });
+                };
                 let footer = |ui: &mut Ui| bar_out = bar::show(ui, &info, &r_bar, tokens, context_len);
                 let queue = self.store.queued(&active_conv);
                 composer_out = self.composer.show(ui, !can_send || closed, streaming, queue, tools, footer, &mut self.host.images, &api);
@@ -268,6 +293,9 @@ impl ChatMode {
         }
 
         // --- Demandes de l'utilisateur ---
+        if toggle_browser && let Some(b) = browser.as_deref_mut() {
+            b.toggle();
+        }
         if bar_out.opened {
             // Niveaux relus si la première lecture avait échoué (liste de secours).
             self.reasoning.request(&shared.ctx, &shared.api, provider.as_deref(), model.as_deref(), true);

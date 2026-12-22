@@ -17,6 +17,7 @@ use hector_computer::{ComputerHost, Corner, PillAction};
 use hector_core::motion::{self, MotionPref};
 use hector_core::prefs::Prefs;
 use hector_core::theme::{self, Appearance, *};
+use hector_core::viewer::Viewer;
 use hector_core::widgets::{self, Btn};
 use hector_core::{Mode, Request, Shared, Task};
 use hector_settings::{Onboarding, SettingsWindow};
@@ -124,6 +125,8 @@ pub struct HectorApp {
     browser: Option<Browser>,
     /// Contrôle de l'ordinateur (créé quand l'adresse du serveur est connue).
     computer: Option<ComputerHost>,
+    /// Visionneuse d'images et de vidéos, par-dessus l'écran courant.
+    viewer: Viewer,
     pill_saved: Option<PillSaved>,
     pill_corner: Option<Corner>,
     started: Instant,
@@ -157,6 +160,7 @@ impl HectorApp {
             onboarding: None,
             browser: None,
             computer: None,
+            viewer: Viewer::default(),
             pill_saved: None,
             pill_corner: None,
             started: Instant::now(),
@@ -208,6 +212,11 @@ impl HectorApp {
 
     pub fn code_mut(&mut self) -> Option<&mut CodeMode> {
         self.code.as_mut()
+    }
+
+    /// Visionneuse d'images et de vidéos (tests).
+    pub fn viewer(&self) -> &Viewer {
+        &self.viewer
     }
 
     /// Navigateur intégré (tests).
@@ -355,11 +364,14 @@ impl HectorApp {
             shared.toast(format!("HectorLLM {v} est disponible : Réglages › Mises à jour."));
         }
 
+        // Visionneuse : elle prend le clavier avant l'écran en dessous.
+        self.viewer.begin(&ctx);
+
         let screen = if shared.mode == Mode::Code { Screen::Code } else { Screen::Chat };
         match shared.mode {
             Mode::Chat => {
                 let chat = self.chat.get_or_insert_with(|| ChatMode::new(shared));
-                chat.ui(ui, shared);
+                chat.ui(ui, shared, self.browser.as_mut());
             }
             Mode::Code => {
                 let code = self.code.get_or_insert_with(|| CodeMode::new(shared));
@@ -377,6 +389,7 @@ impl HectorApp {
                 self.settings = None;
             }
         }
+        self.viewer.show(&ctx, shared);
 
         for r in std::mem::take(&mut shared.requests) {
             match r {
@@ -471,6 +484,8 @@ impl eframe::App for HectorApp {
         if let Some(b) = self.backend.as_mut() {
             b.shutdown();
         }
+        self.viewer = Viewer::default();
+        hector_core::media::clean_up();
     }
 }
 

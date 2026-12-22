@@ -608,6 +608,38 @@ nécessitent le droit du connecteur ; l’absence de `readOnlyHint` est traitée
 comme une écriture potentielle. Aucun processus stdio n’est lancé. Les clés
 restent dans les réglages locaux et ne sont pas injectées au modèle.
 
+### Navigateur intégré (`utils/tools/browser.js`, 20 déc. 2026)
+
+Les outils Browser* d'Hector Code (`utils/code/tools/browser.js`) servent aussi au Chat, sous
+les noms `browser_navigate`, `browser_read_page`, `browser_find`, `browser_action`,
+`browser_form_input`, `browser_page_text`, `browser_javascript` et `browser_tabs`. Réglage
+`tools.browser` (actif par défaut). Seule la navigation est chargée d'office ; à la première
+page, elle charge les autres (sauf JavaScript) par `discoverTools`.
+
+- **Un navigateur par discussion** (choix de l'utilisateur) : la session `chat-<id>` du
+  gestionnaire a ses onglets, son onglet actif, ses domaines approuvés et son profil à part.
+  Le serveur annonce ces sessions au client (`hello`), et supprimer la discussion appelle
+  `forgetSession`.
+- **Accord par la carte du Chat** (`approval` → `{ kind: 'browser', action: 'open'|'act',
+  domain, url, javascript? }`). Il est demandé la première fois qu'un site est ouvert dans la
+  discussion, et la première fois qu'Hector agit sur une page de ce site (clic, saisie,
+  formulaire, JavaScript). Une adresse du réseau local le demande aussi, contrairement à
+  Code. Un domaine accordé l'est pour toute la discussion ; un refus revient au modèle
+  (« do not open this site… again unless they ask »).
+- **Jamais de fichier local :** une adresse `file://` ou un chemin est refusé sans carte, et
+  une page `file://` ouverte à la main dans le panneau n'est pas lue : le Chat ne lit
+  jamais les fichiers de la machine (le serveur peut être sur une autre).
+- **Arguments :** les alias et remises en forme de Code s'appliquent avant la validation
+  (`prepareArgs` → `normalizeArgs`, accroche de `schema.js`).
+- **Ce que voit le modèle :** les sorties de Code avec les outils renommés (`chatText`).
+  Ce qui renvoie vers `Read`, `curl`, le terminal d'un serveur de dev ou `BrowserResize` est
+  réécrit pour le Chat. Une capture arrive comme image (`imageData`).
+- **Ce que reçoit l'interface :** la forme `display` de Code par `ctx.update({ browser })`,
+  miniature de capture comprise, sans chemin du serveur.
+
+Tests : `test/chat-browser.test.js`, avec un tour complet de `runChat` sur un vrai Edge sans
+fenêtre (sauté s'il est absent).
+
 ### Persistance et endpoints
 
 `messages.tool_events` contient les événements visibles ; `tool_history`
@@ -677,10 +709,10 @@ lance une passe de l'agent mémoire par partie. Le prompt système connaît ce t
 IMPORT »). La consigne de la passe dit que l'import vaut parole de la personne pour ses entrées sur
 elle (le test « l'a-t-elle dit ? » est rempli, le calibrage du libellé reste), et ce qu'il faut
 sauter : ce que la mémoire sait déjà, ce qui a expiré, ce qui parle de l'autre assistant plutôt que
-de la personne. Un conflit garde le fait actuel et se signale dans le bilan, sauf entrée datée plus
-récente (`update_fact`, historique gardé). L'export reste des données (bloc
-`<conversation_data>` à identifiant aléatoire). Dans le code, un import ne retire jamais rien
-(`allowRemove: false`), le nombre d'étapes suit le nombre de lignes de la partie, et une seule
+de la personne. L'import ajoute seulement (« Additive only », repris du skill d'import d'Anthropic) :
+un conflit garde le fait actuel, n'ajoute rien et se signale dans le bilan. L'export reste des données (bloc
+`<conversation_data>` à identifiant aléatoire). Dans le code, un import ne retire ni ne corrige
+rien (`additive: true` : `remove_fact` et `update_fact` refusés), le nombre d'étapes suit le nombre de lignes de la partie, et une seule
 passe de l'agent tourne à la fois (409 pendant une passe automatique). Fermer le flux arrête
 l'import. Ce qui est déjà rangé reste et entre au journal comme une entrée `import` (« Import
 depuis Gemini »), annulable comme les autres.
@@ -845,7 +877,8 @@ tests de bout en bout simulent donc un modèle à 64k.
   adresse, noms des variables et en-têtes, jamais leurs valeurs) ; refusée en mode plan et
   sans canal interactif. Après l'accord, le serveur est connecté et les outils du tour sont
   rechargés (`ctx.refreshTools` → `Turn.refreshDynamicTools`) : ToolSearch charge ses outils
-  dès l'appel suivant. Les connecteurs restent gérés dans Réglages › Connecteurs.
+  dès l'appel suivant. Portée `connector` : un connecteur (Réglages › Connecteurs, partagé
+  avec le chat), voir §18 « Connecteurs ajoutés par l'IA ».
 
 Les anciens noms (`Task`, `BashOutput`, `KillShell`) restent acceptés dans les appels,
 les règles de permission et les agents. Les outils rarement utiles sont **différés**
@@ -1212,6 +1245,31 @@ connexion pour toutes les racines) sert aussi le chat. `connectServers({ scope }
 filtre `chat` / `code` ; un serveur des réglages d'Hector Code du même nom masque le
 connecteur côté Code.
 
+**Connecteurs ajoutés par l'IA** (`utils/connectors/agent.js`) : définition depuis les
+arguments du modèle (`buildNew` : `url` + `headers` / `oauth_*`, `command` + `args` / `env`
+si `allowLocal`, ou `catalog` + `api_key` ; `buildPatch` pour une modification), validée par
+`normalize` comme l'interface ; `describe` (jamais de valeur secrète, noms des en-têtes et
+variables) ; `connectNow` connecte, ouvre la connexion du compte (`beginFlow`, rappel
+`onSignin({ id, name, url })`) et attend les jetons (sondage de `authState`, 10 min,
+`signal` du tour), puis le chargement des outils ; `connectionText` résume pour le modèle.
+- **Chat** (`utils/tools/connectors.js`, groupe `connectors`, différés) : `connector_list`
+  (connecteurs + catalogue), `connector_add`, `connector_update`, `connector_remove`,
+  `connector_connect`. Les trois écritures déclarent `approval(args)` : `run.js` montre la
+  même carte au statut `approval`, avec `approval: { kind: 'connector', action, connector,
+  previous?, reason }`, choix « Ajouter / Modifier / Retirer » ou « Refuser » (« toujours »
+  vaut « une fois ») ; une erreur de `approval` (définition invalide) revient au modèle sans
+  carte ; tâche planifiée : refusé. `redact(args)` masque les secrets dans `entry.arguments`
+  (affichage, historique) ; `execute` reçoit les vrais arguments et `ctx.update(patch)`
+  (statut `signin` avec `signin: { id, name, url, open }`, puis retour à `running`). Le chat
+  n'ajoute que des connecteurs distants. Client : `chat/src/tools.rs` (`connector_details`,
+  `signin_card` : page ouverte une fois d'elle-même si `open`, bouton pour la rouvrir).
+- **Hector Code** : `McpConfig` portée `connector` (nom affiché pour `add`, identifiant
+  ensuite ; `catalog`, `api_key`, `oauth_*`, `chat`, `code`, `new_name`, `description`).
+  Demande `mcp_config` avec `scope: 'connector'` et `connector: { id, chat, code, catalog? }`.
+  Connexion du compte : `ctx.progress({ output, display: { signin } })` ; `tool_progress`
+  porte un `display` provisoire (code-model `EventKind::ToolProgress.display`), rendu par
+  `config_live` (lien vers la page, ouverte une fois d'elle-même après un accord).
+
 **Durée des appels d'outils** (connecteurs et serveurs MCP d'Hector Code) : pas de
 coupure courte. `callTool` passe au SDK `timeout: callTimeoutMs` (relancé à chaque
 notification de progression) sans `maxTotalTimeout` ; `callTimeoutMs` vaut
@@ -1385,3 +1443,28 @@ client n'a pas de TLS.
   sauvegarde, refus d'une copie compilée depuis les sources.
 - `client/app/tests/ui_settings.rs` : onglet contre la fausse API du serveur de test
   (complément `seeds/update.js`).
+
+## 21. Visionneuse d'images et de vidéos
+
+Demande de l'utilisateur (22 déc. 2026) : « intègre un visionneur d'image et de vidéo pour
+les fichiers que l'IA rend ». Tout est côté client, le serveur n'a pas changé.
+
+**Où elle s'ouvre :**
+- Chat : images et vidéos de `present_files`, image rendue par un outil, images jointes par
+  l'utilisateur, vidéo jointe à un message.
+- Hector Code : images et vidéos de `SendUserFile`, images jointes, captures du navigateur et
+  de l'ordinateur, et tout chemin d'image ou de vidéo cliqué (réponse, bloc d'outil, liste des
+  modifications). Avant, ces chemins ouvraient l'application par défaut de Windows ; elle
+  reste à un clic dans la visionneuse.
+
+**Choix :**
+- La vidéo est lue par Windows (Media Foundation), sans bibliothèque ajoutée. Les formats
+  dépendent donc des codecs de la machine. Relevé du 22 déc. 2026 sur celle de
+  l'utilisateur, en 1080p à 30 images par seconde : H.264 (MP4, MOV, MKV), VP9 (WebM), AV1 et
+  MPEG-4 (AVI) à pleine cadence ; HEVC illisible, son codec n'étant pas installé.
+- Les images de la vidéo passent par une texture d'egui plutôt que par une fenêtre native :
+  menus, animations et coins arrondis restent possibles par-dessus.
+- Une image rendue par un outil MCP d'Hector Code reste marquée « [image] » : le serveur n'en
+  transmet que le type à l'interface.
+
+Le détail pour contribuer est dans `client/AGENTS.md`, « Visionneuse ».

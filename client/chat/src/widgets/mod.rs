@@ -42,6 +42,8 @@ pub struct Host {
     research: HashMap<String, Research>,
     /// Demandes d'accord des outils de connecteurs (`POST /api/tools/approve`), par appel.
     pub approvals: HashMap<String, Approval>,
+    /// Pages de connexion d'un compte déjà ouvertes d'elles-mêmes (statut `signin`), par appel.
+    pub signins_opened: std::collections::HashSet<String>,
 }
 
 /// Réponse à une demande d'accord : décision envoyée, envoi en cours, erreur.

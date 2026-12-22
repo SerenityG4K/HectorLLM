@@ -33,6 +33,9 @@ commentaires du code en français.
   panneau montre le navigateur de la session ouverte. Session supprimée : ses onglets sont
   fermés et son profil effacé. Un client ou un serveur plus ancien (sans `perSession`) garde
   l'ancien fonctionnement : onglets partagés entre les sessions.
+- **Le Chat aussi** (20 déc. 2026, §3.4) : un navigateur par discussion, session
+  `chat-<id de la discussion>` du même gestionnaire (outils `browser_*` du Chat,
+  `server/utils/tools/browser.js`).
 
 ## 1. Protocole hôte (client ↔ serveur)
 
@@ -46,8 +49,9 @@ facultative comme `codeMcp`/`codeLsp` dans `server/app.js`).
   pour les appels suivants ; les onglets de l'hôte sont oubliés).
 - Événements envoyés au client :
   - `{ "type": "hello", "perSession": true, "sessions": ["…"] }` à l'ouverture : le serveur
-    sépare les navigateurs par session ; `sessions` = sessions Code existantes (le client
-    efface les profils des autres, supprimées pendant que la fenêtre était fermée) ;
+    sépare les navigateurs par session ; `sessions` = sessions Code existantes et
+    navigateurs des discussions du Chat (`chat-<id>`) : le client efface les profils des
+    autres, supprimées pendant que la fenêtre était fermée ;
   - `{ "type": "open", "tabId": "t1a2b3", "url": "https://…" | "", "foreground": true, "sessionId": "…" | null }` :
     créer un onglet (une vue) avec cet identifiant, dans la session donnée (son profil),
     charger `url` (vide = onglet vierge) ; `foreground` : il devient l'onglet actif **de sa
@@ -364,6 +368,23 @@ résultats d'une ligne, vignette de capture (data URL via `env.images`, clic →
 du fichier complet), arbre/texte repliable, listes (Find, Console colorée par niveau,
 Network, Tabs, étapes Batch, journaux Preview), adresses cliquables →
 `TranscriptAction::OpenUrl { url }` (déjà déclarée ; le mode Code l'envoie au panneau).
+
+### 3.4 Chat (`client/chat/src/browser_pane.rs`)
+- `ChatMode::ui(ui, shared, Option<&mut Browser>)` : la coquille lui passe son `Browser`.
+  À chaque image, le Chat appelle `set_session("chat-<id>")` avec la discussion ouverte
+  (`None` sans discussion). Il dessine le panneau dans une colonne de droite pleine hauteur,
+  `Panel::right("chat-browser")` (largeur `browser.width` partagée avec Code, au moins
+  360 px pour le fil). Le bouton globe « Navigateur » est à côté du menu des outils, au-dessus
+  de la saisie ; sa pastille pulse quand le modèle agit.
+- Le panneau dit « Hector agit : … » et « laissez Hector ouvrir une page » pour une session
+  `chat-…` (`pane::actor`), « Hector Code » sinon.
+- Transcription (`chat/src/tools.rs`) : icône globe ; carte d'accord `kind: 'browser'`
+  (« Hector veut ouvrir <domaine> dans le navigateur », « … agir sur la page <domaine> »,
+  « … exécuter du JavaScript sur la page <domaine> », boutons Autoriser / Refuser) ; ligne de
+  résumé et texte rendu au modèle dans le détail ; miniature des captures
+  (`browser.image.thumb`, data URL).
+- Réglages : « Navigateur intégré » (Outils du chat) et « Navigateur » dans le menu des
+  outils (`tools.browser`).
 
 ## 4. Vérification
 - Serveur : `node --test test/*.test.js` — nouveaux `code-browser.test.js` (Edge sans

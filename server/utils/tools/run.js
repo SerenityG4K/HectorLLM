@@ -134,7 +134,9 @@ async function runChat({ provider, messages, tools, context = {}, options, signa
           if (!tool || !loaded.has(call.name)) throw new Error('Outil inconnu, désactivé ou différé. Utilisez tool_search avant de l’appeler.')
           const cfg = currentSettings()
           if (cfg && (cfg.tools?.enabled !== true || !tool.enabled(cfg))) throw new Error('Cet outil a été désactivé dans les réglages.')
-          entry.arguments = validateArguments(tool, call.arguments)
+          const args = validateArguments(tool, call.arguments)
+          // Secrets donnés par le modèle (clé d'API d'un connecteur…) masqués à l'affichage.
+          entry.arguments = typeof tool.redact === 'function' ? tool.redact(args) : args
           // Outil d'un connecteur : politique « demander » = accord de l'utilisateur avant l'appel.
           if (typeof tool.policy === 'function') {
             const policy = tool.policy(cfg || {})
@@ -152,12 +154,33 @@ async function runChat({ provider, messages, tools, context = {}, options, signa
               entry.status = 'running'
             }
           }
+          // Outil intégré qui agit seulement avec l'accord de l'utilisateur (connecteur ajouté par
+          // l'IA…) : même carte, choix « oui » ou « non » (jamais « toujours »). Les erreurs de
+          // `approval` (définition invalide) reviennent au modèle sans déranger l'utilisateur.
+          let approved = null
+          if (typeof tool.approval === 'function') {
+            const request = await tool.approval(args, { ...context, settings: cfg })
+            if (request) {
+              if (context.scheduled || !context.conversationId) throw new Error('This change needs the user\'s approval, who is not here (scheduled task): it cannot be made now.')
+              entry.status = 'approval'
+              entry.approval = request
+              emit(entry)
+              const decision = await approvals.wait({ conversationId: context.conversationId, toolCallId: call.id, signal })
+              delete entry.approval
+              entry.approved = decision === 'deny' ? 'deny' : 'once'
+              if (decision === 'deny') throw new Error(tool.deniedMessage || 'Appel refusé par l’utilisateur. Ne le relancez pas, sauf s’il le demande.')
+              entry.status = 'running'
+              approved = request
+            }
+          }
           emit(entry)
-          const key = tool.name + ':' + JSON.stringify(entry.arguments)
+          const key = tool.name + ':' + JSON.stringify(args)
           if (tool.cache !== false && cache.has(key)) { output = cache.get(key); entry.cached = true }
           else {
             signal?.throwIfAborted()
-            output = await tool.execute(entry.arguments, { ...context, settings: cfg, state, knownUrls, discoverTools, signal, toolCallId: call.id })
+            // update : état intermédiaire de l'appel montré à l'interface (connexion d'un compte…).
+            const update = (patch) => { Object.assign(entry, patch); emit(entry) }
+            output = await tool.execute(args, { ...context, settings: cfg, state, knownUrls, discoverTools, signal, toolCallId: call.id, approval: approved, update })
             if (tool.cache !== false) cache.set(key, output)
           }
           collectUrls(output, knownUrls)
@@ -172,6 +195,7 @@ async function runChat({ provider, messages, tools, context = {}, options, signa
           entry.status = 'success'; entry.result = output
           if (tool.halts) { halt = true; if (output?.message) { closingMessage = output.message; onToken(output.message) } }
         } catch (error) {
+          delete entry.signin
           entry.status = signal?.aborted ? 'cancelled' : 'error'
           entry.error = signal?.aborted ? 'Appel interrompu.' : error.message
           output = { error: entry.error }

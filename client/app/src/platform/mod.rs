@@ -346,6 +346,12 @@ mod hook;
 mod input;
 #[cfg(windows)]
 mod uia;
+#[cfg(windows)]
+mod video;
 
 #[cfg(windows)]
 pub use computer::WinComputer;
+/// Vidéos et aperçus de la visionneuse (`hector_core::media::Backend`), installés au
+/// démarrage (`main.rs`).
+#[cfg(windows)]
+pub use video::WinMedia;

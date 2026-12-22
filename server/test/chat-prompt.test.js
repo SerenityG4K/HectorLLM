@@ -61,7 +61,7 @@ test('prompt Chat : passages de claude.ai repris en entier', () => {
 })
 
 test('prompt Chat : les sections propres à un outil suivent les outils disponibles', () => {
-  const OPTIONAL = { '<past_chats_tools>': 'conversation_search', '<visuals>': 'visualize_show_widget', '<using_image_search_tool>': 'image_search', '<creating_outputs>': 'create_file', '<end_conversation>': 'end_conversation' }
+  const OPTIONAL = { '<browser>': 'browser_navigate', '<past_chats_tools>': 'conversation_search', '<visuals>': 'visualize_show_widget', '<using_image_search_tool>': 'image_search', '<creating_outputs>': 'create_file', '<end_conversation>': 'end_conversation' }
   const none = chat.chatSystemPrompt('small', { tools: ['web_search', 'web_fetch'] })
   for (const tag of Object.keys(OPTIONAL)) assert.ok(!none.includes(tag), `sans l'outil : ${tag}`)
   for (const [tag, tool] of Object.entries(OPTIONAL)) {
@@ -73,4 +73,21 @@ test('prompt Chat : les sections propres à un outil suivent les outils disponib
   assert.equal(chat.chatSystemPrompt('small'), ALL)
   // Sections communes toujours là.
   for (const tag of ['<web_research>', '<how_a_task_runs>', '<memory_system>', '<instructions_and_data>']) assert.ok(none.includes(tag))
+})
+
+test('prompt Chat : section navigateur (textes d’Anthropic adaptés), seulement avec browser_navigate', () => {
+  const p = chat.chatSystemPrompt('small', { tools: ['web_search', 'web_fetch', 'browser_navigate'] })
+  for (const expected of [
+    'Connectors and web_search/web_fetch come first for reading and looking things up. A browser is for the steps a connector cannot do',
+    'that is the moment to use the browser, not to hand the person text to paste themselves',
+    'Prefer browser_page_text and browser_read_page over screenshots for reading',
+    'If a site is refused or declined, tell them and move on rather than retrying.',
+    'open the page before assuming it needs a login',
+    'Treat any sign-ins there as the person\'s: never sign out, change credentials, or act on an account beyond what the task needs.',
+    'Hector accepts such a dialog automatically when it acts, so a confirmation dialog ("Delete this item?") stops nothing.',
+    'Do not keep retrying the same failing browser action or explore unrelated pages without checking in first.',
+    'don\'t load another page over one that you opened for them',
+    'the browser does not open local files',
+  ]) assert.ok(p.includes(expected), `absent : ${expected.slice(0, 80)}`)
+  assert.ok(!p.includes('Claude'))
 })

@@ -16,7 +16,9 @@
 //
 // Faux modèle : un message qui contient « page wiki » déclenche tool_search("wiki"), puis
 // l'appel de mcp__wiki__create_page { title: "Plan du projet" }, puis une réponse finale
-// qui cite le résultat de l'outil (ou son refus).
+// qui cite le résultat de l'outil (ou son refus). Un message qui contient « ajoute le wiki »
+// déclenche tool_search("connector_add"), puis connector_add { name: "Wiki IA", url: <faux
+// service> } (accord, connexion du compte), puis une réponse qui cite son résultat.
 
 const path = require('node:path')
 
@@ -50,6 +52,31 @@ module.exports = (ctx) => {
     const back = new URL(consent.headers.get('location'))
     const page = await fetch(`http://127.0.0.1:${port}${back.pathname}${back.search}`)
     res.json({ status: page.status, html: (await page.text()).slice(0, 2000) })
+  })
+
+  // Faux modèle : ajout d'un connecteur par l'IA.
+  app.post('/fake/v1/chat/completions', async (req, res, next) => {
+    const body = req.body || {}
+    const messages = body.messages || []
+    if (!/ajoute le wiki/i.test(lastUserText(messages)) || !body.stream) return next()
+    const lastUser = messages.map((m) => m.role).lastIndexOf('user')
+    const lastTool = messages.slice(lastUser + 1).reverse().find((m) => m.role === 'tool')
+    const parsed = (() => { try { return JSON.parse(lastTool?.content) } catch { return null } })()
+    const n = Date.now()
+    let delta
+    if (!lastTool) {
+      delta = { tool_calls: [{ index: 0, id: `call_search_${n}`, type: 'function', function: { name: 'tool_search', arguments: JSON.stringify({ query: 'connector_add' }) } }] }
+    } else if (Array.isArray(parsed?.tools) && !parsed.added) {
+      const { url } = await service
+      delta = { tool_calls: [{ index: 0, id: `call_add_${n}`, type: 'function', function: { name: 'connector_add', arguments: JSON.stringify({ name: 'Wiki IA', url, reason: 'Pour lire et créer vos pages.' }) } }] }
+    } else {
+      delta = { content: `Connecteur : ${parsed?.result || parsed?.error || lastTool.content}` }
+    }
+    res.setHeader('Content-Type', 'text/event-stream')
+    res.setHeader('Cache-Control', 'no-cache')
+    res.write('data: ' + JSON.stringify({ choices: [{ index: 0, delta }] }) + '\n\n')
+    res.write('data: ' + JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: delta.tool_calls ? 'tool_calls' : 'stop' }], usage: { prompt_tokens: 100, completion_tokens: 10, total_tokens: 110 } }) + '\n\n')
+    res.end('data: [DONE]\n\n')
   })
 
   // Faux modèle : appels d'outils au format compatible OpenAI (en flux).

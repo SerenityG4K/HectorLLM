@@ -47,6 +47,8 @@ router.patch('/:id', (req, res) => {
 // DELETE /api/conversations/:id    -> supprime (cascade sur les messages)
 router.delete('/:id', (req, res) => {
   convo.deleteConversation(req.params.id)
+  // Son navigateur (onglets, profil) disparaît avec elle.
+  require('../utils/tools/browser').forgetConversation(req.params.id)
   res.status(204).end()
 })
 

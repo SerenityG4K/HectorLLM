@@ -850,7 +850,8 @@ impl CodeMode {
     }
 
     fn path_job(&mut self, path: String, reveal: bool) {
-        if path.is_empty() {
+        // Une image ou une vidéo s'ouvre dans la visionneuse (de là, dans une autre application).
+        if path.is_empty() || !reveal && hector_core::viewer::open_file(&self.ctx, &path) {
             return;
         }
         let p = path.clone();

@@ -34,6 +34,13 @@ windows-sys.workspace = true
 # Cargo.lock (0.62.2, utilisé par wry, accesskit et gpu-allocator) : rien à télécharger.
 windows = { version = "0.62", features = [
     "Win32_Foundation",
+    # Vidéos de la visionneuse (src/platform/video.rs) : Media Foundation, Direct3D 11.
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_Media_MediaFoundation",
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
     "Win32_System_Ole",
@@ -42,6 +49,8 @@ windows = { version = "0.62", features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
+# Macro `#[implement]` (rappels COM de Media Foundation) : déjà dans Cargo.lock.
+windows-core = "0.62"
 
 [dev-dependencies]
 egui_kittest.workspace = true

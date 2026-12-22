@@ -49,7 +49,8 @@ pub fn icon_for(a: &Attachment) -> &'static str {
     }
 }
 
-/// Dessine une puce. `remove` : bouton « Retirer » ; `open` : la puce se clique (téléchargement).
+/// Dessine une puce. `remove` : bouton « Retirer » ; `open` : la puce se clique (téléchargement, ou
+/// visionneuse pour une image ou une vidéo).
 #[allow(clippy::too_many_arguments)]
 pub fn show(ui: &mut Ui, salt: impl std::hash::Hash + std::fmt::Debug, icon: &str, name: &str, meta: &str, state: State<'_>, remove: bool, open: bool) -> Clicked {
     let failed = matches!(state, State::Failed(_));
@@ -67,7 +68,11 @@ pub fn show(ui: &mut Ui, salt: impl std::hash::Hash + std::fmt::Debug, icon: &st
     let w = 10.0 + 18.0 + 9.0 + text_w + close_w + 10.0;
     let sense = if open { Sense::click() } else { Sense::hover() };
     let (rect, resp) = ui.allocate_exact_size(vec2(w, HEIGHT), sense);
-    let label = if open { format!("Télécharger {name}") } else { name.to_owned() };
+    let label = match hector_core::media::kind_of(name) {
+        Some(_) if open => format!("Voir {name}"),
+        _ if open => format!("Télécharger {name}"),
+        _ => name.to_owned(),
+    };
     resp.widget_info(|| WidgetInfo::labeled(if open { Role::Link } else { Role::ListItem }, true, &label));
     let resp = if failed { resp.on_hover_text(&meta) } else { resp.on_hover_text(name) };
     let resp = if open { resp.on_hover_cursor(CursorIcon::PointingHand) } else { resp };

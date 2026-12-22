@@ -68,6 +68,14 @@ pub fn show(ui: &mut Ui, draft: &mut Draft, catalogue: &[SearchProvider]) -> boo
     switch(
         ui,
         tools,
+        "browser",
+        "Navigateur intégré",
+        "Hector ouvre des pages dans un vrai navigateur, les lit, les capture, et peut y cliquer ou remplir des formulaires. Chaque discussion a son navigateur (onglets, connexions), affiché à droite. Ouvrir un site ou agir sur une page vous est demandé la première fois ; aucun fichier de l’ordinateur n’est ouvert.",
+        true,
+    );
+    switch(
+        ui,
+        tools,
         "webSearch",
         "Rechercher sur le web",
         "Les mots-clés partent chez le moteur choisi ci-dessous. Par défaut, plusieurs moteurs publics sont interrogés puis recoupés, sans clé ni compte.",

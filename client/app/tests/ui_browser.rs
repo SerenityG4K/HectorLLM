@@ -585,6 +585,94 @@ fn header_button_preferences_and_layout() {
 }
 
 // ---------------------------------------------------------------------------
+// Chat : un navigateur par discussion (server/utils/tools/browser.js)
+
+/// Application sur le serveur de test, ouverte en mode Chat (discussion épinglée « Question rapide »).
+fn chat_app(server: &FixtureServer, size: Vec2, t: Theme) -> Harness<'static, HectorApp> {
+    let mut prefs = Prefs::in_memory();
+    prefs.set("hector.mode", "chat");
+    let api = server.api();
+    Harness::builder()
+        .allow_missing_glyphs()
+        .with_size(size)
+        .with_step_dt(0.05)
+        .with_max_steps(400)
+        .with_theme(t)
+        .wgpu()
+        .build_eframe(move |cc| HectorApp::new(cc, ServerSource::Attach(api), prefs))
+}
+
+fn click_first(h: &mut Harness<'_, HectorApp>, label: &str) {
+    h.query_all_by_label(label).next().unwrap_or_else(|| panic!("« {label} » introuvable")).scroll_to_me();
+    steps(h, 3);
+    h.query_all_by_label(label).next().unwrap().click();
+    steps(h, 2);
+}
+
+fn chat_tab_url(h: &Harness<'_, HectorApp>) -> Option<String> {
+    let b = browser_of(h);
+    let id = b.active_tab()?.to_owned();
+    b.tabs().into_iter().find(|t| t.0 == id).map(|t| t.1)
+}
+
+#[test]
+fn chat_has_one_browser_per_conversation() {
+    let _gpu = gpu();
+    let server = FixtureServer::start("browser_chat", SCENARIO);
+    let t = support::test_theme();
+    let mut h = chat_app(&server, vec2(1360.0, 860.0), t);
+    until(&mut h, "chat prêt", |h| has(h, "Navigation enregistrée") && exact(h, "Navigateur"));
+    h.state_mut().simulate_browser();
+    until(&mut h, "hôte connecté", |_| server_state(&server)["hostConnected"] == true);
+    until(&mut h, "session de la discussion ouverte", |h| browser_of(h).session() == Some("chat-c-court"));
+
+    // Appels enregistrés : page ouverte, capture (miniature), fichier local refusé.
+    click_first(&mut h, "Navigation enregistrée");
+    until(&mut h, "appels du navigateur", |h| exact(h, "Navigation dans le navigateur — Terminé") && exact(h, "Capture de la page"));
+    assert_eq!(browser_of(&h).session(), Some("chat-c-nav"));
+    assert!(exact(&h, "Navigation dans le navigateur — Échec"));
+    click_first(&mut h, "Navigation dans le navigateur — Échec");
+    until(&mut h, "détail de l'échec", |h| has(h, "cannot open local files"));
+    click_first(&mut h, "Navigation dans le navigateur — Terminé");
+    until(&mut h, "détail de la page", |h| has(h, "Page ouverte : Accueil de test"));
+    support::capture(&mut h, &format!("browser-10-chat-appels-{}", theme_tag(t)));
+
+    // Le globe ouvre le panneau : navigateur de cette discussion, vide.
+    h.get_by_label("Navigateur").click();
+    until(&mut h, "panneau ouvert", |h| exact(h, "Fermer le panneau") && has(h, "laissez Hector ouvrir une page"));
+    let site = server.api().get("/fixture/browser/info").expect("info")["siteUrl"].as_str().unwrap_or_default().to_owned();
+    send(&server, json!({ "type": "open", "tabId": "tchat01", "url": site, "foreground": true, "sessionId": "chat-c-nav" }));
+    send(&server, json!({ "type": "activity", "tabId": "tchat01", "label": "Lecture de la page" }));
+    until(&mut h, "page et activité", |h| exact(h, "Hector agit : Lecture de la page") && chat_tab_url(h).as_deref() == Some(site.as_str()));
+    support::capture(&mut h, &format!("browser-11-chat-panneau-{}", theme_tag(t)));
+    send(&server, json!({ "type": "activity", "tabId": "tchat01", "label": null }));
+    until(&mut h, "fin d'activité", |h| !browser_of(h).busy());
+
+    // Une autre discussion : son propre navigateur, sans l'onglet de la première.
+    click_first(&mut h, "Question rapide");
+    until(&mut h, "autre navigateur", |h| browser_of(h).session() == Some("chat-c-court") && has(h, "Aucune page ouverte"));
+    click_first(&mut h, "Navigation enregistrée");
+    until(&mut h, "onglet retrouvé", |h| browser_of(h).session() == Some("chat-c-nav") && chat_tab_url(h).as_deref() == Some(site.as_str()));
+
+    // Tour en direct : le modèle demande un site, carte d'accord du chat, refus.
+    h.get_by_label("Votre message").focus();
+    h.step();
+    h.get_by_label("Votre message").type_text("Ouvre example.com dans le navigateur du chat");
+    h.step();
+    h.key_press(egui::Key::Enter);
+    until(&mut h, "carte d'accord", |h| has(h, "Hector veut ouvrir example.com dans le navigateur") && exact(h, "Autoriser") && exact(h, "Refuser"));
+    support::capture(&mut h, &format!("browser-12-chat-accord-{}", theme_tag(t)));
+    h.get_by_label("Refuser").click();
+    until(&mut h, "réponse après refus", |h| has(h, "Compris, je n’ouvre pas ce site."));
+    let conv = server.api().get("/api/conversations/c-nav").expect("discussion");
+    let tools: Vec<Value> = conv["messages"].as_array().into_iter().flatten().flat_map(|m| m["toolEvents"].as_array().cloned().unwrap_or_default()).collect();
+    let refused = tools.iter().find(|e| e["approved"] == "deny").expect("appel refusé enregistré");
+    assert_eq!(refused["name"], "browser_navigate");
+    assert_eq!(refused["status"], "error");
+    support::assert_no_panic(&h);
+}
+
+// ---------------------------------------------------------------------------
 // Transcription des outils Browser* et Preview*
 
 const ROOT: &str = r"C:\Projets\demo";

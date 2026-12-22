@@ -11,6 +11,11 @@ function validate(tool, raw) {
   let args
   try { args = typeof raw === 'string' ? JSON.parse(raw) : structuredClone(raw) } catch { throw new Error('Arguments JSON invalides.') }
   if (!args || typeof args !== 'object' || Array.isArray(args)) throw new Error('Un objet JSON est requis.')
+  // Outil qui accepte des alias (navigateur repris d'Hector Code : link → url…) : arguments remis
+  // en forme avant la validation.
+  if (typeof tool.prepareArgs === 'function') {
+    try { args = tool.prepareArgs(args) } catch (err) { throw new Error('Arguments invalides : ' + err.message) }
+  }
   let check
   try { check = ajv.compile(schema(tool)) } catch (err) {
     // Schéma d'un serveur tiers que ajv ne sait pas compiler : le serveur validera lui-même.

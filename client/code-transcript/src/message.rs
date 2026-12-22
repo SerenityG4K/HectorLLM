@@ -294,6 +294,7 @@ pub(crate) fn user_images(ui: &mut Ui, env: &mut Env<'_>, m: &Message) {
     if images.is_empty() {
         return;
     }
+    let mut clicked = None;
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
         for (i, a) in images.iter().enumerate() {
@@ -304,15 +305,25 @@ pub(crate) fn user_images(ui: &mut Ui, env: &mut Env<'_>, m: &Message) {
                 .fit_to_original_size(1.0)
                 .max_size(vec2(140.0, 110.0))
                 .corner_radius(6)
-                .sense(Sense::hover());
+                .sense(Sense::click());
             let r = ui.add(img);
             ui.painter().rect_stroke(r.rect, CornerRadius::same(6), Stroke::new(1.0, BORDER), StrokeKind::Inside);
             r.widget_info(|| WidgetInfo::labeled(Role::Image, true, &alt));
+            focus_ring(ui, &r, 6);
+            if r.clicked() {
+                clicked = Some(i);
+            }
+            let r = r.on_hover_cursor(CursorIcon::PointingHand);
             if let Some(path) = &a.path {
                 r.on_hover_text(path);
             }
         }
     });
+    // La visionneuse montre l'image reçue : l'originale a pu changer ou partir depuis.
+    if let Some(at) = clicked {
+        let items = images.iter().enumerate().filter_map(|(i, a)| Some(hector_core::media::Item::image_bytes(a.name.clone().unwrap_or_else(|| format!("Image jointe {}", i + 1)), env.images.get(&a.data_url).1?)));
+        hector_core::viewer::open(ui.ctx(), items.collect(), at);
+    }
 }
 
 /// « Voir le prompt envoyé au modèle » (commande dont le prompt diffère de l'affichage).

@@ -5,7 +5,8 @@
 use egui::{Align, CornerRadius, CursorIcon, Frame, Id, Layout, Margin, RichText, Role, ScrollArea, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2};
 use hector_core::theme::*;
 use hector_core::widgets::focus_ring;
-use hector_core::{JsonExt, icons};
+use hector_core::media::{self, Item};
+use hector_core::{JsonExt, icons, viewer};
 use serde_json::Value;
 
 use crate::paint;
@@ -21,6 +22,9 @@ pub fn status(event: &Value, pending: bool) -> &'static str {
         // Demande d'accord restée sans réponse à la fin de la réponse : interrompue.
         "approval" if !pending => "cancelled",
         "approval" => "approval",
+        // Connexion d'un compte dans le navigateur (connecteur ajouté par Hector).
+        "signin" if !pending => "cancelled",
+        "signin" => "signin",
         "success" => "success",
         "error" => "error",
         _ => "cancelled",
@@ -31,6 +35,7 @@ pub fn status_label(status: &str, cached: bool) -> &'static str {
     match status {
         "running" => "En cours…",
         "approval" => "En attente de votre accord",
+        "signin" => "Connexion du compte…",
         "success" if cached => "Résultat réutilisé",
         "success" => "Terminé",
         "error" => "Échec",
@@ -52,6 +57,11 @@ pub fn show(ui: &mut Ui, events: &[Value], pending: bool, cx: &mut Cx<'_>) {
         let st = status(event, pending);
         if st == "approval" {
             approval_card(ui, event, cx);
+            ui.add_space(6.0);
+            continue;
+        }
+        if st == "signin" {
+            signin_card(ui, event, cx);
             ui.add_space(6.0);
             continue;
         }
@@ -108,11 +118,13 @@ fn details(ui: &mut Ui, event: &Value, st: &str, cx: &mut Cx<'_>) {
     });
 }
 
-/// Icône d'un appel : recherche web, outil de connecteur, autre outil.
+/// Icône d'un appel : recherche web, navigateur intégré, outil de connecteur, autre outil.
 pub fn tool_icon(name: &str) -> &'static str {
     if name.starts_with("web_") {
         "search"
-    } else if name.starts_with("mcp__") {
+    } else if name.starts_with("browser_") {
+        "globe"
+    } else if name.starts_with("mcp__") || name.starts_with("connector_") {
         "plug"
     } else {
         "sparkles"
@@ -122,9 +134,86 @@ pub fn tool_icon(name: &str) -> &'static str {
 /// Décisions proposées : (valeur envoyée, libellé du bouton).
 pub const APPROVAL_CHOICES: [(&str, &str); 3] = [("once", "Autoriser une fois"), ("always", "Toujours autoriser"), ("deny", "Refuser")];
 
+/// Demande d'Hector sur un connecteur (ajout, modification, retrait par `connector_*`).
+fn is_connector_request(a: &Value) -> bool {
+    a.str_of("kind") == "connector"
+}
+
+/// Demande du navigateur intégré (ouvrir un site, agir sur une page : `server/utils/tools/browser.js`).
+fn is_browser_request(a: &Value) -> bool {
+    a.str_of("kind") == "browser"
+}
+
+/// Choix d'une demande du navigateur : accordée pour ce site dans la discussion, ou refusée.
+pub const BROWSER_CHOICES: [(&str, &str); 2] = [("once", "Autoriser"), ("deny", "Refuser")];
+
+/// Choix d'une demande sur un connecteur : oui (verbe de l'action) ou non, jamais « toujours ».
+pub fn connector_choices(a: &Value) -> [(&'static str, &'static str); 2] {
+    let yes = match a.str_of("action") {
+        "update" => "Modifier",
+        "remove" => "Retirer",
+        _ => "Ajouter",
+    };
+    [("once", yes), ("deny", "Refuser")]
+}
+
+/// Où sert un connecteur.
+pub fn connector_scope(c: &Value) -> &'static str {
+    match (c.get("chat") != Some(&Value::Bool(false)), c.get("code") != Some(&Value::Bool(false))) {
+        (true, true) => "Chat et Hector Code",
+        (true, false) => "Chat seulement",
+        (false, true) => "Hector Code seulement",
+        (false, false) => "Nulle part (désactivé partout)",
+    }
+}
+
+/// Lignes (libellé, valeur) d'un connecteur : adresse ou commande, noms des secrets, portée.
+pub fn connector_rows(c: &Value) -> Vec<(&'static str, String)> {
+    let mut rows = Vec::new();
+    let names = |k: &str| c.get(k).and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")).filter(|s| !s.is_empty());
+    if let Some(u) = c.opt_str("url") {
+        rows.push(("Adresse", u.to_owned()));
+    }
+    if let Some(cmd) = c.opt_str("command") {
+        rows.push(("Commande", cmd.to_owned()));
+    }
+    if let Some(h) = names("headers") {
+        rows.push(("En-têtes", h));
+    }
+    if let Some(e) = names("env") {
+        rows.push(("Variables", e));
+    }
+    if let Some(cat) = c.opt_str("catalog") {
+        rows.push(("Service", cat.to_owned()));
+    }
+    rows.push(("Disponible", connector_scope(c).to_owned()));
+    if c.get("enabled") == Some(&Value::Bool(false)) {
+        rows.push(("État", "désactivé".to_owned()));
+    }
+    rows
+}
+
 /// Phrase de la demande d'accord.
 pub fn approval_title(event: &Value) -> String {
     let a = event.get("approval").cloned().unwrap_or(Value::Null);
+    if is_browser_request(&a) {
+        let site = a.opt_str("domain").unwrap_or("ce site");
+        return if a.str_of("action") == "open" {
+            format!("Hector veut ouvrir {site} dans le navigateur")
+        } else if a.bool_of("javascript") {
+            format!("Hector veut exécuter du JavaScript sur la page {site}")
+        } else {
+            format!("Hector veut agir sur la page {site}")
+        };
+    }
+    if is_connector_request(&a) {
+        let name = a.get("connector").and_then(|c| c.opt_str("name")).unwrap_or("un connecteur");
+        return match a.str_of("action") {
+            "update" => format!("Hector veut modifier le connecteur « {name} »"),
+            "remove" => format!("Hector veut retirer le connecteur « {name} »"),
+            _ => format!("Hector veut ajouter le connecteur « {name} »"),
+        };
+    }
     let tool = a.opt_str("title").or_else(|| a.opt_str("tool")).or_else(|| event.opt_str("label")).unwrap_or("un outil");
     match a.opt_str("name") {
         Some(c) => format!("Hector veut utiliser « {tool} » ({c})"),
@@ -135,6 +224,20 @@ pub fn approval_title(event: &Value) -> String {
 /// Avertissement selon la nature de l'outil.
 pub fn approval_note(event: &Value) -> &'static str {
     let a = event.get("approval").cloned().unwrap_or(Value::Null);
+    if is_browser_request(&a) {
+        return if a.str_of("action") == "open" {
+            "La page s’ouvre dans le navigateur de cette discussion. Une fois autorisé, Hector pourra lire les pages de ce site dans cette discussion sans redemander."
+        } else {
+            "Hector pourra cliquer, écrire et remplir des formulaires sur ce site, dans cette discussion, sans redemander. Les connexions restent les vôtres : il ne saisit jamais vos mots de passe à votre place."
+        };
+    }
+    if is_connector_request(&a) {
+        return match a.str_of("action") {
+            "remove" => "Ses outils disparaîtront du chat et d’Hector Code, et la connexion de son compte sera oubliée.",
+            "update" => "Le connecteur sera reconnecté avec ces réglages ; si le service le demande, sa page de connexion s’ouvrira dans votre navigateur.",
+            _ => "Hector pourra utiliser ses outils. Si le service demande un compte, sa page de connexion s’ouvrira ensuite dans votre navigateur.",
+        };
+    }
     if a.bool_of("destructive") {
         "Cet outil peut supprimer ou écraser des données chez le service."
     } else if a.bool_of("readOnly") {
@@ -166,11 +269,21 @@ fn approval_card(ui: &mut Ui, event: &Value, cx: &mut Cx<'_>) {
         ui.spacing_mut().item_spacing.y = 8.0;
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            icons::show(ui, "plug", 16.0, WARN_TEXT);
+            let icon = if is_browser_request(event.get("approval").unwrap_or(&Value::Null)) { "globe" } else { "plug" };
+            icons::show(ui, icon, 16.0, WARN_TEXT);
             ui.add(egui::Label::new(RichText::new(approval_title(event)).font(strong(14.0)).color(TEXT)).wrap());
         });
         ui.add(egui::Label::new(RichText::new(approval_note(event)).size(12.5).color(TEXT_DIM)).wrap());
-        if let Some(args) = event.get("arguments").filter(|a| a.as_object().is_some_and(|m| !m.is_empty())) {
+        let request = event.get("approval").cloned().unwrap_or(Value::Null);
+        let connector = is_connector_request(&request);
+        let browser = is_browser_request(&request);
+        if connector {
+            connector_details(ui, &request);
+        } else if browser {
+            if let Some(u) = request.opt_str("url") {
+                ui.add(egui::Label::new(RichText::new(u).font(mono(12.0)).color(TEXT)).wrap().selectable(true));
+            }
+        } else if let Some(args) = event.get("arguments").filter(|a| a.as_object().is_some_and(|m| !m.is_empty())) {
             let text = serde_json::to_string_pretty(args).unwrap_or_default();
             Frame::new().fill(*BG_ELEV).stroke(Stroke::new(1.0, BORDER)).corner_radius(6).inner_margin(Margin::same(8)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -182,7 +295,14 @@ fn approval_card(ui: &mut Ui, event: &Value, cx: &mut Cx<'_>) {
         let busy = st.pending.is_some() || st.sent.is_some();
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
-            for (value, label) in APPROVAL_CHOICES {
+            let choices: Vec<(&str, &str)> = if connector {
+                connector_choices(&request).to_vec()
+            } else if browser {
+                BROWSER_CHOICES.to_vec()
+            } else {
+                APPROVAL_CHOICES.to_vec()
+            };
+            for (value, label) in choices {
                 let btn = match value {
                     "once" => hector_core::widgets::Btn::primary(label),
                     "deny" => hector_core::widgets::Btn::ghost(label),
@@ -207,6 +327,87 @@ fn approval_card(ui: &mut Ui, event: &Value, cx: &mut Cx<'_>) {
         let t = hector_core::Task::spawn(ui.ctx(), move || api.post("/api/tools/approve", &body).map(|_| ()).map_err(|e| e.message));
         st.pending = Some((decision.to_owned(), t));
     }
+}
+
+/// Détail d'une demande sur un connecteur : lignes, état précédent, raison donnée par Hector.
+fn connector_details(ui: &mut Ui, request: &Value) {
+    let c = request.get("connector").cloned().unwrap_or(Value::Null);
+    Frame::new().fill(*BG_ELEV).stroke(Stroke::new(1.0, BORDER)).corner_radius(6).inner_margin(Margin::same(8)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = 4.0;
+        for (k, v) in connector_rows(&c) {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                ui.add_sized(vec2(84.0, 16.0), egui::Label::new(RichText::new(k).size(12.0).color(MUTED)));
+                let mono_value = matches!(k, "Adresse" | "Commande");
+                let rt = if mono_value { RichText::new(v).font(mono(12.0)).color(TEXT) } else { RichText::new(v).size(12.5).color(TEXT) };
+                ui.add(egui::Label::new(rt).wrap().selectable(true));
+            });
+        }
+    });
+    if let Some(prev) = request.get("previous").filter(|p| p.is_object()) {
+        let before = prev.opt_str("url").or_else(|| prev.opt_str("command")).unwrap_or_default();
+        let name = prev.opt_str("name").unwrap_or_default();
+        let now = c.opt_str("name").unwrap_or_default();
+        let mut parts = Vec::new();
+        if !name.is_empty() && name != now {
+            parts.push(format!("nom « {name} »"));
+        }
+        if !before.is_empty() && Some(before) != c.opt_str("url").or_else(|| c.opt_str("command")) {
+            parts.push(before.to_owned());
+        }
+        if prev.get("chat") != c.get("chat") || prev.get("code") != c.get("code") {
+            parts.push(connector_scope(prev).to_lowercase());
+        }
+        if !parts.is_empty() {
+            ui.add(egui::Label::new(RichText::new(format!("Avant : {}", parts.join(" · "))).size(12.5).color(TEXT_DIM)).wrap());
+        }
+    }
+    if let Some(r) = request.opt_str("reason") {
+        ui.add(egui::Label::new(RichText::new(format!("« {r} »")).size(12.5).color(TEXT_DIM).italics()).wrap());
+    }
+}
+
+/// Connexion d'un compte en cours (connecteur ajouté ou reconnecté par Hector) : la page du
+/// service s'ouvre une fois d'elle-même après un accord, et reste accessible par le bouton ;
+/// l'appel reprend dès le retour du navigateur.
+fn signin_card(ui: &mut Ui, event: &Value, cx: &mut Cx<'_>) {
+    let s = event.get("signin").cloned().unwrap_or(Value::Null);
+    let name = s.opt_str("name").unwrap_or("le service").to_owned();
+    let url = s.opt_str("url").and_then(paint::safe_url);
+    let key = format!("{}/{}", cx.conversation_id, event.str_of("id"));
+    if let Some(u) = &url {
+        if s.bool_of("open") && cx.host.signins_opened.insert(key) {
+            ui.ctx().open_url(egui::OpenUrl::new_tab(u));
+        }
+    }
+    let width = ui.available_width();
+    Frame::new().fill(*BG_ELEV).stroke(Stroke::new(1.0, BORDER)).corner_radius(10).inner_margin(Margin::same(12)).show(ui, |ui| {
+        ui.set_width(width - 26.0);
+        ui.spacing_mut().item_spacing.y = 8.0;
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            icons::show(ui, "plug", 16.0, ACCENT_HOVER);
+            ui.add(egui::Label::new(RichText::new(format!("Connectez votre compte {name}")).font(strong(14.0)).color(TEXT)).wrap());
+        });
+        let note = if s.bool_of("open") {
+            "La page de connexion du service s’est ouverte dans votre navigateur. Hector continue dès que vous êtes connecté."
+        } else {
+            "Ouvrez la page de connexion du service et connectez-vous : Hector continue dès que c’est fait."
+        };
+        ui.add(egui::Label::new(RichText::new(note).size(12.5).color(TEXT_DIM)).wrap());
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            if let Some(u) = &url {
+                let label = if s.bool_of("open") { "Rouvrir la page de connexion" } else { "Ouvrir la page de connexion" };
+                if hector_core::widgets::Btn::primary(label).small().icon("external-link").show(ui).clicked() {
+                    ui.ctx().open_url(egui::OpenUrl::new_tab(u));
+                }
+            }
+            hector_core::widgets::spinner(ui, 14.0);
+            ui.label(RichText::new("En attente de votre connexion…").size(12.5).color(MUTED));
+        });
+    });
 }
 
 fn text(ui: &mut Ui, s: &str, color: egui::Color32) {
@@ -242,6 +443,10 @@ fn detail_body(ui: &mut Ui, event: &Value, cx: &mut Cx<'_>) {
     let args = event.get("arguments").unwrap_or(&Value::Null);
     let r = event.get("result").unwrap_or(&Value::Null);
     let base = Id::unique(("tool-detail", cx.message_id, event.str_of("id")));
+    if event.str_of("name").starts_with("browser_") {
+        browser_detail(ui, event, base);
+        return;
+    }
     if let Some(input) = main_input(args) {
         text(ui, input, *TEXT_DIM);
     }
@@ -311,9 +516,62 @@ fn detail_body(ui: &mut Ui, event: &Value, cx: &mut Cx<'_>) {
     }
 }
 
+/// Ligne d'un appel du navigateur : ce qu'il a fait, sur quelle page.
+pub fn browser_summary(event: &Value) -> Option<String> {
+    let d = event.get("browser").filter(|d| d.is_object())?;
+    let page = d.opt_str("title").filter(|t| !t.trim().is_empty()).or_else(|| d.opt_str("finalUrl")).or_else(|| d.opt_str("url"));
+    let n = |k: &str| d.get(k).and_then(Value::as_u64).unwrap_or(0);
+    let line = match event.str_of("name") {
+        "browser_navigate" => page.map(|p| format!("Page ouverte : {p}")),
+        "browser_read_page" => Some(format!("{} éléments lus{}", n("refs"), page.map(|p| format!(" · {p}")).unwrap_or_default())),
+        "browser_find" => Some(format!("{} résultat(s) pour « {} »", n("total"), d.str_of("query"))),
+        "browser_page_text" => Some(format!("{} caractères lus{}", n("chars"), page.map(|p| format!(" · {p}")).unwrap_or_default())),
+        "browser_tabs" => Some(format!("{} onglet(s)", d.arr_of("tabs").len())),
+        "browser_action" if d.get("image").is_some() => Some("Capture de la page".to_owned()),
+        "browser_action" => d.opt_str("action").map(|a| format!("Action : {a}{}", d.get("target").and_then(|t| t.opt_str("name")).map(|t| format!(" sur « {t} »")).unwrap_or_default())),
+        "browser_form_input" => Some(format!("Champ « {} » rempli", d.str_of("name"))),
+        "browser_javascript" => Some("JavaScript exécuté dans la page".to_owned()),
+        _ => None,
+    }?;
+    Some(line)
+}
+
+/// Détail d'un appel du navigateur : ce qu'il a fait, la page, le texte rendu au modèle.
+fn browser_detail(ui: &mut Ui, event: &Value, base: Id) {
+    if let Some(line) = browser_summary(event) {
+        text(ui, &line, *TEXT);
+    }
+    if let Some(url) = event.get("browser").and_then(|d| d.opt_str("finalUrl").or_else(|| d.opt_str("url"))) {
+        ui.add(egui::Label::new(RichText::new(url).font(mono(12.0)).color(TEXT_DIM)).wrap().selectable(true));
+    }
+    if let Some(e) = event.opt_str("error") {
+        text(ui, e, *DANGER);
+    }
+    if let Some(out) = event.get("result").and_then(|r| r.opt_str("result")) {
+        pre(ui, base.with("browser"), out);
+    }
+}
+
 /// Résultats visibles d'un appel réussi.
 fn outputs(ui: &mut Ui, event: &Value, cx: &mut Cx<'_>) {
     let r = event.get("result").unwrap_or(&Value::Null);
+    // Capture du navigateur intégré : sa miniature (data URL produite par le serveur).
+    if let Some(thumb) = event.get("browser").and_then(|d| d.get("image")).and_then(|i| i.opt_str("thumb")).filter(|t| t.starts_with("data:image/")) {
+        if let Some(src) = cx.host.images.data_url(thumb) {
+            ui.add_space(4.0);
+            let w = ui.available_width().min(420.0);
+            let size = match src.size {
+                Some((iw, ih)) if iw > 0 && ih > 0 => {
+                    let k = (w / iw as f32).min(320.0 / ih as f32).min(1.0);
+                    vec2(iw as f32 * k, ih as f32 * k)
+                }
+                _ => vec2(w, 240.0),
+            };
+            let resp = ui.add(egui::Image::from_bytes(src.uri, src.bytes).fit_to_exact_size(size).corner_radius(8));
+            resp.widget_info(|| WidgetInfo::labeled(Role::Image, true, "Capture de la page"));
+            ui.add_space(4.0);
+        }
+    }
     if let Some(w) = r.get("widget").filter(|w| w.is_object()) {
         widgets::show(ui, w, event, cx);
     }
@@ -323,6 +581,14 @@ fn outputs(ui: &mut Ui, event: &Value, cx: &mut Cx<'_>) {
         None => r.arr_of("files").iter().collect(),
     };
     let files: Vec<&Value> = files.into_iter().filter(|f| f.str_of("url").starts_with("/api/artifacts/")).collect();
+    // Images et vidéos : vignettes, ouvertes dans la visionneuse (qui les enregistre aussi).
+    let (media, files): (Vec<&Value>, Vec<&Value>) = files.into_iter().partition(|f| media_item(cx.api, f).is_some());
+    if !media.is_empty() {
+        let items: Vec<Item> = media.iter().filter_map(|f| media_item(cx.api, f)).collect();
+        ui.add_space(4.0);
+        media::gallery(ui, ("chat-files", cx.message_id, event.str_of("id")), &items, true);
+        ui.add_space(8.0);
+    }
     if !files.is_empty() {
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
@@ -346,7 +612,15 @@ fn outputs(ui: &mut Ui, event: &Value, cx: &mut Cx<'_>) {
                 }
                 _ => vec2(w.min(400.0), 300.0),
             };
-            ui.add(egui::Image::from_bytes(src.uri, src.bytes).fit_to_exact_size(size).corner_radius(8));
+            let resp = ui.add(egui::Image::from_bytes(src.uri, src.bytes).fit_to_exact_size(size).corner_radius(8).sense(Sense::click()));
+            let item = media_item(cx.api, img);
+            let label = format!("Voir l’image {}", item.as_ref().map_or("", |i| i.name.as_str()));
+            resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, label.trim_end()));
+            let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+            focus_ring(ui, &resp, 8);
+            if let Some(item) = item.filter(|_| resp.clicked()) {
+                viewer::open(ui.ctx(), vec![item], 0);
+            }
             ui.add_space(12.0);
         } else {
             widgets::parts::small(ui, "Chargement de l’image…", MUTED);
@@ -375,6 +649,12 @@ fn outputs(ui: &mut Ui, event: &Value, cx: &mut Cx<'_>) {
         let data = serde_json::json!({ "type": "places", "title": "Lieux trouvés", "places": places });
         widgets::show(ui, &data, event, cx);
     }
+}
+
+/// Image ou vidéo rangée dans la discussion ; None pour un autre fichier.
+fn media_item(api: &hector_core::Api, f: &Value) -> Option<Item> {
+    let name = f.opt_str("name").or_else(|| f.opt_str("path"))?;
+    Item::server(api, f.str_of("url"), name, f.f64_of("size").map(|n| n as u64))
 }
 
 fn file_card(ui: &mut Ui, f: &Value, cx: &mut Cx<'_>) {
@@ -473,6 +753,26 @@ mod tests {
     }
 
     #[test]
+    fn browser_requests_and_summaries() {
+        let open = json!({"id": "c1", "name": "browser_navigate", "status": "approval", "approval": {"kind": "browser", "action": "open", "domain": "example.com", "url": "https://example.com/"}});
+        assert_eq!(approval_title(&open), "Hector veut ouvrir example.com dans le navigateur");
+        assert!(approval_note(&open).starts_with("La page s’ouvre dans le navigateur de cette discussion."));
+        let act = json!({"approval": {"kind": "browser", "action": "act", "domain": "example.com"}});
+        assert_eq!(approval_title(&act), "Hector veut agir sur la page example.com");
+        let js = json!({"approval": {"kind": "browser", "action": "act", "domain": "example.com", "javascript": true}});
+        assert_eq!(approval_title(&js), "Hector veut exécuter du JavaScript sur la page example.com");
+        assert_eq!(BROWSER_CHOICES.map(|c| c.1), ["Autoriser", "Refuser"]);
+        assert_eq!(tool_icon("browser_action"), "globe");
+        let nav = json!({"name": "browser_navigate", "browser": {"title": "Accueil", "finalUrl": "https://example.com/"}});
+        assert_eq!(browser_summary(&nav).as_deref(), Some("Page ouverte : Accueil"));
+        let shot = json!({"name": "browser_action", "browser": {"action": "screenshot", "image": {"thumb": "data:image/jpeg;base64,AA"}}});
+        assert_eq!(browser_summary(&shot).as_deref(), Some("Capture de la page"));
+        let click = json!({"name": "browser_action", "browser": {"action": "left_click", "target": {"role": "button", "name": "Envoyer"}}});
+        assert_eq!(browser_summary(&click).as_deref(), Some("Action : left_click sur « Envoyer »"));
+        assert_eq!(browser_summary(&json!({"name": "browser_find"})), None, "sans display : pas de ligne");
+    }
+
+    #[test]
     fn approval_requests() {
         let ev = json!({"id": "c1", "name": "mcp__notion__create_page", "label": "Notion · create_page", "status": "approval",
             "approval": {"id": "notion", "name": "Notion", "tool": "create_page", "title": "Créer une page", "readOnly": false, "destructive": false}});
@@ -488,6 +788,32 @@ mod tests {
         assert_eq!(tool_icon("web_fetch"), "search");
         assert_eq!(tool_icon("create_file"), "sparkles");
         assert_eq!(APPROVAL_CHOICES.map(|(v, _)| v), ["once", "always", "deny"]);
+    }
+
+    #[test]
+    fn connector_requests_and_signin() {
+        let add = json!({"id": "c2", "name": "connector_add", "status": "approval", "approval": {"kind": "connector", "action": "add",
+            "connector": {"id": "wiki", "name": "Wiki", "kind": "remote", "url": "https://wiki.example.com/mcp", "headers": ["Authorization"], "chat": true, "code": false}, "reason": "Pour vos pages."}});
+        assert_eq!(approval_title(&add), "Hector veut ajouter le connecteur « Wiki »");
+        assert!(approval_note(&add).contains("page de connexion"));
+        assert_eq!(connector_choices(&add["approval"]), [("once", "Ajouter"), ("deny", "Refuser")]);
+        assert_eq!(
+            connector_rows(&add["approval"]["connector"]),
+            vec![("Adresse", "https://wiki.example.com/mcp".to_owned()), ("En-têtes", "Authorization".to_owned()), ("Disponible", "Chat seulement".to_owned())]
+        );
+        let rm = json!({"approval": {"kind": "connector", "action": "remove", "connector": {"name": "Wiki"}}});
+        assert_eq!(approval_title(&rm), "Hector veut retirer le connecteur « Wiki »");
+        assert_eq!(connector_choices(&rm["approval"])[0], ("once", "Retirer"));
+        assert!(approval_note(&rm).contains("oubliée"));
+        assert_eq!(connector_scope(&json!({})), "Chat et Hector Code");
+        let local = json!({"command": "npx -y notes", "env": ["TOKEN"], "chat": false, "enabled": false});
+        assert_eq!(connector_rows(&local), vec![("Commande", "npx -y notes".to_owned()), ("Variables", "TOKEN".to_owned()), ("Disponible", "Hector Code seulement".to_owned()), ("État", "désactivé".to_owned())]);
+        // Connexion du compte : en cours pendant la réponse, interrompue après.
+        let signin = json!({"status": "signin", "signin": {"name": "Wiki", "url": "https://auth.example.com/authorize", "open": true}});
+        assert_eq!(status(&signin, true), "signin");
+        assert_eq!(status(&signin, false), "cancelled");
+        assert_eq!(status_label("signin", false), "Connexion du compte…");
+        assert_eq!(tool_icon("connector_add"), "plug");
     }
 
     #[test]

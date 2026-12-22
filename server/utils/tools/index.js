@@ -107,6 +107,8 @@ const registry = [
   ...require('./services').tools,
   ...require('./meta').tools,
   ...require('./schedules').tools,
+  ...require('./connectors').tools,
+  ...require('./browser').tools,
 ]
 // Ancien nom conservé pour les historiques et intégrations existantes.
 const oldSearch = registry.find((t) => t.name === 'conversation_search')
@@ -137,7 +139,7 @@ function validateArguments(tool, raw) {
 function validateSettings(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Réglages des outils invalides.')
   for (const key of Object.keys(value)) {
-    if (['enabled', 'webFetch', 'webSearch', 'files', 'widgets', 'weather', 'places', 'sports', 'research', 'schedules'].includes(key)) {
+    if (['enabled', 'webFetch', 'webSearch', 'files', 'widgets', 'weather', 'places', 'sports', 'research', 'schedules', 'browser'].includes(key)) {
       if (typeof value[key] !== 'boolean') throw new Error(`${key} doit être un booléen.`)
     } else if (['searxngUrl', 'sportsUrl'].includes(key)) {
       if (typeof value[key] !== 'string' || value[key].length > 2048) throw new Error('URL SearXNG invalide.')
@@ -182,7 +184,11 @@ memory_append, memory_str_replace, memory_delete, memory_list), widgets (charts,
 recipes, translations, steps, options, comparisons, products, links, maps, places, itineraries,
 message drafts, ask_user_input_v0, read_me, visualize_show_widget), services (weather_fetch,
 places_search, fetch_sports_data), meta (suggest_research, end_conversation), schedules (schedule_create,
-schedule_list, schedule_delete: tasks run later or regularly, when the user asks), and connector tools (listed below when the user connected some).
+schedule_list, schedule_delete: tasks run later or regularly, when the user asks), connectors (connector_list, connector_add,
+connector_update, connector_remove, connector_connect: link a service or a remote MCP server when the user asks), browser (a real browser
+with this conversation's own tabs and sign-ins, shown to the user: browser_navigate opens a page and loads browser_read_page,
+browser_find, browser_action, browser_form_input, browser_page_text, browser_tabs; browser_javascript is found with tool_search),
+and connector tools (listed below when the user connected some).
 Never claim a widget, file, search or memory change exists before its tool succeeds.
 web_fetch requires a URL already seen in this conversation. Do not guess URLs.
 Read read_me before visualize_show_widget. Ask tools wait for an actual user choice.

@@ -1,5 +1,6 @@
-//! Ce que l'agent remet à l'utilisateur : SendUserFile (cartes de fichiers avec
-//! « Ouvrir » et « Afficher dans l’explorateur ») et ReportFindings (constats d'une
+//! Ce que l'agent remet à l'utilisateur : SendUserFile (vignettes des images et des vidéos,
+//! ouvertes dans la visionneuse ; cartes de fichiers avec « Ouvrir » et « Afficher dans
+//! l’explorateur ») et ReportFindings (constats d'une
 //! revue, par gravité, chacun repliable sur son scénario d'échec).
 
 use egui::text::{LayoutJob, TextFormat};
@@ -8,6 +9,7 @@ use hector_code_model::ToolBlock;
 use hector_code_model::format::{PathAction, as_text, path_action, plural, rel_path, resolve_path, truncate};
 use hector_core::icons;
 use hector_core::markdown::MdStyle;
+use hector_core::media::Item;
 use hector_core::theme::*;
 use hector_core::widgets::focus_ring;
 use serde_json::Value;
@@ -156,6 +158,11 @@ fn file_card(ui: &mut Ui, env: &mut Env<'_>, f: &SharedFile, key: usize) {
     });
 }
 
+/// Images et vidéos remises, avec leur rang parmi les fichiers.
+pub(crate) fn media_of(files: &[SharedFile], root: &str) -> Vec<(usize, Item)> {
+    files.iter().enumerate().filter(|(_, f)| f.exists && !f.is_dir).filter_map(|(i, f)| Some((i, Item::file(resolve_path(&f.path, root), f.size)?))).collect()
+}
+
 fn files_result(ui: &mut Ui, env: &mut Env<'_>, b: &ToolBlock, _: Status<'_>) {
     let files = files_of(b);
     let missing = files.iter().filter(|f| !f.exists).count();
@@ -174,10 +181,20 @@ fn files_result(ui: &mut Ui, env: &mut Env<'_>, b: &ToolBlock, _: Status<'_>) {
     if files.is_empty() {
         return;
     }
+    let media = media_of(&files, env.root);
+    // Une image ou une vidéo seule garde sa carte (ouvrir, montrer) ; un groupe se contente
+    // de la grille, dont chaque vignette porte son nom.
+    let grid = media.len() > 1;
     result_block(ui, env, |ui, env| {
         stack(ui, 6.0, |ui| {
+            if !media.is_empty() {
+                let items: Vec<Item> = media.iter().map(|(_, m)| m.clone()).collect();
+                hector_core::media::gallery(ui, ("ct-files", &b.id), &items, false);
+            }
             for (i, f) in files.iter().enumerate() {
-                file_card(ui, env, f, i);
+                if !(grid && media.iter().any(|(k, _)| *k == i)) {
+                    file_card(ui, env, f, i);
+                }
             }
         });
     });
@@ -440,6 +457,15 @@ mod tests {
         assert_eq!(file_detail(&f[2], "C:\\p"), "Introuvable · absent.txt");
         let b = ToolBlock { input: json!({"files":["a/b.txt"]}), ..Default::default() };
         assert_eq!(files_of(&b)[0].name, "b.txt");
+    }
+
+    #[test]
+    fn media_among_shared_files() {
+        let f = |path: &str, is_dir, exists| SharedFile { path: path.into(), name: path.into(), size: Some(9), is_dir, exists };
+        let files = [f("C:\\p\\rapport.md", false, true), f("rendu\\scene.png", false, true), f("C:\\p\\clip.mp4", false, true), f("C:\\p\\images.png", true, true), f("C:\\p\\absente.png", false, false)];
+        let m = media_of(&files, "C:\\p");
+        assert_eq!(m.iter().map(|(i, m)| (*i, m.name.as_str())).collect::<Vec<_>>(), [(1, "scene.png"), (2, "clip.mp4")]);
+        assert!(m[0].1.path().is_some_and(|p| p.is_absolute()));
     }
 
     #[test]

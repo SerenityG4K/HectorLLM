@@ -673,3 +673,24 @@ fn snapshot_prefers_the_cron_list_of_the_response() {
     s.apply_snapshot(&snapshot(json!({"session": old, "messages": [], "busy": false, "seq": 11})), SnapshotOptions::default());
     assert_eq!((s.crons[0].id.as_str(), s.crons[0].schedule.as_str()), ("c2", ""));
 }
+
+#[test]
+fn tool_progress_can_carry_a_provisional_display() {
+    let mut s = CodeState::new(Some("s".into()));
+    apply_all(
+        &mut s,
+        &[
+            json!({"type":"turn_start","seq":1,"turnId":"T","userMessage":{"id":"u","content":"x","role":"user"},"assistantMessageId":"a"}),
+            json!({"type":"tool_start","seq":2,"messageId":"a","block":{"type":"tool","id":"m1","name":"McpConfig","input":{"action":"add","scope":"connector","name":"Wiki"},"status":"running"}}),
+            json!({"type":"tool_progress","seq":3,"id":"m1","output":"Sign-in page opened\n","display":{"signin":{"name":"Wiki","url":"https://auth.example.com/authorize","open":true}}}),
+            // Affichage seul (sans sortie) : appliqué aussi ; un affichage non objet est ignoré.
+            json!({"type":"tool_progress","seq":4,"id":"m1","display":"x"}),
+        ],
+    );
+    let b = tool(&s.messages[1], 0);
+    assert_eq!(b.display, Some(json!({"signin":{"name":"Wiki","url":"https://auth.example.com/authorize","open":true}})));
+    assert_eq!(b.live_output.as_deref(), Some("Sign-in page opened\n"));
+    // Fin de l'appel : l'affichage final remplace le provisoire.
+    s.apply_event(&ev(json!({"type":"tool_end","seq":5,"messageId":"a","id":"m1","status":"success","output":"Added","display":{"action":"add","status":"connected"}})));
+    assert_eq!(tool(&s.messages[1], 0).display, Some(json!({"action":"add","status":"connected"})));
+}

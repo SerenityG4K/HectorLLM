@@ -13,6 +13,12 @@
 //   POST /fixture/browser/eval   { tabId, expression } → { value } (CDP Runtime.evaluate)
 //   POST /fixture/browser/tool   { name, input, sessionId? } → { output, display } (outil réel)
 //   POST /fixture/browser/dialog { tabId, accept }     ferme un dialogue JavaScript (session CDP du serveur)
+//
+// Chat (un navigateur par discussion, server/utils/tools/browser.js) : outils du chat actifs, une
+// discussion « Navigation enregistrée » (c-nav) avec des appels browser_* déjà faits (page ouverte,
+// capture avec sa miniature, échec sur un fichier local), et un faux modèle qui, quand le message
+// contient « navigateur du chat », demande d'ouvrir https://example.com/ (le site de test si le
+// message contient « site local ») — carte d'accord du chat — puis répond une fois le résultat reçu.
 
 const http = require('node:http')
 const path = require('node:path')
@@ -129,6 +135,81 @@ module.exports = (ctx) => {
     } catch (err) { fail(res, err) }
   })
 
+  // --- Chat ---
+  const appSettings = ctx.settings.loadSettings()
+  ctx.settings.saveSettings({ tools: { ...appSettings.tools, enabled: true, browser: true } })
+  const conversations = ctx.conversations
+  conversations.createConversation({ id: 'c-nav', title: 'Navigation enregistrée', providerId: 'lmstudio', model: 'modele-test' })
+  conversations.addMessage({ id: 'c-nav_m1', conversationId: 'c-nav', role: 'user', content: 'Ouvre le site de démonstration et montre-moi la page.' })
+  conversations.addMessage({ id: 'c-nav_m2', conversationId: 'c-nav', role: 'assistant', content: 'La page **Accueil de test** est ouverte ; la capture est ci-dessus.' })
+  conversations.updateMessageTools('c-nav', 'c-nav_m2', [
+    { id: 'b-nav', name: 'browser_navigate', label: 'Navigation dans le navigateur', status: 'success', approved: 'once', arguments: { url: 'http://127.0.0.1:5173/' },
+      browser: { tabId: 'tnav01', action: 'goto', url: 'http://127.0.0.1:5173/', finalUrl: 'http://127.0.0.1:5173/', title: 'Accueil de test', status: 200, loading: false, backend: 'pane' },
+      result: { result: 'Opened http://127.0.0.1:5173/ — "Accueil de test" (HTTP 200) in tab tnav01.\nNext: read the page with browser_read_page (elements with refs to click or fill) or browser_page_text (long text).' } },
+    { id: 'b-shot', name: 'browser_action', label: 'Action sur la page', status: 'success', arguments: { action: 'screenshot' },
+      browser: { tabId: 'tnav01', action: 'screenshot', url: 'http://127.0.0.1:5173/', title: 'Accueil de test', navigated: false, image: { width: 1280, height: 800, thumb: 'data:image/png;base64,' + thumbnail().toString('base64') } },
+      result: { result: 'Screenshot of tab tnav01 (1280×800). The whole page height is visible.' } },
+    { id: 'b-file', name: 'browser_navigate', label: 'Navigation dans le navigateur', status: 'error', arguments: { url: 'file:///C:/secret.txt' },
+      error: 'The chat browser cannot open local files (file:// addresses or paths on this computer): the chat never reads the files of the machine. Ask the user to attach the file to the message instead.' },
+  ], [])
+
+  let chatCalls = 0
+  app.post('/fake/v1/chat/completions', (req, res, next) => {
+    const body = req.body || {}
+    const messages = Array.isArray(body.messages) ? body.messages : []
+    if (!body.stream || !/navigateur du chat/i.test(ctx.lastUserText(messages))) return next()
+    const last = messages[messages.length - 1]
+    if (last && last.role === 'tool') {
+      const failed = /"error"/.test(String(last.content || ''))
+      return chatStream(res, [{ content: failed ? 'Compris, je n’ouvre pas ce site.' : 'La page est ouverte dans le navigateur de cette discussion.' }], 'stop')
+    }
+    if (!(body.tools || []).some((t) => t.function?.name === 'browser_navigate')) return chatStream(res, [{ content: 'Le navigateur n’est pas disponible.' }], 'stop')
+    const id = `call_chat_browser_${++chatCalls}`
+    chatStream(res, [
+      { tool_calls: [{ index: 0, id, type: 'function', function: { name: 'browser_navigate', arguments: '' } }] },
+      { tool_calls: [{ index: 0, function: { arguments: JSON.stringify({ url: /site local/i.test(ctx.lastUserText(messages)) ? siteUrl() : 'https://example.com/' }) } }] },
+    ], 'tool_calls')
+  })
+
   // Arrêt du serveur de test : site fermé, connexions CDP coupées.
   process.on('exit', () => { try { site.close() } catch { /* déjà fermé */ } })
+}
+
+/** Réponse en flux au format OpenAI. */
+function chatStream(res, chunks, finish) {
+  res.setHeader('Content-Type', 'text/event-stream')
+  for (const c of chunks) res.write('data: ' + JSON.stringify({ choices: [{ index: 0, delta: c }] }) + '\n\n')
+  res.write('data: ' + JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: finish }] }) + '\n\n')
+  res.end('data: [DONE]\n\n')
+}
+
+/** Miniature PNG (bandeau vert, page claire) pour la capture enregistrée, sans dépendance. */
+function thumbnail() {
+  const zlib = require('node:zlib')
+  const crc32 = (buf) => {
+    let c = ~0
+    for (const b of buf) { c ^= b; for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (0xedb88320 & -(c & 1)) }
+    return ~c >>> 0
+  }
+  const chunk = (type, data) => {
+    const len = Buffer.alloc(4); len.writeUInt32BE(data.length)
+    const body = Buffer.concat([Buffer.from(type, 'ascii'), data])
+    const crc = Buffer.alloc(4); crc.writeUInt32BE(crc32(body))
+    return Buffer.concat([len, body, crc])
+  }
+  const [w, h] = [480, 300]
+  const ihdr = Buffer.alloc(13)
+  ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4); ihdr[8] = 8; ihdr[9] = 2
+  const rows = []
+  for (let y = 0; y < h; y++) {
+    const row = Buffer.alloc(1 + w * 3)
+    for (let x = 0; x < w; x++) {
+      const band = y < 56
+      const card = !band && y > 90 && y < 170 && x > 30 && x < 450
+      const [r, g, b] = band ? [47, 111, 115] : card ? [236, 241, 244] : [255, 255, 255]
+      row[1 + x * 3] = r; row[2 + x * 3] = g; row[3 + x * 3] = b
+    }
+    rows.push(row)
+  }
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(Buffer.concat(rows))), chunk('IEND', Buffer.alloc(0))])
 }

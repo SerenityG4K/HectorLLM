@@ -58,7 +58,7 @@ impl Apps {
 }
 
 /// Exécute `f` sur un fil STA à lui (COM initialisé puis libéré) et attend son résultat.
-fn on_sta<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> Option<R> {
+pub(super) fn on_sta<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> Option<R> {
     std::thread::Builder::new()
         .name("hector-shell".into())
         .spawn(move || {

@@ -35,6 +35,7 @@ Modules transverses de `core` :
   entrées, UI Automation, presse-papiers, affinité d'affichage, Échap), installé par la
   coquille (`platform::WinComputer`) ; sans lui, le contrôle de l'ordinateur est
   indisponible (l'état publié le dit au serveur). `encode` : JPEG réduit et miniature.
+- `media.rs` et `viewer.rs` : images et vidéos rendues par l'IA (voir « Visionneuse »).
 - `mentions.rs` : mentions « @ » (candidats du serveur `GET /api/mentions` et fenêtres,
   jetons insérés dans le texte, liste envoyée au serveur, captures). Dans le chat, les
   chemins sont cherchés sur la machine du client (`SearchOpts::local_paths`) et le chat
@@ -70,7 +71,7 @@ Modules transverses de `core` :
   peuvent comprendre `on` (« Activé », modèles off/on).
 
 Interfaces entre la coquille et les domaines (ne changez leur signature qu'en mettant à jour
-`app/src/shell.rs`) : `ChatMode::{new, ui, is_streaming}`, `CodeMode::{new, ui}` (`ui(ui,
+`app/src/shell.rs`) : `ChatMode::{new, ui, is_streaming}` (`ui(ui, shared, Option<&mut Browser>)`), `CodeMode::{new, ui}` (`ui(ui,
 shared, &mut Browser)`), `SettingsWindow::{new, open_tab, show}`, `Onboarding::{new, ui}`,
 `Browser::{new, pane, is_open, set_open, toggle, busy, open_url, set_session, store_prefs,
 end_frame, shutdown}`. Le terminal intégré n'en fait pas partie : son `TerminalPanel::{new, pane,
@@ -98,7 +99,10 @@ dans une colonne de droite pleine hauteur (largeur mémorisée `browser.width`, 
 au-dessus d'egui : elle est cachée quand le panneau n'est pas dessiné à cette image, ou
 qu'une couche d'egui (menu, fenêtre surgissante, fenêtre modale) recouvre la page — un
 nouveau menu en `Order::Foreground` n'a rien d'autre à faire. L'activité du modèle ne
-change jamais la taille de la page. Profil WebView2 : `<dossier du fichier des
+change jamais la taille de la page. Le Chat a aussi un navigateur par discussion
+(`chat/src/browser_pane.rs`, contrat §3.4) : session `chat-<id>` annoncée à chaque image,
+même colonne de droite (`chat-browser`), bouton globe à côté du menu des outils, bandeau
+« Hector agit » (`pane::actor`). Profil WebView2 : `<dossier du fichier des
 préférences>/browser` (jetable avec `HECTOR_CLIENT_PREFS`).
 
 Terminal intégré (`hector-terminal`, contrat `../docs/contrat-terminal.md`) : le **serveur
@@ -301,6 +305,32 @@ tour d'un orchestrateur) finit en bloc refusé « Bloqué par le mode Auto : …
   `tests/ui_motion.rs` vérifie que les entrées se jouent puis se posent exactement (plus
   aucune forme transformée au repos) et que « Réduites » ne transforme rien ; avec
   `HECTOR_CAPTURE`, il enregistre des pellicules (`motion-*-NN.png`).
+
+## Visionneuse (`core/src/media.rs`, `core/src/viewer.rs`)
+
+- **Montrer un média** : `media::Item::file(chemin, taille)` (Hector Code, fichier de cette
+  machine), `Item::server(api, "/api/artifacts/…", nom, taille)` (chat, le serveur peut être
+  ailleurs) ou `Item::image_bytes(nom, octets)`. Les deux premiers rendent `None` si ce n'est
+  ni une image ni une vidéo.
+  - `media::gallery(ui, sel, &items, nommé)` dessine les vignettes et ouvre la visionneuse.
+  - `viewer::open(ctx, items, rang)` l'ouvre d'ailleurs, avec le seul contexte egui.
+  - `viewer::open_file(ctx, chemin)` : fait pour un chemin cliqué (`CodeMode::path_job`).
+- La coquille possède la `Viewer` : `begin` avant l'écran (elle prend le clavier, Échap
+  n'interrompt donc pas un tour d'Hector), `show` après les réglages.
+- **Vignettes** : place fixe dès la première image, deux fils de travail pour toutes, 160
+  gardées au plus.
+- **Vidéos** : traits `media::Backend` et `media::Player`, installés par la coquille
+  (`platform::WinMedia`, `app/src/platform/video.rs`). Media Foundation décode sur un fil par
+  vidéo ; chaque image, réduite à sa taille à l'écran, devient une texture. Sans eux (autres
+  systèmes, tests qui ne les installent pas), la visionneuse propose une autre application.
+- Une vidéo du serveur est copiée dans `%TEMP%\hectorllm-media-<pid>`, effacé en quittant.
+- Un SVG ne lit que des images voisines de son fichier (`svg_href_allowed`) : ni adresse, ni
+  chemin absolu, ni partage réseau.
+- Piège : un sous-`Ui` posé après un élément qui apparaît et disparaît change
+  d'identifiants, et un clic à cheval sur ce moment se perd. Les barres de la visionneuse ont
+  donc un `UiBuilder::scope_id` fixe.
+- Tests : `ui_viewer` (scénario `demo+media`, vrai lecteur, pixels vérifiés) et
+  `video_windows` (lecteur seul). Leur son est toujours coupé (`viewer.muted`).
 
 ## Tenue sur un écran chargé
 

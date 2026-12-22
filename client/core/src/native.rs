@@ -37,15 +37,18 @@ pub fn pick_files(ctx: &egui::Context, title: &str, filters: &[(&str, &[&str])])
 pub fn save_file(ctx: &egui::Context, title: &str, file_name: &str, filter: (&str, &[&str]), bytes: Vec<u8>) -> Task<Result<Option<PathBuf>, String>> {
     let (title, file_name) = (title.to_owned(), file_name.to_owned());
     let (filter_name, exts): (String, Vec<String>) = (filter.0.to_owned(), filter.1.iter().map(|s| (*s).to_owned()).collect());
-    Task::spawn(ctx, move || {
-        let mut d = rfd::FileDialog::new().set_title(&title).set_file_name(&file_name).add_filter(&filter_name, &exts);
-        if let Some(dir) = home_dir().map(|h| h.join("Downloads")).filter(|p| p.is_dir()).or_else(home_dir) {
-            d = d.set_directory(dir);
-        }
-        let Some(path) = d.save_file() else { return Ok(None) };
-        std::fs::write(&path, &bytes).map_err(|e| e.to_string())?;
-        Ok(Some(path))
-    })
+    Task::spawn(ctx, move || save_dialog(&title, &file_name, (&filter_name, &exts), &bytes))
+}
+
+/// Comme [`save_file`], sur le fil de travail qui l'appelle (bloquant).
+pub fn save_dialog(title: &str, file_name: &str, filter: (&str, &[String]), bytes: &[u8]) -> Result<Option<PathBuf>, String> {
+    let mut d = rfd::FileDialog::new().set_title(title).set_file_name(file_name).add_filter(filter.0, filter.1);
+    if let Some(dir) = home_dir().map(|h| h.join("Downloads")).filter(|p| p.is_dir()).or_else(home_dir) {
+        d = d.set_directory(dir);
+    }
+    let Some(path) = d.save_file() else { return Ok(None) };
+    std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+    Ok(Some(path))
 }
 
 /// Chemin absolu existant (les ponts n'acceptent rien d'autre).

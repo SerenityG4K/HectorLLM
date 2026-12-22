@@ -221,13 +221,19 @@ impl ListState {
                     }
                     if !images.is_empty() {
                         ui.add_space(4.0);
+                        let shown: Vec<_> = images.iter().map(|(s, n)| hector_core::media::Item::image_bytes(n.clone(), s.shared_bytes())).collect();
                         ui.horizontal_wrapped(|ui| {
-                            for (src, name) in images {
+                            for (i, (src, name)) in images.into_iter().enumerate() {
                                 // Taille exacte (260 px au plus) : une ligne horizontale bornerait sinon la hauteur.
                                 let size = crate::images::display_size(src.size, 260.0);
-                                let r = ui.add(egui::Image::from_bytes(src.uri, src.bytes).fit_to_exact_size(size).corner_radius(10));
+                                let r = ui.add(egui::Image::from_bytes(src.uri, src.bytes).fit_to_exact_size(size).corner_radius(10).sense(Sense::click()));
+                                let label = format!("Voir l’image {name}");
+                                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
                                 ui.painter().rect_stroke(r.rect, CornerRadius::same(10), Stroke::new(1.0, BORDER), egui::StrokeKind::Inside);
-                                r.on_hover_text(name);
+                                hector_core::widgets::focus_ring(ui, &r, 10);
+                                if r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(name).clicked() {
+                                    hector_core::viewer::open(ui.ctx(), shown.clone(), i);
+                                }
                             }
                         });
                     }
@@ -239,8 +245,12 @@ impl ListState {
                                 let open = !a.path.is_empty();
                                 let c = crate::chips::show(ui, ("msg-file", &m.id, i), crate::chips::icon_for(a), &a.name, &a.summary(), crate::chips::State::Ready, false, open);
                                 if c.open {
-                                    let url = api.url(&format!("/api/artifacts/{}?path={}", enc(view.conversation_id), enc(&a.path)));
-                                    ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+                                    let path = format!("/api/artifacts/{}?path={}", enc(view.conversation_id), enc(&a.path));
+                                    // Vidéo jointe : lue ici ; tout autre fichier se télécharge.
+                                    match hector_core::media::Item::server(api, &path, &a.name, None) {
+                                        Some(item) => hector_core::viewer::open(ui.ctx(), vec![item], 0),
+                                        None => ui.ctx().open_url(egui::OpenUrl::new_tab(api.url(&path))),
+                                    }
                                 }
                             }
                         });
