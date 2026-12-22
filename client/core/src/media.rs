@@ -270,8 +270,16 @@ pub struct Decoded {
     pub alpha: bool,
 }
 
+/// Mémoire qu'une image décodée peut prendre. La taille vient de l'en-tête du fichier : sans
+/// borne, quelques octets annonçant 60 000 × 60 000 feraient réserver des gigaoctets et
+/// emporteraient l'application (un échec d'allocation ne se rattrape pas).
+const DECODED_MAX: u64 = 512 * 1024 * 1024;
 /// Pixels gardés au plus pour une animation (4 octets chacun).
 const ANIMATION_BUDGET: u64 = 64_000_000;
+/// Pixels décodés au plus pour une animation, à sa taille d'origine : borne le temps de calcul.
+const ANIMATION_WORK: u64 = 2_000_000_000;
+/// Images au plus dans une animation : celles d'un pixel ne coûtent rien aux deux budgets.
+const ANIMATION_FRAMES: usize = 3000;
 /// Côté d'une animation réduite pour tenir dans ce budget.
 const ANIMATION_SIDE: u32 = 960;
 
@@ -288,9 +296,28 @@ pub fn decode(item: &Item, max: u32, animated: bool) -> Result<Decoded, String> 
     }
     match decode_bytes(&bytes, max, animated) {
         Ok(d) => Ok(d),
+        // Trop grande : le système la décoderait dans ce processus, sans borne connue.
+        Err(e) if e.starts_with(TOO_BIG) => Err(e),
         // Extension trompeuse, ou variante que seul le système connaît.
         Err(e) => decode_by_system(item, max).map_err(|_| e),
     }
+}
+
+const TOO_BIG: &str = "Image trop grande pour être ouverte ici";
+
+/// Refuse une image dont l'en-tête annonce plus que [`DECODED_MAX`], avant toute réservation.
+fn check_size(decoder: &impl ImageDecoder) -> Result<(), String> {
+    let (w, h) = decoder.dimensions();
+    // Tout finit en RGBA, 4 octets par pixel ; un format à 16 bits en prend davantage.
+    let bytes = (w as u64 * h as u64).saturating_mul(4).max(decoder.total_bytes());
+    if bytes > DECODED_MAX { Err(format!("{TOO_BIG} ({w} × {h}).")) } else { Ok(()) }
+}
+
+/// Mêmes bornes pour ce que les décodeurs réservent eux-mêmes en chemin.
+fn limits() -> image::Limits {
+    let mut l = image::Limits::default();
+    l.max_alloc = Some(DECODED_MAX);
+    l
 }
 
 fn decode_by_system(item: &Item, max: u32) -> Result<Decoded, String> {
@@ -326,11 +353,20 @@ pub fn decode_bytes(bytes: &[u8], max: u32, animated: bool) -> Result<Decoded, S
     let bad = |_| "Image illisible : le fichier est abîmé ou d’un format inconnu.".to_owned();
     let reader = || ImageReader::new(Cursor::new(bytes)).with_guessed_format().map_err(|e| e.to_string());
     let format = reader()?.format();
+    let mut limited = reader()?;
+    limited.limits(limits());
+    let mut decoder = limited.into_decoder().map_err(bad)?;
+    // Vaut aussi pour les animations : la même toile, lue dans le même en-tête.
+    check_size(&decoder)?;
     if animated {
         let frames = match format {
-            Some(ImageFormat::Gif) => image::codecs::gif::GifDecoder::new(Cursor::new(bytes)).ok().map(|d| animation(d.into_frames(), max)),
+            // Une image d'un GIF peut dépasser sa toile : le décodeur garde ses propres bornes.
+            Some(ImageFormat::Gif) => image::codecs::gif::GifDecoder::new(Cursor::new(bytes))
+                .and_then(|mut d| d.set_limits(limits()).map(|()| d))
+                .ok()
+                .map(|d| animation(d.into_frames(), max)),
             Some(ImageFormat::WebP) => image::codecs::webp::WebPDecoder::new(Cursor::new(bytes)).ok().filter(|d| d.has_animation()).map(|d| animation(d.into_frames(), max)),
-            Some(ImageFormat::Png) => image::codecs::png::PngDecoder::new(Cursor::new(bytes))
+            Some(ImageFormat::Png) => image::codecs::png::PngDecoder::with_limits(Cursor::new(bytes), limits())
                 .ok()
                 .filter(|d| d.is_apng().unwrap_or(false))
                 .and_then(|d| d.apng().ok())
@@ -342,7 +378,6 @@ pub fn decode_bytes(bytes: &[u8], max: u32, animated: bool) -> Result<Decoded, S
             return Ok(Decoded { frames, size, alpha });
         }
     }
-    let mut decoder = reader()?.into_decoder().map_err(bad)?;
     let orientation = decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
     let mut img = DynamicImage::from_decoder(decoder).map_err(bad)?;
     img.apply_orientation(orientation);
@@ -357,7 +392,7 @@ pub fn decode_bytes(bytes: &[u8], max: u32, animated: bool) -> Result<Decoded, S
 fn animation(frames: image::Frames<'_>, max: u32) -> (Vec<(ColorImage, Duration)>, (u32, u32)) {
     let mut out = Vec::new();
     let mut size = (0, 0);
-    let mut spent = 0u64;
+    let (mut spent, mut work) = (0u64, 0u64);
     for frame in frames {
         // Fichier tronqué : ce qui a été lu se joue quand même.
         let Ok(frame) = frame else { break };
@@ -369,8 +404,9 @@ fn animation(frames: image::Frames<'_>, max: u32) -> (Vec<(ColorImage, Duration)
         size = (img.width(), img.height());
         let color = to_color(&img, max.min(ANIMATION_SIDE));
         spent += (color.size[0] * color.size[1]) as u64;
+        work += size.0 as u64 * size.1 as u64;
         out.push((color, delay));
-        if spent > ANIMATION_BUDGET {
+        if spent > ANIMATION_BUDGET || work > ANIMATION_WORK || out.len() >= ANIMATION_FRAMES {
             break;
         }
     }
@@ -399,18 +435,29 @@ fn svg_href_allowed(href: &str) -> bool {
     !href.contains(':') && Path::new(href).components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
 }
 
+/// Image incorporée ou liée d'un SVG : mêmes bornes qu'une image ouverte seule (un SVG imbriqué
+/// ne charge lui-même aucune image).
+fn svg_image_bounded(kind: resvg::usvg::ImageKind) -> Option<resvg::usvg::ImageKind> {
+    use resvg::usvg::ImageKind::{GIF, JPEG, PNG, SVG, WEBP};
+    let small = match &kind {
+        JPEG(b) | PNG(b) | GIF(b) | WEBP(b) => ImageReader::new(Cursor::new(b.as_slice())).with_guessed_format().ok()?.into_decoder().is_ok_and(|d| check_size(&d).is_ok()),
+        SVG(_) => true,
+    };
+    small.then_some(kind)
+}
+
 /// SVG rendu net pour la visionneuse. Ses images liées ne sont lues que dans le dossier d'un
 /// fichier de cette machine ; jamais d'adresse distante.
 fn decode_svg(bytes: &[u8], max: u32, folder: Option<&Path>) -> Result<Decoded, String> {
     use resvg::usvg::{ImageHrefResolver, Options, Transform, Tree};
-    let (inside, read) = (folder.is_some(), ImageHrefResolver::default_string_resolver());
+    let (inside, read, data) = (folder.is_some(), ImageHrefResolver::default_string_resolver(), ImageHrefResolver::default_data_resolver());
     let opt = Options {
         resources_dir: folder.map(Path::to_path_buf),
         font_family: "Segoe UI".into(),
         fontdb: svg_fonts(),
         image_href_resolver: ImageHrefResolver {
-            resolve_data: ImageHrefResolver::default_data_resolver(),
-            resolve_string: Box::new(move |href, opt| if inside && svg_href_allowed(href) { read(href, opt) } else { None }),
+            resolve_data: Box::new(move |mime, bytes, opt| data(mime, bytes, opt).and_then(svg_image_bounded)),
+            resolve_string: Box::new(move |href, opt| if inside && svg_href_allowed(href) { read(href, opt).and_then(svg_image_bounded) } else { None }),
         },
         ..Default::default()
     };
@@ -749,6 +796,59 @@ mod tests {
         assert_eq!((d.size, d.frames.len(), d.frames[0].0.size, d.alpha), ((400, 200), 1, [100, 50], false));
         assert!(decode_bytes(&png(8, 8, [10, 20, 30, 90]), 100, true).unwrap().alpha);
         assert!(decode_bytes(b"pas une image", 100, true).is_err());
+    }
+
+    /// PNG de quelques octets dont l'en-tête annonce cette taille (RGBA), sans aucun pixel.
+    fn hollow_png(w: u32, h: u32) -> Vec<u8> {
+        let chunk = |kind: &[u8], data: &[u8]| {
+            let body = [kind, data].concat();
+            let crc = !body.iter().fold(!0u32, |c, b| (0..8).fold(c ^ *b as u32, |c, _| (c >> 1) ^ (0xedb8_8320 & (c & 1).wrapping_neg())));
+            [&(data.len() as u32).to_be_bytes()[..], &body, &crc.to_be_bytes()].concat()
+        };
+        let head = [&w.to_be_bytes()[..], &h.to_be_bytes(), &[8, 6, 0, 0, 0]].concat();
+        [&b"\x89PNG\r\n\x1a\n"[..], &chunk(b"IHDR", &head), &chunk(b"IDAT", &[0x78, 0x9c, 3, 0, 0, 0, 0, 1]), &chunk(b"IEND", b"")].concat()
+    }
+
+    /// GIF d'une image `frame`, sur une toile `canvas`, sans pixels.
+    fn hollow_gif(canvas: u16, frame: u16) -> Vec<u8> {
+        let (c, f) = (canvas.to_le_bytes(), frame.to_le_bytes());
+        [&b"GIF89a"[..], &c, &c, &[0x80, 0, 0, 0, 0, 0, 255, 255, 255, 0x2c, 0, 0, 0, 0], &f, &f, &[0, 2, 1, 0x2c, 0, 0x3b]].concat()
+    }
+
+    #[test]
+    fn a_header_cannot_reserve_gigabytes() {
+        // 60 000 × 60 000 en RGBA : 14 Go annoncés par moins de cent octets.
+        let bomb = hollow_png(60_000, 60_000);
+        assert!(bomb.len() < 100);
+        let e = decode_bytes(&bomb, 720, true).err().unwrap();
+        assert_eq!(e, "Image trop grande pour être ouverte ici (60000 × 60000).");
+        assert!(decode_bytes(&hollow_gif(65_535, 65_535), 720, true).err().unwrap().starts_with(TOO_BIG), "toile du GIF");
+        // Toile minuscule, image immense : refusée par les bornes du décodeur.
+        assert!(decode_bytes(&hollow_gif(10, 65_535), 720, true).is_err());
+        // Pas de second essai par le système.
+        let item = Item { name: "bombe.png".into(), kind: Kind::Image, source: Source::Bytes(Arc::from(bomb.clone())), size: None };
+        assert!(decode(&item, 720, true).err().unwrap().starts_with(TOO_BIG));
+        // La borne laisse passer les grandes images réelles (11 585 × 11 585 pixels).
+        let head = |w, h| check_size(&ImageReader::with_format(Cursor::new(hollow_png(w, h)), ImageFormat::Png).into_decoder().unwrap());
+        assert!(head(11_585, 11_585).is_ok() && head(11_586, 11_586).is_err());
+
+        // La même, incorporée à un SVG : ignorée, le reste du dessin est rendu.
+        use base64::Engine;
+        let embed = |b: &[u8]| {
+            let data = base64::engine::general_purpose::STANDARD.encode(b);
+            let svg = format!(r##"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10" fill="#0000ff"/><image href="data:image/png;base64,{data}" width="10" height="10"/></svg>"##);
+            let d = decode_svg(svg.as_bytes(), 1600, None).unwrap();
+            d.frames[0].0.pixels[800 * 1600 + 800]
+        };
+        assert_eq!(embed(&bomb), Color32::from_rgb(0, 0, 255));
+        assert_eq!(embed(&png(4, 4, [255, 0, 0, 255])), Color32::from_rgb(255, 0, 0), "image ordinaire gardée");
+    }
+
+    #[test]
+    fn an_endless_animation_stops() {
+        let endless = std::iter::repeat_with(|| Ok(Frame::new(RgbaImage::new(1, 1))));
+        let (frames, size) = animation(image::Frames::new(Box::new(endless)), 720);
+        assert_eq!((frames.len(), size), (ANIMATION_FRAMES, (1, 1)));
     }
 
     #[test]
