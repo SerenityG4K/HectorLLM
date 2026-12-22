@@ -292,7 +292,7 @@ pub struct Decoded {
 /// Mémoire qu'une image décodée peut prendre. La taille vient de l'en-tête du fichier : sans
 /// borne, quelques octets annonçant 60 000 × 60 000 feraient réserver des gigaoctets et
 /// emporteraient l'application (un échec d'allocation ne se rattrape pas).
-const DECODED_MAX: u64 = 512 * 1024 * 1024;
+pub const DECODED_MAX: u64 = 512 * 1024 * 1024;
 /// Taille d'un fichier SVG au plus : du texte, qui devient bien plus lourd une fois analysé.
 const SVG_MAX: u64 = 32 * 1024 * 1024;
 /// Formats décodés ici : jamais confiés au système, même en cas d'échec. Windows ne reçoit
@@ -478,20 +478,58 @@ fn svg_href_allowed(href: &str) -> bool {
     !href.contains(':') && Path::new(href).components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
 }
 
-/// Image incorporée ou liée d'un SVG acceptée : une image entière dont le poids décodé tient
-/// dans ce qui reste de `budget`, partagé par toutes celles du dessin, ou un petit SVG non
-/// compressé (qui ne charge lui-même aucune image).
-fn svg_image_allowed(data: &[u8], budget: &Mutex<u64>) -> bool {
-    if image::guess_format(data).is_err() {
-        return data.len() as u64 <= SVG_MAX && !is_gzip(data);
+/// Ce que les images incorporées ou liées d'un SVG peuvent encore coûter, ensemble. Un dessin
+/// peut citer mille fois le même fichier : chaque citation compte.
+struct SvgBudget {
+    /// Octets lus et décodés.
+    bytes: u64,
+    images: usize,
+}
+
+/// Images au plus dans un SVG : au-delà, elles ne sont plus dessinées.
+const SVG_IMAGES: usize = 256;
+/// Mémoire que prend un SVG analysé, par octet de texte (ordre de grandeur prudent).
+const SVG_WEIGHT: u64 = 16;
+
+impl SvgBudget {
+    fn new() -> SvgBudget {
+        SvgBudget { bytes: DECODED_MAX, images: SVG_IMAGES }
     }
-    let decoder = ImageReader::new(Cursor::new(data)).with_guessed_format().ok().and_then(|r| r.into_decoder().ok());
-    let mut left = budget.lock();
-    let rest = decoder.and_then(|d| left.checked_sub(weight(&d)));
-    if let Some(n) = rest {
-        *left = n;
+
+    fn spend(&mut self, cost: u64) -> bool {
+        let rest = self.bytes.checked_sub(cost);
+        self.bytes = rest.unwrap_or(self.bytes);
+        rest.is_some()
     }
-    rest.is_some()
+
+    /// Image de plus dans le dessin ; faux s'il y en a déjà trop.
+    fn count(&mut self) -> bool {
+        let ok = self.images > 0;
+        self.images = self.images.saturating_sub(1);
+        ok
+    }
+
+    /// Image acceptée si ce qu'elle coûtera tient dans le reste : une image entière, ou un SVG
+    /// non compressé (qui ne charge lui-même aucune image).
+    fn accept(&mut self, data: &[u8]) -> bool {
+        if image::guess_format(data).is_err() {
+            return !is_gzip(data) && self.spend((data.len() as u64).saturating_mul(SVG_WEIGHT));
+        }
+        let decoder = ImageReader::new(Cursor::new(data)).with_guessed_format().ok().and_then(|r| r.into_decoder().ok());
+        decoder.is_some_and(|d| self.spend(weight(&d)))
+    }
+
+    /// Fichier voisin, lu dans la limite du reste ; la lecture compte même si l'image est
+    /// refusée ensuite.
+    fn read(&mut self, file: &Path) -> Option<Vec<u8>> {
+        if !self.count() {
+            return None;
+        }
+        let bytes = read_file(file, self.bytes).ok()?;
+        // Trop gros pour le reste : il a été lu jusque-là, il n'y a plus rien à dépenser.
+        self.spend(bytes.as_ref().map_or(self.bytes, |b| b.len() as u64));
+        bytes.filter(|b| self.accept(b))
+    }
 }
 
 /// Un SVG compressé (SVGZ) se déplie sans borne : quelques kilo-octets peuvent en donner des
@@ -508,19 +546,25 @@ fn decode_svg(bytes: &[u8], max: u32, folder: Option<&Path>) -> Result<Decoded, 
         return Err("SVG compressé : il ne s’ouvre pas ici.".into());
     }
     let (from_data, from_file) = (ImageHrefResolver::default_data_resolver(), ImageHrefResolver::default_data_resolver());
-    let budget = Arc::new(Mutex::new(DECODED_MAX));
+    let budget = Arc::new(Mutex::new(SvgBudget::new()));
     let (left, dir) = (budget.clone(), folder.map(Path::to_path_buf));
     let opt = Options {
         resources_dir: folder.map(Path::to_path_buf),
         font_family: "Segoe UI".into(),
         fontdb: svg_fonts(),
         image_href_resolver: ImageHrefResolver {
-            resolve_data: Box::new(move |mime, bytes, opt| if svg_image_allowed(&bytes, &budget) { from_data(mime, bytes, opt) } else { None }),
+            resolve_data: Box::new(move |mime, bytes, opt| {
+                let ok = {
+                    let mut left = budget.lock();
+                    left.count() && left.accept(&bytes)
+                };
+                if ok { from_data(mime, bytes, opt) } else { None }
+            }),
             resolve_string: Box::new(move |href, opt| {
                 let file = dir.as_ref().filter(|_| svg_href_allowed(href))?.join(href);
-                let bytes = read_file(&file, DECODED_MAX).ok()??;
+                let bytes = left.lock().read(&file)?;
                 // « text/plain » : la nature du fichier se lit dans son contenu.
-                if svg_image_allowed(&bytes, &left) { from_file("text/plain", Arc::new(bytes), opt) } else { None }
+                from_file("text/plain", Arc::new(bytes), opt)
             }),
         },
         ..Default::default()
@@ -938,10 +982,43 @@ mod tests {
         assert_eq!(embed(&[0x1f, 0x8b, 8, 0]), Color32::from_rgb(0, 0, 255), "SVGZ incorporé ignoré");
         assert!(decode_svg(&[0x1f, 0x8b, 8, 0], 1600, None).err().unwrap().starts_with("SVG compressé"));
         // Le budget est commun à toutes les images d'un dessin.
-        let budget = Mutex::new(DECODED_MAX);
+        let mut budget = SvgBudget::new();
         let half = hollow_png(9000, 9000);
-        assert_eq!([(); 3].map(|()| svg_image_allowed(&half, &budget)), [true, false, false]);
+        assert_eq!([(); 3].map(|()| budget.accept(&half)), [true, false, false]);
         assert_eq!(embed(&png(4, 4, [255, 0, 0, 255])), Color32::from_rgb(255, 0, 0), "image ordinaire gardée");
+    }
+
+    #[test]
+    fn a_drawing_pays_for_every_image_it_cites() {
+        let dir = std::env::temp_dir().join(format!("hector-svg-budget-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = |name: &str, bytes: &[u8]| {
+            std::fs::write(dir.join(name), bytes).unwrap();
+            dir.join(name)
+        };
+        // Un SVG voisin compte à chaque citation, lecture et analyse comprises.
+        let inner = file("petit.svg", br##"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>"##);
+        let len = std::fs::metadata(&inner).unwrap().len();
+        let mut b = SvgBudget::new();
+        assert!(b.read(&inner).is_some() && b.read(&inner).is_some());
+        assert_eq!(b.bytes, DECODED_MAX - 2 * len * (1 + SVG_WEIGHT));
+        // Presque épuisé : le fichier n'est plus lu au-delà du reste, et rien ne passe ensuite.
+        b.bytes = len - 1;
+        assert!(b.read(&inner).is_none());
+        assert_eq!(b.bytes, 0);
+        // Un fichier refusé a coûté sa lecture ; un fichier absent compte dans le nombre.
+        let mut b = SvgBudget::new();
+        let gz = file("comprime.svg", &[0x1f, 0x8b, 8, 0]);
+        assert!(b.read(&gz).is_none() && b.read(&dir.join("absent.png")).is_none());
+        assert_eq!((b.bytes, b.images), (DECODED_MAX - 4, SVG_IMAGES - 2));
+
+        // Mille citations d'un carré vert : les premières se dessinent, le reste est ignoré.
+        file("vert.png", &png(4, 4, [0, 255, 0, 255]));
+        let cite: String = (0..1000).map(|i| format!(r#"<image href="vert.png" x="{i}" width="1" height="1"/>"#)).collect();
+        let d = decode_svg(format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="1">{cite}</svg>"#).as_bytes(), 1000, Some(&dir)).unwrap();
+        let drawn = d.frames[0].0.pixels.iter().filter(|p| p.a() > 0).count();
+        assert_eq!((d.frames[0].0.size, drawn), ([1000, 1], SVG_IMAGES));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

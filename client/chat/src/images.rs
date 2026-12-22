@@ -130,6 +130,11 @@ pub fn display_size(size: Option<(u32, u32)>, max: f32) -> egui::Vec2 {
     }
 }
 
+/// Image du serveur local, lue jusqu'à `max` octets et refusée si elle est démesurée.
+fn fetch(api: &Api, path: &str, max: u64) -> Option<Arc<[u8]>> {
+    api.get_bytes_max(path, max).ok().filter(|b| !hector_core::media::too_big(b)).map(Arc::from)
+}
+
 impl ImageCache {
     /// Image d'une data URL (décodée une seule fois).
     pub fn data_url(&mut self, url: &str) -> Option<Source> {
@@ -153,7 +158,7 @@ impl ImageCache {
         }
         let entry = self.local.entry(path.to_owned()).or_insert_with(|| {
             let (api, p) = (api.clone(), path.to_owned());
-            Remote::Loading(Task::spawn(ctx, move || api.get_bytes(&p).ok().filter(|b| !hector_core::media::too_big(b)).map(Arc::from)))
+            Remote::Loading(Task::spawn(ctx, move || fetch(&api, &p, hector_core::media::DECODED_MAX)))
         });
         if let Remote::Loading(task) = entry {
             match task.take() {
@@ -210,6 +215,30 @@ mod tests {
         assert_eq!(display_size(Some((640, 320)), 260.0), egui::vec2(260.0, 130.0));
         assert_eq!(display_size(Some((100, 50)), 260.0), egui::vec2(100.0, 50.0));
         assert_eq!(display_size(None, 260.0), egui::vec2(260.0, 260.0));
+    }
+
+    #[test]
+    fn server_images_stop_at_the_limit() {
+        use std::io::{Read, Write};
+        // Serveur qui répond `body` à chaque demande, sans annoncer de taille.
+        let serve = |body: Vec<u8>| {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let api = Api::local(listener.local_addr().unwrap().port());
+            std::thread::spawn(move || {
+                for s in listener.incoming().take(2) {
+                    let Ok(mut s) = s else { return };
+                    let _ = s.read(&mut [0u8; 1024]);
+                    let _ = s.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n").and_then(|()| s.write_all(&body));
+                }
+            });
+            api
+        };
+        let mut png = Vec::new();
+        DynamicImage::ImageRgba8(RgbaImage::new(8, 8)).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+        let len = png.len() as u64;
+        let api = serve(png);
+        assert_eq!(fetch(&api, "/api/artifacts/x", len).map(|b| b.len() as u64), Some(len));
+        assert!(fetch(&api, "/api/artifacts/x", len - 1).is_none(), "un octet de trop");
     }
 
     #[test]
