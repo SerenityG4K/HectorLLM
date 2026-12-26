@@ -14,7 +14,7 @@ use egui::{Align2, CornerRadius, CursorIcon, Frame, Label, Margin, PopupCloseBeh
 use hector_core::api::ApiError;
 use hector_core::theme::*;
 use hector_core::widgets::{self, Btn, focus_ring, popup_frame};
-use hector_core::{JsonExt, Request, SettingsTab, Shared, Task, icons, task};
+use hector_core::{JsonExt, Request, SettingsTab, Shared, Task, icons, motion, task};
 use serde_json::{Map, Value, json};
 
 use crate::paint;
@@ -203,8 +203,7 @@ impl ToolsMenu {
         let tools = shared.settings.at("tools").cloned().unwrap_or_else(|| json!({}));
         let enabled = flag(&tools, MASTER.key, false);
         let label = button_label(&tools);
-        let btn = if enabled { Btn::new(label) } else { Btn::ghost(label) };
-        let resp = btn.icon(if web_active(&tools) { "globe" } else { "sparkles" }).small().show(ui);
+        let resp = Btn::subtle(label).icon(if web_active(&tools) { "globe" } else { "sparkles" }).small().show(ui);
 
         let mut patch = None;
         let mut open_settings = false;
@@ -305,11 +304,11 @@ impl ToolsMenu {
     }
 }
 
-/// Titre de section du menu (petites capitales discrètes).
+/// Titre de section du menu.
 fn section(ui: &mut Ui, title: &str) {
     ui.add_space(8.0);
     Frame::new().inner_margin(Margin { left: 10, right: 10, top: 0, bottom: 4 }).show(ui, |ui| {
-        ui.label(RichText::new(title.to_uppercase()).size(11.0).color(MUTED).extra_letter_spacing(0.5));
+        ui.label(RichText::new(title).font(strong(12.5)).color(TEXT_DIM));
     });
 }
 
@@ -333,8 +332,9 @@ fn switch_row_raw(ui: &mut Ui, label: &str, icon: &str, on: bool, dim: bool, sub
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
-        if resp.hovered() || resp.has_focus() {
-            p.rect_filled(rect, CornerRadius::same(6), BG_ELEV_2);
+        let h = motion::hover(ui.ctx(), resp.id, resp.hovered() || resp.has_focus());
+        if h > 0.0 {
+            p.rect_filled(rect, CornerRadius::same(RADIUS_XS), BG_ELEV_2.gamma_multiply(h));
         }
         let alpha = if dim { 0.55 } else { 1.0 };
         let cy = rect.center().y;
@@ -353,13 +353,12 @@ fn switch_row_raw(ui: &mut Ui, label: &str, icon: &str, on: bool, dim: bool, sub
         }
         // Interrupteur compact (mêmes jetons que `widgets::toggle`).
         let track = egui::Rect::from_center_size(pos2(rect.right() - 10.0 - 15.0, cy), vec2(30.0, 17.0));
-        let t = ui.ctx().animate_bool_with_time(resp.id, on, 0.18);
+        let t = motion::toward_eased(ui.ctx(), resp.id.with("knob"), on, motion::BASE, motion::firm).clamp(0.0, 1.0);
         p.rect_filled(track, CornerRadius::same(9), BORDER.lerp_to_gamma(*ACCENT, t).gamma_multiply(if dim && on { 0.6 } else { 1.0 }));
         let c = pos2(track.left() + 8.5 + t * 13.0, cy);
-        p.circle_filled(c + vec2(0.0, 1.0), 6.5, shadow(30));
-        p.circle_filled(c, 6.5, KNOB);
+        p.add(widgets::raised_shape(egui::Rect::from_center_size(c, vec2(13.0, 13.0)), 7, *KNOB, Elevation::Resting, 1.0));
     }
-    focus_ring(ui, &resp, 6);
+    focus_ring(ui, &resp, RADIUS_XS);
     resp.clicked()
 }
 
@@ -370,7 +369,7 @@ fn warning(ui: &mut Ui, text: &str) -> bool {
     Frame::new()
         .fill(*WARN_BG)
         .stroke(Stroke::new(1.0, WARN_BORDER))
-        .corner_radius(6)
+        .corner_radius(RADIUS_XS)
         .inner_margin(Margin::symmetric(10, 8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());

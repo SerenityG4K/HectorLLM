@@ -159,6 +159,13 @@ pub const FIELD_BG: Tok = Tok::new(BG_ELEV_2.light, hex(0x303030));
 /// Élément choisi d'une liste : session ou discussion active de la barre latérale
 /// (comme `BG_ELEV_2` en clair ; #404040 en sombre).
 pub const SELECTED: Tok = Tok::new(BG_ELEV_2.light, hex(0x404040));
+/// Tranche basse d'une touche neutre ou à contour (`widgets::Key`) : l'ombre nette qui la
+/// détache de sa surface. Presque noire en sombre, où une ombre ne se voit qu'ainsi.
+pub const KEY_EDGE: Tok = tok(0xc9c2b6, 0x0a0a0a);
+/// Tranche basse d'une touche d'accent (bouton principal).
+pub const ACCENT_EDGE: Tok = tok(0xc18673, 0xa97766);
+/// Arête claire en haut d'une touche pleine (la lumière vient d'en haut).
+pub const SHEEN: Tok = Tok::new(Color32::from_rgba_premultiplied(96, 96, 96, 96), Color32::from_rgba_premultiplied(26, 26, 26, 26));
 /// Poignée des interrupteurs.
 pub const KNOB: Tok = tok(0xffffff, 0xf2f2f2);
 /// Coche et point d'une case cochée (sur `ACCENT_HOVER`).
@@ -350,6 +357,51 @@ pub fn text_shadow(factor: f32) -> Color32 {
     if is_dark() { shadow_of(true, (factor * 255.0).round().clamp(0.0, 255.0) as u8) } else { TEXT.light.gamma_multiply(factor) }
 }
 
+/// Niveau de relief d'une surface. Il n'y en a que quatre, pour que la profondeur dise
+/// quelque chose : plus une surface est passagère, plus elle est haute.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Elevation {
+    /// Posée sur l'écran : carte, zone de saisie, segment choisi.
+    Resting,
+    /// Au-dessus du contenu qui défile : bouton flottant, notification, saisie active.
+    Raised,
+    /// Surgissante : menu, liste déroulante, suggestions.
+    Floating,
+    /// Fenêtre modale.
+    Modal,
+}
+
+impl Elevation {
+    /// Ombre portée du niveau dans le thème courant (taupe en clair, noire en sombre).
+    pub fn shadow(self) -> Shadow {
+        self.shadow_in(is_dark())
+    }
+
+    /// Ombre d'une surface posée qui se soulève (`t` : 0 posée, 1 au niveau du dessus), comme
+    /// la zone de saisie quand on y écrit.
+    pub fn lifted(t: f32) -> Shadow {
+        let (a, b) = (Elevation::Resting.shadow(), Elevation::Raised.shadow());
+        let mix = |x: f32, y: f32| (x + (y - x) * t.clamp(0.0, 1.0)).round();
+        Shadow {
+            offset: [0, mix(a.offset[1] as f32, b.offset[1] as f32) as i8],
+            blur: mix(a.blur as f32, b.blur as f32) as u8,
+            spread: 0,
+            color: a.color.lerp_to_gamma(b.color, t.clamp(0.0, 1.0)),
+        }
+    }
+
+    fn shadow_in(self, dark: bool) -> Shadow {
+        let (y, blur, alpha) = match self {
+            Elevation::Resting => (1, 3, 26),
+            Elevation::Raised => (3, 10, 40),
+            Elevation::Floating => (8, 24, 52),
+            Elevation::Modal => (18, 48, 72),
+        };
+        let color = if dark { shadow_of(true, alpha) } else { with_alpha(TEXT.light, alpha) };
+        Shadow { offset: [0, y], blur, spread: 0, color }
+    }
+}
+
 /// `color` avec l'opacité `alpha` (non prémultipliée).
 pub fn with_alpha(color: Color32, alpha: u8) -> Color32 {
     Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha)
@@ -357,9 +409,16 @@ pub fn with_alpha(color: Color32, alpha: u8) -> Color32 {
 
 // --- Dimensions ---------------------------------------------------------------------
 
-/// Rayons (CSS --radius / --radius-sm).
-pub const RADIUS: u8 = 12;
-pub const RADIUS_SM: u8 = 8;
+/// Rayons d'angle, du plus petit au plus grand : un élément posé dans un autre prend le
+/// cran du dessous (ligne d'un menu dans son menu, bouton dans une carte).
+/// Puces, lignes des menus, cases, petits boutons.
+pub const RADIUS_XS: u8 = 5;
+/// Boutons, champs, lignes des barres latérales.
+pub const RADIUS_SM: u8 = 7;
+/// Cartes, menus, bulles, zone de saisie, fenêtres.
+pub const RADIUS: u8 = 10;
+/// Grandes surfaces isolées (assistant de démarrage, emblème de l'accueil).
+pub const RADIUS_LG: u8 = 14;
 
 /// Largeur de la barre latérale (CSS : 260px).
 pub const SIDEBAR_WIDTH: f32 = 260.0;
@@ -472,8 +531,8 @@ pub fn visuals(dark: bool) -> Visuals {
     v.window_stroke = Stroke::new(1.0, c(BORDER));
     v.window_corner_radius = CornerRadius::same(RADIUS);
     v.menu_corner_radius = CornerRadius::same(RADIUS_SM);
-    v.window_shadow = Shadow { offset: [0, 12], blur: 36, spread: 0, color: shadow_of(dark, 46) };
-    v.popup_shadow = Shadow { offset: [0, 6], blur: 20, spread: 0, color: shadow_of(dark, 36) };
+    v.window_shadow = Elevation::Modal.shadow_in(dark);
+    v.popup_shadow = Elevation::Floating.shadow_in(dark);
     v.selection.bg_fill = c(ACCENT).gamma_multiply(if dark { 0.4 } else { 0.55 });
     v.selection.stroke = Stroke::new(1.0, c(ON_ACCENT_SOFT));
     v.text_cursor.stroke = Stroke::new(2.0, c(TEXT));
@@ -530,7 +589,7 @@ pub fn apply(ctx: &egui::Context) {
         s.spacing.scroll.bar_width = 8.0;
         s.spacing.scroll.floating = true;
         s.spacing.menu_margin = egui::Margin::same(6);
-        s.animation_time = 0.12;
+        s.animation_time = 0.1;
         s.interaction.tooltip_delay = 0.35;
         s.url_in_tooltip = true;
     });
@@ -618,7 +677,7 @@ mod tests {
         assert_eq!(c(TEXT), Color32::from_gray(0xf0));
         assert_eq!((c(CODE_BG), c(FIELD_BG), c(RAISED)), (c(SURFACE), c(INPUT_BG), c(SELECTED)));
         // Surfaces et textes en gris neutres (aucune teinte brune).
-        for t in [BG_ELEV, BG_ELEV_2, BG_HOVER, BORDER, CODE_BG, SURFACE, RAISED, INPUT_BG, FIELD_BG, SELECTED, HUNK_BG, TEXT, TEXT_DIM, MUTED, USER_BUBBLE] {
+        for t in [BG_ELEV, BG_ELEV_2, BG_HOVER, BORDER, KEY_EDGE, CODE_BG, SURFACE, RAISED, INPUT_BG, FIELD_BG, SELECTED, HUNK_BG, TEXT, TEXT_DIM, MUTED, USER_BUBBLE] {
             let s = c(t);
             assert!(s.r() == s.g() && s.g() == s.b(), "{t:?} doit être un gris neutre");
         }
@@ -640,6 +699,35 @@ mod tests {
         assert_eq!(v.selection.bg_fill, ACCENT.light.gamma_multiply(0.55));
         assert_eq!(v.extreme_bg_color, Color32::WHITE);
         assert!(!v.dark_mode && visuals(true).dark_mode);
+    }
+
+    #[test]
+    fn elevation_grows_level_by_level() {
+        let levels = [Elevation::Resting, Elevation::Raised, Elevation::Floating, Elevation::Modal];
+        for dark in [false, true] {
+            for pair in levels.windows(2) {
+                let (low, high) = (pair[0].shadow_in(dark), pair[1].shadow_in(dark));
+                assert!(high.offset[1] > low.offset[1] && high.blur > low.blur && high.color.a() > low.color.a(), "{pair:?} (sombre : {dark})");
+            }
+        }
+        // Une ombre plus légère qu'en clair disparaîtrait sur un fond sombre.
+        for l in levels {
+            assert!(l.shadow_in(true).color.a() > l.shadow_in(false).color.a(), "{l:?}");
+        }
+        assert!(RADIUS_XS < RADIUS_SM && RADIUS_SM < RADIUS && RADIUS < RADIUS_LG);
+    }
+
+    #[test]
+    fn key_edges_stand_out_from_their_face_and_ground() {
+        for dark in [false, true] {
+            let c = |t: Tok| t.of(dark);
+            // La tranche se lit contre la face de la touche et contre la surface dessous.
+            for ground in [BG, BG_ELEV, SURFACE] {
+                let min = if dark { 1.1 } else { 1.5 };
+                assert!(contrast(c(KEY_EDGE), c(ground)) >= min, "tranche sur {ground:?} (sombre : {dark})");
+            }
+            assert!(contrast(c(ACCENT_EDGE), c(ACCENT)) >= 1.4, "tranche d'accent (sombre : {dark})");
+        }
     }
 
     fn warm_shadow_light(alpha: u8) -> Color32 {

@@ -13,6 +13,7 @@ use egui::{CornerRadius, Frame, Label, Margin, RichText, Role, ScrollArea, Sense
 use hector_code_model::format::{format_duration, plural, truncate};
 use hector_code_model::{AgentSummary, AgentThread, EntryKind, Loadable, TaskStatus, ThreadEntry};
 use hector_core::markdown::{self, MdStyle};
+use hector_core::motion;
 use hector_core::theme::*;
 use hector_core::util::clock;
 use hector_core::widgets::{self, Btn, Dialog, focus_ring};
@@ -160,10 +161,11 @@ fn agent_row(ui: &mut Ui, a: &AgentSummary, selected: bool, now: i64) -> bool {
     let resp = ui.interact(rect, ui.make_persistent_id(("code-agents-row", &a.id)), Sense::click());
     let label = format!("Agent {}", a.label());
     resp.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, &label));
-    if resp.hovered() && !selected {
-        ui.painter().rect_stroke(rect, CornerRadius::from(RADIUS_SM), Stroke::new(1.0, BORDER), egui::StrokeKind::Inside);
+    let h = motion::hover(ui.ctx(), resp.id, resp.hovered() && !selected);
+    if h > 0.0 {
+        ui.painter().rect_stroke(rect, CornerRadius::from(RADIUS_SM), Stroke::new(1.0, BORDER.gamma_multiply(h)), egui::StrokeKind::Inside);
     }
-    focus_ring(ui, &resp, 6);
+    focus_ring(ui, &resp, RADIUS_XS);
     resp.clicked()
 }
 

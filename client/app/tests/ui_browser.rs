@@ -521,7 +521,7 @@ fn header_button_preferences_and_layout() {
     let root = project("app");
     let t = support::test_theme();
     let mut h = app(&server, &root, vec2(1360.0, 820.0), t, &[]);
-    until(&mut h, "session ouverte", |h| exact(h, "Mode de permission") && exact(h, "Navigateur"));
+    until(&mut h, "session ouverte", |h| exact(h, "Mode de permission : Normal") && exact(h, "Navigateur"));
     assert!(!browser_of(&h).is_open());
     assert!(!exact(&h, "Fermer le panneau"));
     // Bouton globe de l'en-tête : ouvre le panneau (indisponible : pas de fenêtre native ici).

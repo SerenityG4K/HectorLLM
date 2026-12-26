@@ -360,7 +360,7 @@ fn header(
 fn paint_badge_with(painter: &egui::Painter, ui: &Ui, left_center: egui::Pos2, text: &str) -> f32 {
     let galley = ui.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), FontId::proportional(TINY), *TEXT_DIM));
     let rect = Rect::from_min_size(pos2(left_center.x, left_center.y - 9.0), vec2(galley.size().x + 14.0, 18.0));
-    painter.rect_filled(rect, egui::CornerRadius::same(255), BG_ELEV_2);
+    painter.rect_filled(rect, egui::CornerRadius::same(RADIUS_XS), BG_ELEV_2);
     painter.galley(pos2(rect.left() + 7.0, rect.center().y - galley.size().y / 2.0), galley, *TEXT_DIM);
     rect.width()
 }

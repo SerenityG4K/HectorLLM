@@ -39,13 +39,15 @@ fn click(h: &mut Harness<'_, HectorApp>, role: Role, label: &str) {
 }
 
 fn fill(h: &mut Harness<'_, HectorApp>, label: &str, text: &str) {
-    h.query_all_by_label(label).next().unwrap_or_else(|| panic!("champ « {label} » introuvable")).scroll_to_me();
+    // Le champ, pas son étiquette (même texte) ; un secret a le rôle d'un mot de passe.
+    let role = if h.query_all_by_role_and_label(Role::PasswordInput, label).next().is_some() { Role::PasswordInput } else { Role::TextInput };
+    h.query_all_by_role_and_label(role, label).next().unwrap_or_else(|| panic!("champ « {label} » introuvable")).scroll_to_me();
     pause(h, 150);
-    h.get_by_label(label).focus();
+    h.get_by_role_and_label(role, label).focus();
     h.step();
     h.key_combination_modifiers(Modifiers::COMMAND, &[Key::A]);
     h.step();
-    h.get_by_label(label).type_text(text);
+    h.get_by_role_and_label(role, label).type_text(text);
     h.step();
     h.step();
 }

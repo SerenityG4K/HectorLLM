@@ -173,7 +173,7 @@ fn every_settings_tab_opens() {
     h.get_by_role_and_label(Role::Tab, "Outils du chat").click();
     settle(&mut h, "outils", |h| has_text(h, "Autoriser les appels d’outils"));
     h.get_by_role_and_label(Role::Switch, "Rechercher sur le web").click();
-    settle(&mut h, "moteur de recherche", |h| has_text(h, "MOTEUR DE RECHERCHE"));
+    settle(&mut h, "moteur de recherche", |h| has_text(h, "Moteur de recherche"));
     capture(&mut h, "settings-15-outils-web");
 
     // Mémoire : document, journal, agent.
@@ -373,7 +373,7 @@ fn code_agent_tools_are_edited_and_saved() {
     pick(&mut h, "Automatique", "3");
 
     // --- Intelligence de code : serveurs détectés, serveur ajouté -------------------------------
-    show_text(&mut h, "SERVEURS DÉTECTÉS");
+    show_text(&mut h, "Serveurs détectés");
     assert!(has_text(&h, "Disponible") && has_text(&h, "Introuvable") && has_text(&h, "Actif"));
     scroll_click(&mut h, Role::Button, "Ajouter un serveur de langage");
     settle(&mut h, "serveur de langage ajouté", |h| has_text(h, "Serveur de langage : indiquez un nom"));
@@ -382,11 +382,11 @@ fn code_agent_tools_are_edited_and_saved() {
     type_into(&mut h, "Commande du serveur de langage", "vue-language-server");
     type_into(&mut h, "Arguments du serveur de langage", "--stdio");
     settle(&mut h, "serveur de langage valide", |h| !has_text(h, "Serveur de langage"));
-    show_text(&mut h, "SERVEURS DÉTECTÉS");
+    show_text(&mut h, "Serveurs détectés");
     capture(&mut h, "settings-41-code-lsp");
 
     // --- Serveurs MCP : état, avertissement, secret enregistré jamais affiché -------------------
-    show_text(&mut h, "SERVEURS DES PROJETS");
+    show_text(&mut h, "Serveurs des projets");
     assert!(has_text(&h, "401 : jeton refusé") && has_text(&h, "schéma d’entrée corrigé") && has_text(&h, "3 outils · 1 ressource"));
     scroll_click(&mut h, Role::Button, "Modifier le serveur MCP fichiers");
     // (champ d'un secret : saisie masquée, rôle « mot de passe » ; requêtes sans rôle)
@@ -411,7 +411,7 @@ fn code_agent_tools_are_edited_and_saved() {
     capture(&mut h, "settings-43-code-mcp-ajout");
 
     // --- Serveur déclaré par le projet : approuvé tout de suite, puis reconnexion --------------
-    show_text(&mut h, "SERVEURS DES PROJETS");
+    show_text(&mut h, "Serveurs des projets");
     assert!(has_text(&h, "base-de-donnees") && has_text(&h, "En attente de votre accord"));
     scroll_click(&mut h, Role::Button, "Approuver le serveur MCP base-de-donnees");
     settle(&mut h, "approuvé", |h| has_text(h, "« base-de-donnees » est approuvé pour ce projet.") && has_text(h, "Approuvé"));
@@ -421,7 +421,7 @@ fn code_agent_tools_are_edited_and_saved() {
     scroll_click(&mut h, Role::Button, "Reconnecter le serveur MCP fichiers");
     settle(&mut h, "reconnexion demandée", |h| has_text(h, "Reconnexion de « fichiers » demandée."));
     assert_eq!(server.api().get("/fake/mcp/reconnects").unwrap(), serde_json::json!(["fichiers"]));
-    show_text(&mut h, "SERVEURS DES PROJETS");
+    show_text(&mut h, "Serveurs des projets");
     capture(&mut h, "settings-44-code-mcp-projet");
 
     // --- Code Mode, puis enregistrement -----------------------------------------------------------
@@ -457,7 +457,7 @@ fn code_tools_routes_missing_are_quiet() {
         has_text(h, "La liste des serveurs de langage n’est pas disponible sur ce serveur.") && has_text(h, "L’état des serveurs MCP n’est pas disponible sur ce serveur.")
     });
     assert!(!has_text(&h, "illisible"), "pas d'erreur bruyante");
-    show_text(&mut h, "SERVEURS DÉTECTÉS");
+    show_text(&mut h, "Serveurs détectés");
     capture(&mut h, "settings-45-code-outils-indisponibles");
     assert_no_panic(&h);
 }

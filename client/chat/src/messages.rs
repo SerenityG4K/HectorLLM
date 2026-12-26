@@ -226,11 +226,11 @@ impl ListState {
                             for (i, (src, name)) in images.into_iter().enumerate() {
                                 // Taille exacte (260 px au plus) : une ligne horizontale bornerait sinon la hauteur.
                                 let size = crate::images::display_size(src.size, 260.0);
-                                let r = ui.add(egui::Image::from_bytes(src.uri, src.bytes).fit_to_exact_size(size).corner_radius(10).sense(Sense::click()));
+                                let r = ui.add(egui::Image::from_bytes(src.uri, src.bytes).fit_to_exact_size(size).corner_radius(RADIUS).sense(Sense::click()));
                                 let label = format!("Voir l’image {name}");
                                 r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
-                                ui.painter().rect_stroke(r.rect, CornerRadius::same(10), Stroke::new(1.0, BORDER), egui::StrokeKind::Inside);
-                                hector_core::widgets::focus_ring(ui, &r, 10);
+                                ui.painter().rect_stroke(r.rect, CornerRadius::same(RADIUS), Stroke::new(1.0, BORDER), egui::StrokeKind::Inside);
+                                hector_core::widgets::focus_ring(ui, &r, RADIUS);
                                 if r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(name).clicked() {
                                     hector_core::viewer::open(ui.ctx(), shown.clone(), i);
                                 }
@@ -389,6 +389,9 @@ impl ListState {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
+                // L'heure reste au bord du texte ; les actions viennent à sa suite au survol.
+                time_label(ui, m.created_at);
+                ui.add_space(6.0);
                 quote_action(ui, quoted, !view.closed, &m.id, actions);
                 copy_action(ui, &split.answer, hovered, &m.id);
                 let busy = view.streaming;
@@ -401,8 +404,6 @@ impl ListState {
                 if ghost(ui, "trash", "Supprimer", hovered, !busy, &m.id).clicked() {
                     actions.push(Action::DeleteMessage(m.id.clone()));
                 }
-                ui.add_space(4.0);
-                time_label(ui, m.created_at);
             });
         }
     }
@@ -431,22 +432,22 @@ impl Entry {
         } else if a.initial {
             // Cascade : les derniers messages (les seuls visibles, le fil part du bas)
             // arrivent les uns après les autres, du plus ancien au plus récent.
-            let delay = (4 - from_end.min(4)) as f32 * 0.045;
-            let t = motion::progress(ctx, a.start, delay, 0.48);
-            Entry { opacity: (t * 1.7).min(1.0), e: motion::ease::emphasized(t), kind: EntryKind::Rise(16.0) }
+            let delay = (4 - from_end.min(4)) as f32 * 0.03;
+            let t = motion::progress(ctx, a.start, delay, motion::ENTER);
+            Entry { opacity: (t * 1.8).min(1.0), e: motion::ease::emphasized(t), kind: EntryKind::Rise(10.0) }
         } else if user {
-            let t = motion::progress(ctx, a.start, 0.0, 0.6);
-            Entry { opacity: (t * 3.0).min(1.0), e: motion::ease::spring(t, 0.68), kind: EntryKind::Pop }
+            let t = motion::progress(ctx, a.start, 0.0, motion::ENTER);
+            Entry { opacity: (t * 2.5).min(1.0), e: motion::firm(t), kind: EntryKind::Pop }
         } else {
-            let t = motion::progress(ctx, a.start, 0.12, 0.5);
-            Entry { opacity: (t * 1.8).min(1.0), e: motion::ease::emphasized(t), kind: EntryKind::Rise(12.0) }
+            let t = motion::progress(ctx, a.start, 0.06, motion::ENTER);
+            Entry { opacity: (t * 1.8).min(1.0), e: motion::ease::emphasized(t), kind: EntryKind::Rise(8.0) }
         }
     }
 
     fn transform(&self, rect: Rect) -> egui::emath::TSTransform {
         match self.kind {
             EntryKind::Rise(dy) => motion::offset(vec2(0.0, dy * (1.0 - self.e))),
-            EntryKind::Pop => motion::offset(vec2(0.0, 30.0 * (1.0 - self.e))) * motion::scale_about(rect.right_bottom(), motion::lerp(0.9, 1.0, self.e)),
+            EntryKind::Pop => motion::offset(vec2(0.0, 18.0 * (1.0 - self.e))) * motion::scale_about(rect.right_bottom(), motion::lerp(0.97, 1.0, self.e)),
         }
     }
 }
@@ -513,7 +514,7 @@ fn cursor(ui: &mut Ui) {
     let t = ui.input(|i| i.time);
     let k = if motion::enabled() { motion::breathe(t, 1.1, 0.25) } else { 1.0 };
     let bar = Rect::from_min_size(rect.min + vec2(2.0, 0.0), vec2(7.0, 16.0));
-    ui.painter().rect_filled(bar.expand(2.5), CornerRadius::same(5), ACCENT.gamma_multiply(0.18 * k));
+    ui.painter().rect_filled(bar.expand(2.5), CornerRadius::same(RADIUS_XS), ACCENT.gamma_multiply(0.18 * k));
     ui.painter().rect_filled(bar, CornerRadius::same(2), ACCENT.gamma_multiply(k));
     motion::ambient(ui.ctx());
 }
@@ -525,15 +526,15 @@ fn welcome(ui: &mut Ui, user_name: &str) {
     ui.vertical_centered(|ui| {
         ui.add_space((h / 2.0 - 70.0).max(24.0));
         let title = if user_name.is_empty() { "HectorLLM".to_owned() } else { format!("Bonjour {user_name}") };
-        let r = motion::cascade(ui, Id::unique("chat-welcome-title"), &title, heavy(34.0), |i, n| ACCENT_HOVER.lerp_to_gamma(*TEXT, i as f32 / (n.max(2) - 1) as f32), 0.08);
+        let r = motion::cascade(ui, Id::unique("chat-welcome-title"), &title, heavy(34.0), |i, n| ACCENT_HOVER.lerp_to_gamma(*TEXT, i as f32 / (n.max(2) - 1) as f32), 0.04);
         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Heading, true, &title));
         ui.add_space(10.0);
-        let t = motion::appear(ui.ctx(), Id::unique("chat-welcome-text"), 0.35, 0.6);
-        motion::Entrance::rise(motion::ease::emphasized(t), t, 10.0).show(ui, |ui| {
+        let t = motion::appear(ui.ctx(), Id::unique("chat-welcome-text"), 0.16, motion::ENTER);
+        motion::Entrance::rise(motion::ease::emphasized(t), t, 8.0).show(ui, |ui| {
             ui.allocate_ui_with_layout(vec2(460.0f32.min(ui.available_width()), 0.0), Layout::top_down(Align::Center), |ui| {
                 ui.add(
                     egui::Label::new(
-                        RichText::new("Chattez avec vos modèles locaux. Le modèle actif est indiqué sous la zone de saisie (modifiable dans les Réglages) — écrivez votre message pour commencer.")
+                        RichText::new("Écrivez un message pour commencer. Le modèle qui répond s’affiche sous la zone de saisie ; il se change dans les Réglages.")
                             .size(BODY_SIZE)
                             .color(TEXT_DIM)
                             .line_height(Some(23.0)),

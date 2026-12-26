@@ -18,7 +18,7 @@ use egui::{
     Sense, Stroke, StrokeKind, TextEdit, Ui, Vec2, WidgetInfo, pos2, vec2,
 };
 use hector_code_model::{Agent, PendingBody, PendingRequest, RequestResponse};
-use hector_core::icons;
+use hector_core::{icons, motion};
 use hector_core::theme::*;
 use hector_core::widgets::{Btn, focus_ring};
 
@@ -282,7 +282,7 @@ pub(crate) fn card<R>(ui: &mut Ui, view: &mut PromptView, accent: impl Into<Colo
         .stroke(Stroke::new(1.0, BORDER))
         .corner_radius(RADIUS)
         .inner_margin(Margin { left: 16, right: 14, top: 12, bottom: 12 })
-        .shadow(egui::epaint::Shadow { offset: [0, 1], blur: 3, spread: 0, color: warm_shadow(20) });
+        .shadow(Elevation::Raised.shadow());
     let inner = frame.show(ui, |ui| {
         ui.set_width(w - 32.0);
         ScrollArea::vertical()
@@ -375,11 +375,7 @@ pub(crate) struct PromptOption {
 
 /// Touche dessinée (`.cp-key`, `kbd`).
 pub(crate) fn paint_key(ui: &Ui, rect: Rect, text: &str, size: f32, accent_border: bool) {
-    let p = ui.painter();
-    p.rect(rect, CornerRadius::same(5), BG, Stroke::new(1.0, if accent_border { ACCENT } else { BORDER }), StrokeKind::Inside);
-    p.hline(rect.x_range().shrink(3.0), rect.bottom() - 1.0, Stroke::new(1.0, if accent_border { ACCENT } else { BORDER }));
-    let g = ui.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), mono(size), *TEXT_DIM));
-    p.galley(rect.center() - g.size() / 2.0 - vec2(0.0, 0.5), g, *TEXT_DIM);
+    hector_core::widgets::kbd(ui, rect, text, size, TEXT_DIM, accent_border);
 }
 
 /// Liste d'options numérotées (`PromptOptions`) ; renvoie l'option cliquée.
@@ -400,11 +396,11 @@ pub(crate) fn options(ui: &mut Ui, ids: &[Id], opts: &[PromptOption], enabled: b
             resp.widget_info(|| WidgetInfo::selected(Role::Button, enabled, active == Some(i), &label));
             let resp = if enabled { resp.on_hover_cursor(CursorIcon::PointingHand) } else { resp };
             let focused = resp.has_focus();
-            let hot = enabled && (resp.hovered() || focused || active == Some(i));
+            let hot = motion::hover(ui.ctx(), resp.id, enabled && (resp.hovered() || focused || active == Some(i)));
             let alpha = if enabled { 1.0 } else { 0.5 };
-            if hot {
+            if hot > 0.0 {
                 let border = if focused { ACCENT_HOVER } else { BORDER };
-                ui.painter().rect(rect, CornerRadius::same(RADIUS_SM), BG_ELEV_2, Stroke::new(1.0, border), StrokeKind::Inside);
+                ui.painter().rect(rect, CornerRadius::same(RADIUS_SM), BG_ELEV_2.gamma_multiply(hot), Stroke::new(1.0, border.gamma_multiply(hot)), StrokeKind::Inside);
             }
             let key_rect = Rect::from_min_size(pos2(rect.left() + 10.0, rect.top() + 7.0), vec2(20.0, 20.0));
             paint_key(ui, key_rect, &(i + 1).to_string(), 11.0, i == 0);

@@ -185,7 +185,7 @@ pub fn paint_rotated(ui: &Ui, center: egui::Pos2, size: f32, name: &str, color: 
 /// droite fermé, vers le bas ouvert (`down_up` : vers le bas fermé, vers le haut ouvert).
 /// `id` : celui de la zone cliquable (l'état du pivot y est gardé).
 pub fn chevron(ui: &Ui, id: egui::Id, center: egui::Pos2, size: f32, open: bool, down_up: bool, color: impl Into<Color32>) {
-    let t = crate::motion::toward_eased(ui.ctx(), id.with("chevron-turn"), open, 0.26, |x| crate::motion::ease::out_back(x, 1.4));
+    let t = crate::motion::toward_eased(ui.ctx(), id.with("chevron-turn"), open, crate::motion::BASE, crate::motion::firm);
     let (name, quarter) = if down_up { ("chevron-down", std::f32::consts::PI) } else { ("chevron-right", std::f32::consts::FRAC_PI_2) };
     paint_rotated(ui, center, size, name, color, quarter * t);
 }

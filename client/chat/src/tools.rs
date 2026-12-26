@@ -2,11 +2,11 @@
 //! par appel (libellé, statut, détail des arguments et résultats), suivi des
 //! widgets, fichiers, images et données météo produits.
 
-use egui::{Align, CornerRadius, CursorIcon, Frame, Id, Layout, Margin, RichText, Role, ScrollArea, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2};
+use egui::{Align, CursorIcon, Frame, Id, Layout, Margin, RichText, Role, ScrollArea, Sense, Stroke, Ui, WidgetInfo, pos2, vec2};
 use hector_core::theme::*;
-use hector_core::widgets::focus_ring;
+use hector_core::widgets::{focus_ring, tile};
 use hector_core::media::{self, Item};
-use hector_core::{JsonExt, icons, viewer};
+use hector_core::{JsonExt, icons, motion, viewer};
 use serde_json::Value;
 
 use crate::paint;
@@ -80,7 +80,7 @@ fn details(ui: &mut Ui, event: &Value, st: &str, cx: &mut Cx<'_>) {
     let width = ui.available_width();
     let label = event.opt_str("label").or_else(|| event.opt_str("name")).unwrap_or("Outil").to_owned();
     let status_text = status_label(st, event.bool_of("cached"));
-    Frame::new().fill(*BG_ELEV).stroke(Stroke::new(1.0, BORDER)).corner_radius(10).show(ui, |ui| {
+    Frame::new().fill(*BG_ELEV).stroke(Stroke::new(1.0, BORDER)).corner_radius(RADIUS).show(ui, |ui| {
         ui.set_width(width - 2.0);
         ui.spacing_mut().item_spacing.y = 0.0;
         let label_w = width - 2.0 - 12.0 - 15.0 - 9.0 - 9.0 - 100.0 - 13.0 - 12.0;
@@ -105,7 +105,7 @@ fn details(ui: &mut Ui, event: &Value, st: &str, cx: &mut Cx<'_>) {
             _ => (body(12.0), TEXT_DIM),
         };
         ui.painter().text(pos2(rect.right() - 12.0 - 13.0 - 9.0, cy), egui::Align2::RIGHT_CENTER, status_text, font, *color);
-        focus_ring(ui, &resp, 10);
+        focus_ring(ui, &resp, RADIUS);
         if open {
             let r = ui.available_rect_before_wrap();
             ui.painter().hline(r.x_range(), r.top(), Stroke::new(1.0, BORDER));
@@ -264,7 +264,7 @@ fn approval_card(ui: &mut Ui, event: &Value, cx: &mut Cx<'_>) {
     }
     let width = ui.available_width();
     let mut choice = None;
-    Frame::new().fill(*WARN_BG).stroke(Stroke::new(1.0, WARN_BORDER)).corner_radius(10).inner_margin(Margin::same(12)).show(ui, |ui| {
+    Frame::new().fill(*WARN_BG).stroke(Stroke::new(1.0, WARN_BORDER)).corner_radius(RADIUS).inner_margin(Margin::same(12)).show(ui, |ui| {
         ui.set_width(width - 26.0);
         ui.spacing_mut().item_spacing.y = 8.0;
         ui.horizontal_top(|ui| {
@@ -285,7 +285,7 @@ fn approval_card(ui: &mut Ui, event: &Value, cx: &mut Cx<'_>) {
             }
         } else if let Some(args) = event.get("arguments").filter(|a| a.as_object().is_some_and(|m| !m.is_empty())) {
             let text = serde_json::to_string_pretty(args).unwrap_or_default();
-            Frame::new().fill(*BG_ELEV).stroke(Stroke::new(1.0, BORDER)).corner_radius(6).inner_margin(Margin::same(8)).show(ui, |ui| {
+            Frame::new().fill(*BG_ELEV).stroke(Stroke::new(1.0, BORDER)).corner_radius(RADIUS_XS).inner_margin(Margin::same(8)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ScrollArea::vertical().id_salt(("approval-args", &call)).max_height(160.0).auto_shrink([false, true]).show(ui, |ui| {
                     ui.add(egui::Label::new(RichText::new(text).font(mono(12.0)).color(TEXT)).wrap().selectable(true));
@@ -332,7 +332,7 @@ fn approval_card(ui: &mut Ui, event: &Value, cx: &mut Cx<'_>) {
 /// Détail d'une demande sur un connecteur : lignes, état précédent, raison donnée par Hector.
 fn connector_details(ui: &mut Ui, request: &Value) {
     let c = request.get("connector").cloned().unwrap_or(Value::Null);
-    Frame::new().fill(*BG_ELEV).stroke(Stroke::new(1.0, BORDER)).corner_radius(6).inner_margin(Margin::same(8)).show(ui, |ui| {
+    Frame::new().fill(*BG_ELEV).stroke(Stroke::new(1.0, BORDER)).corner_radius(RADIUS_XS).inner_margin(Margin::same(8)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 4.0;
         for (k, v) in connector_rows(&c) {
@@ -382,7 +382,7 @@ fn signin_card(ui: &mut Ui, event: &Value, cx: &mut Cx<'_>) {
         }
     }
     let width = ui.available_width();
-    Frame::new().fill(*BG_ELEV).stroke(Stroke::new(1.0, BORDER)).corner_radius(10).inner_margin(Margin::same(12)).show(ui, |ui| {
+    Frame::new().fill(*BG_ELEV).stroke(Stroke::new(1.0, BORDER)).corner_radius(RADIUS).inner_margin(Margin::same(12)).show(ui, |ui| {
         ui.set_width(width - 26.0);
         ui.spacing_mut().item_spacing.y = 8.0;
         ui.horizontal_top(|ui| {
@@ -567,7 +567,7 @@ fn outputs(ui: &mut Ui, event: &Value, cx: &mut Cx<'_>) {
                 }
                 _ => vec2(w, 240.0),
             };
-            let resp = ui.add(egui::Image::from_bytes(src.uri, src.bytes).fit_to_exact_size(size).corner_radius(8));
+            let resp = ui.add(egui::Image::from_bytes(src.uri, src.bytes).fit_to_exact_size(size).corner_radius(RADIUS_SM));
             resp.widget_info(|| WidgetInfo::labeled(Role::Image, true, "Capture de la page"));
             ui.add_space(4.0);
         }
@@ -612,12 +612,12 @@ fn outputs(ui: &mut Ui, event: &Value, cx: &mut Cx<'_>) {
                 }
                 _ => vec2(w.min(400.0), 300.0),
             };
-            let resp = ui.add(egui::Image::from_bytes(src.uri, src.bytes).fit_to_exact_size(size).corner_radius(8).sense(Sense::click()));
+            let resp = ui.add(egui::Image::from_bytes(src.uri, src.bytes).fit_to_exact_size(size).corner_radius(RADIUS_SM).sense(Sense::click()));
             let item = media_item(cx.api, img);
             let label = format!("Voir l’image {}", item.as_ref().map_or("", |i| i.name.as_str()));
             resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, label.trim_end()));
             let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
-            focus_ring(ui, &resp, 8);
+            focus_ring(ui, &resp, RADIUS_SM);
             if let Some(item) = item.filter(|_| resp.clicked()) {
                 viewer::open(ui.ctx(), vec![item], 0);
             }
@@ -668,15 +668,14 @@ fn file_card(ui: &mut Ui, f: &Value, cx: &mut Cx<'_>) {
     let label = format!("Télécharger {name}");
     resp.widget_info(|| WidgetInfo::labeled(Role::Link, true, &label));
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
-    let fill = if resp.hovered() { BG_ELEV_2 } else { BG_ELEV };
-    ui.painter().rect(rect, CornerRadius::same(10), fill, Stroke::new(1.0, BORDER), StrokeKind::Inside);
+    tile(ui.painter(), rect, RADIUS, (*BG_ELEV, *BORDER), (*BG_ELEV_2, *BORDER), motion::hover(ui.ctx(), resp.id, resp.hovered()));
     icons::paint_centered(ui, pos2(rect.left() + 16.0 + 9.0, rect.center().y), 18.0, "download", TEXT);
     let x = rect.left() + 16.0 + 18.0 + 10.0;
     let ny = rect.top() + 12.0;
     let my = ny + ng.size().y + 4.0;
     ui.painter().galley(pos2(x, ny), ng, *TEXT);
     ui.painter().galley(pos2(x, my), mg, *TEXT_DIM);
-    focus_ring(ui, &resp, 10);
+    focus_ring(ui, &resp, RADIUS);
     if resp.clicked() {
         ui.ctx().open_url(egui::OpenUrl::new_tab(cx.api.url(f.str_of("url"))));
     }
@@ -688,11 +687,10 @@ fn image_link(ui: &mut Ui, title: &str, url: &str) {
     let t = title.to_owned();
     resp.widget_info(|| WidgetInfo::labeled(Role::Link, true, &t));
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(url);
-    let fill = if resp.hovered() { BG_ELEV_2 } else { BG_ELEV };
-    ui.painter().rect(rect, CornerRadius::same(8), fill, Stroke::new(1.0, BORDER), StrokeKind::Inside);
+    tile(ui.painter(), rect, RADIUS_SM, (*BG_ELEV, *BORDER), (*BG_ELEV_2, *BORDER), motion::hover(ui.ctx(), resp.id, resp.hovered()));
     icons::paint_centered(ui, pos2(rect.left() + 8.0 + 6.5, rect.center().y), 13.0, "image", TEXT_DIM);
     paint::galley_left_center(ui, rect.left() + 8.0 + 13.0 + 5.0, rect.center().y, g, TEXT);
-    focus_ring(ui, &resp, 8);
+    focus_ring(ui, &resp, RADIUS_SM);
     if resp.clicked() {
         ui.ctx().open_url(egui::OpenUrl::new_tab(url));
     }

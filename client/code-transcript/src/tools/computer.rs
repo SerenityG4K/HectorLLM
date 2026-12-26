@@ -345,11 +345,11 @@ fn shot(ui: &mut Ui, env: &mut Env<'_>, b: &ToolBlock, d: &Map<String, Value>, i
         let image = Image::from_bytes(format!("bytes://ct-desk/{key}.jpg"), egui::load::Bytes::Shared(bytes))
             .fit_to_original_size(1.0)
             .max_size(vec2(ui.available_width().min(360.0), 240.0))
-            .corner_radius(6)
+            .corner_radius(RADIUS_XS)
             .sense(if path.is_some() { Sense::click() } else { Sense::hover() });
         ui.add(image)
     });
-    ui.painter().rect_stroke(resp.rect, CornerRadius::same(6), Stroke::new(1.0, BORDER), StrokeKind::Inside);
+    ui.painter().rect_stroke(resp.rect, CornerRadius::same(RADIUS_XS), Stroke::new(1.0, BORDER), StrokeKind::Inside);
     let label = format!("{kind} de l’écran");
     resp.widget_info(|| WidgetInfo::labeled(Role::Image, true, &label));
     if let Some(p) = path {

@@ -898,7 +898,7 @@ fn catalog_ui(ui: &mut Ui, catalog: &[CatalogEntry], query: &mut String) -> Opti
     }
     for (category, entries) in catalog_groups(catalog, query) {
         ui.add_space(12.0);
-        ui.label(RichText::new(category.to_uppercase()).size(12.5).color(TEXT_DIM).extra_letter_spacing(0.5));
+        ui.label(RichText::new(category).font(strong(13.0)).color(TEXT_DIM));
         ui.add_space(6.0);
         let col = (ui.available_width() - 8.0) / 2.0;
         for row in entries.chunks(2) {

@@ -185,15 +185,30 @@ pub fn placeholder(disabled: bool, running: bool, prefix: Prefix, agent: &Agent)
     }
 }
 
+/// Mot d'aide sous la zone de saisie, et ce que son infobulle ajoute.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Hint {
+    pub text: String,
+    pub tip: String,
+}
+
 /// Aide sous la zone de saisie.
-pub fn foot_hint(running: bool, has_pending: bool, prefix: Prefix, agent: &Agent) -> String {
+pub fn foot_hint(running: bool, has_pending: bool, prefix: Prefix, agent: &Agent) -> Hint {
+    let hint = |text: &str, tip: &str| Hint { text: text.to_owned(), tip: tip.to_owned() };
     if running {
-        return if has_pending { format!("{} attend votre réponse ci-dessus", agent.name) } else { "Échap pour interrompre · Entrée met le message en file".into() };
+        return if has_pending {
+            hint(&format!("{} attend votre réponse ci-dessus", agent.name), "")
+        } else {
+            hint("Échap pour interrompre", "Entrée met le message en file : il part à la fin du tour, ou tout de suite depuis la file.")
+        };
     }
     match prefix {
-        Prefix::Bash => "! : la commande est exécutée telle quelle, sans passer par le modèle".into(),
-        Prefix::Memory => format!("# : la note est ajoutée à la mémoire du projet ({})", agent.memory),
-        Prefix::None => "/ commandes · @ mentions · ! shell · # mémoire · Maj+Tab : mode · ↑ : historique · Échap Échap : revenir en arrière".into(),
+        Prefix::Bash => hint("Commande exécutée telle quelle", "La commande ne passe pas par le modèle."),
+        Prefix::Memory => hint("Note ajoutée à la mémoire", &format!("La note va dans la mémoire du projet ({}).", agent.memory)),
+        Prefix::None => hint(
+            "/ commandes · @ mentions",
+            "/ : commandes\n@ : mentions\n! : commande shell\n# : note en mémoire\nMaj+Tab : mode de permission\n↑ : historique\nÉchap Échap : revenir en arrière",
+        ),
     }
 }
 
@@ -320,8 +335,9 @@ mod tests {
         assert_eq!(placeholder(false, true, Prefix::None, &hector_code_model::CLAUDE_AGENT), "Claude Code travaille… le message part à la fin du tour");
         assert_eq!(placeholder(false, false, Prefix::Memory, &a), "Note à retenir, ajoutée à HECTOR.md…");
         assert_eq!(placeholder(true, false, Prefix::Bash, &a), "Ouvrez une session pour commencer…");
-        assert_eq!(foot_hint(true, true, Prefix::None, &a), "Hector attend votre réponse ci-dessus");
-        assert_eq!(foot_hint(false, false, Prefix::Bash, &a), "! : la commande est exécutée telle quelle, sans passer par le modèle");
+        assert_eq!(foot_hint(true, true, Prefix::None, &a).text, "Hector attend votre réponse ci-dessus");
+        assert_eq!(foot_hint(false, false, Prefix::Bash, &a).text, "Commande exécutée telle quelle");
+        assert!(foot_hint(false, false, Prefix::Memory, &a).tip.contains(&*a.memory));
         assert_eq!(queue_label("  un\n\ndeux  "), "un deux");
         assert_eq!(queue_label(""), "Image");
         assert_eq!(clip("abcdef", 4), "abc…");

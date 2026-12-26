@@ -12,7 +12,7 @@ use egui::{Align2, CornerRadius, CursorIcon, Frame, Id, Margin, Rect, Response, 
 use hector_core::theme::*;
 use hector_core::util::ellipsize;
 use hector_core::motion::{self, Glide};
-use hector_core::widgets::{Btn, Tone, focus_ring};
+use hector_core::widgets::{Btn, Tone, focus_ring, selection_shape};
 use hector_core::{Shared, icons};
 
 use crate::model::{Conversation, Project};
@@ -201,7 +201,7 @@ impl SidebarState {
         for c in &grouped.standalone {
             self.conv_item(ui, c, view.active == Some(c.id.as_str()), view.streaming.contains(c.id.as_str()), &mut glide, actions);
         }
-        glide.finish(ui, active_marker);
+        glide.finish(ui, |rect, a| selection_shape(rect, RADIUS_SM, a));
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -214,10 +214,9 @@ impl SidebarState {
         // Entrée de la ligne : elle glisse depuis la gauche, en cascade avec ses voisines.
         let rank = self.row;
         self.row += 1;
-        let t = motion::appear(ui.ctx(), Id::unique(("chat-row-in", &c.id)), 0.06 + 0.024 * rank.min(16) as f32, 0.45);
-        let e = motion::ease::emphasized(t);
-        let ((), painted) = motion::record(ui, (t * 1.6).min(1.0), |ui| self.conv_row(ui, c, rect, resp, active, streaming, actions));
-        painted.transform(ui.ctx(), motion::offset(vec2(-14.0 * (1.0 - e), 0.0)));
+        let (opacity, slide) = motion::row_in(ui.ctx(), Id::unique(("chat-row-in", &c.id)), rank);
+        let ((), painted) = motion::record(ui, opacity, |ui| self.conv_row(ui, c, rect, resp, active, streaming, actions));
+        painted.transform(ui.ctx(), motion::offset(slide));
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -245,7 +244,7 @@ impl SidebarState {
             color: if c.pinned { *ACCENT } else { MUTED.gamma_multiply(0.7) },
             hover_color: *ACCENT,
             hover_fill: None,
-            radius: 4,
+            radius: RADIUS_XS,
             ..Ghost::new("pin", &pin_label)
         }
         .show_at(ui, pin_rect, Id::unique(("conv-pin", &c.id)));
@@ -258,7 +257,7 @@ impl SidebarState {
             visible: row_hover && !renaming,
             hover_color: *DANGER,
             hover_fill: None,
-            radius: 4,
+            radius: RADIUS_XS,
             ..Ghost::new("trash", &del_label)
         }
         .show_at(ui, del_rect, Id::unique(("conv-del", &c.id)));
@@ -275,7 +274,7 @@ impl SidebarState {
         if renaming {
             self.rename_field(ui, text_rect, actions);
         } else {
-            let lit = motion::toward(ui.ctx(), resp.id.with("lit"), active || row_hover, 0.16);
+            let lit = motion::toward(ui.ctx(), resp.id.with("lit"), active || row_hover, motion::FAST);
             let color = motion::mix(TEXT_DIM, TEXT, lit);
             let galley = paint::one_line(ui, &c.title, body(14.0), color, text_rect.width());
             let elided = galley.elided;
@@ -295,10 +294,11 @@ impl SidebarState {
     fn rename_field(&mut self, ui: &mut Ui, rect: Rect, actions: &mut Vec<SideAction>) {
         let Some(r) = self.renaming.as_mut() else { return };
         let field = Rect::from_min_max(pos2(rect.left() - 2.0, rect.center().y - 13.0), pos2(rect.right() + 26.0, rect.center().y + 13.0));
-        ui.painter().rect(field, CornerRadius::same(6), BG, Stroke::new(1.0, ACCENT), egui::StrokeKind::Inside);
+        ui.painter().rect(field, CornerRadius::same(RADIUS_XS), BG, Stroke::new(1.0, ACCENT), egui::StrokeKind::Inside);
         let id = Id::unique(("conv-rename", &r.id));
         let edit = TextEdit::singleline(&mut r.draft).id(id).frame(Frame::NONE).font(body(14.0)).text_color(*TEXT).desired_width(field.width() - 12.0).margin(Margin::ZERO);
         let mut child = paint::child(ui, field.shrink2(vec2(6.0, 3.0)), egui::Layout::left_to_right(egui::Align::Center));
+        child.spacing_mut().interact_size.y = 0.0;
         let resp = child.add(edit);
         if r.focus {
             resp.request_focus();
@@ -315,15 +315,6 @@ impl SidebarState {
             }
         }
     }
-}
-
-/// Pastille de la discussion ouverte (barre d'accent à gauche, CSS : box-shadow inset
-/// 2px 0 0), dessinée par le repère glissant.
-fn active_marker(rect: Rect, alpha: f32) -> egui::Shape {
-    egui::Shape::Vec(vec![
-        egui::epaint::RectShape::filled(rect, CornerRadius::same(RADIUS_SM), ACCENT.gamma_multiply(alpha)).into(),
-        egui::epaint::RectShape::filled(Rect::from_min_max(pos2(rect.left() + 2.0, rect.top()), rect.max), CornerRadius { nw: 6, sw: 6, ne: RADIUS_SM, se: RADIUS_SM }, SELECTED.gamma_multiply(alpha)).into(),
-    ])
 }
 
 /// « HectorLLM » en dégradé (CSS : linear-gradient #c17b65 → taupe).
@@ -349,7 +340,6 @@ fn rule(ui: &mut Ui) {
     ui.painter().hline(rect.x_range(), rect.center().y, Stroke::new(1.0, BORDER));
 }
 
-/// En-tête de section (« PROJETS ») ; renvoie vrai si son bouton est cliqué.
 /// Pastille d'accent qui bat pendant qu'une discussion écrit sa réponse.
 fn busy_dot(ui: &mut Ui, center: egui::Pos2, id: &str, title: &str) {
     let rect = Rect::from_center_size(center, vec2(16.0, 16.0));
@@ -363,19 +353,16 @@ fn busy_dot(ui: &mut Ui, center: egui::Pos2, id: &str, title: &str) {
     motion::ambient(ui.ctx());
 }
 
+/// En-tête de section (« Projets ») ; renvoie vrai si son bouton est cliqué.
 fn section_head(ui: &mut Ui, title: &str, button: Option<(&str, &str)>) -> bool {
     let width = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(vec2(width, 12.0 + 17.0 + 4.0), Sense::hover());
-    let mut job = egui::text::LayoutJob::default();
-    let mut fmt = egui::text::TextFormat::simple(body(11.0), *MUTED);
-    fmt.extra_letter_spacing = 0.6;
-    job.append(&title.to_uppercase(), 0.0, fmt);
-    let galley = ui.fonts_mut(|f| f.layout_job(job));
+    let galley = paint::one_line(ui, title, strong(12.5), TEXT_DIM, width - 40.0);
     let cy = rect.top() + 12.0 + 8.5;
-    paint::galley_left_center(ui, rect.left() + 6.0, cy, galley, MUTED);
+    paint::galley_left_center(ui, rect.left() + 8.0, cy, galley, TEXT_DIM);
     let Some((label, icon)) = button else { return false };
     let b = Rect::from_center_size(pos2(rect.right() - 6.0 - 10.5, cy), vec2(21.0, 21.0));
-    Ghost { icon_size: 15.0, hover_color: *ACCENT, radius: 6, ..Ghost::new(icon, label) }.show_at(ui, b, Id::unique(("section", title))).clicked()
+    Ghost { icon_size: 15.0, hover_color: *ACCENT, radius: RADIUS_XS, ..Ghost::new(icon, label) }.show_at(ui, b, Id::unique(("section", title))).clicked()
 }
 
 fn empty_hint(ui: &mut Ui, text: &str, small: bool) {
@@ -407,7 +394,7 @@ fn project_head(ui: &mut Ui, p: &Project, open: bool) -> (bool, bool) {
     focus_ring(ui, &resp, RADIUS_SM);
     let cy = rect.center().y;
     let mut x = rect.left() + 8.0;
-    let turn = motion::toward(ui.ctx(), resp.id.with("chevron"), open, 0.24);
+    let turn = motion::toward(ui.ctx(), resp.id.with("chevron"), open, motion::BASE);
     icons::paint_rotated(ui, pos2(x + 7.0, cy), 14.0, "chevron-right", TEXT, std::f32::consts::FRAC_PI_2 * turn);
     x += 14.0 + 6.0;
     icons::paint_centered(ui, pos2(x + 7.5, cy), 15.0, "folder", ACCENT);
@@ -421,7 +408,7 @@ fn project_head(ui: &mut Ui, p: &Project, open: bool) -> (bool, bool) {
         resp = resp.on_hover_text(&p.name);
     }
     let label = format!("Modifier le projet « {} »", p.name);
-    let edit = Ghost { tip: Some("Modifier le projet (nom, contexte)"), visible: hover, icon_size: 15.0, hover_color: *ACCENT, radius: 6, ..Ghost::new("ellipsis", &label) }
+    let edit = Ghost { tip: Some("Modifier le projet (nom, contexte)"), visible: hover, icon_size: 15.0, hover_color: *ACCENT, radius: RADIUS_XS, ..Ghost::new("ellipsis", &label) }
         .show_at(ui, edit_rect, Id::unique(("proj-edit", &p.id)));
     (resp.clicked(), edit.clicked())
 }
@@ -489,7 +476,7 @@ fn run_notice(ui: &mut Ui, r: &Run, actions: &mut Vec<SideAction>) {
             });
             let label = format!("Masquer la notification « {} »", r.title);
             let (rect, _) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::hover());
-            let close = Ghost { tip: Some("Masquer"), icon_size: 13.0, color: fg, hover_color: fg, radius: 4, ..Ghost::new("x", &label) }.show_at(ui, rect, Id::unique(("run-notice", r.id)));
+            let close = Ghost { tip: Some("Masquer"), icon_size: 13.0, color: fg, hover_color: fg, radius: RADIUS_XS, ..Ghost::new("x", &label) }.show_at(ui, rect, Id::unique(("run-notice", r.id)));
             if close.clicked() {
                 actions.push(SideAction::DismissRun(r.id));
             }
@@ -519,7 +506,7 @@ fn user_area(ui: &mut Ui, user_name: &str, actions: &mut Vec<SideAction>) {
     let galley = paint::one_line(ui, name, strong(14.0), TEXT, gear_x - 8.0 - 10.0 - x);
     paint::galley_left_center(ui, x, cy, galley, TEXT);
     // L'engrenage fait un sixième de tour au survol.
-    let spin = motion::toward_eased(ui.ctx(), resp.id.with("gear"), resp.hovered(), 0.5, motion::bouncy);
+    let spin = motion::toward_eased(ui.ctx(), resp.id.with("gear"), resp.hovered(), motion::ENTER, motion::firm);
     icons::paint_rotated(ui, pos2(gear_x, cy), 16.0, "settings", motion::mix(MUTED, TEXT, h), std::f32::consts::FRAC_PI_3 * spin);
     focus_ring(ui, &resp, RADIUS_SM);
     if resp.clicked() {

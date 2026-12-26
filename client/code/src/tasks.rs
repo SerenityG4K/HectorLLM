@@ -15,8 +15,8 @@ use hector_code_model::{BackgroundTask, CronJob, Loadable, TaskDetail, TaskKind,
 use hector_core::markdown::{self, MdStyle};
 use hector_core::theme::*;
 use hector_core::util::{clock, short_date};
-use hector_core::widgets::{self, Btn, Dialog, IconBtn, focus_ring};
-use hector_core::icons;
+use hector_core::widgets::{self, Btn, Dialog, IconBtn, focus_ring, popup_frame};
+use hector_core::{icons, motion};
 
 use crate::export::fr_datetime;
 use crate::paint;
@@ -129,26 +129,28 @@ fn status_colors(s: &TaskStatus) -> (Color32, Color32) {
 
 /// Largeur du bouton (avec le nombre de tâches en cours s'il y en a).
 pub fn button_width(ui: &Ui, running: usize) -> f32 {
-    if running == 0 { 26.0 } else { 8.0 + 15.0 + 6.0 + paint::text_width(ui, &running.to_string(), strong(12.5)) + 7.0 + 6.0 + 8.0 }
+    if running == 0 { 28.0 } else { 8.0 + 15.0 + 6.0 + paint::text_width(ui, &running.to_string(), strong(12.5)) + 7.0 + 6.0 + 8.0 }
 }
 
 /// Bouton « Tâches en arrière-plan » : icône seule, ou pastille avec le nombre de
 /// tâches en cours et un point qui pulse.
 pub fn header_button(ui: &mut Ui, running: usize, open: bool) -> Response {
     let w = button_width(ui, running);
-    let (rect, resp) = ui.allocate_exact_size(vec2(w, 26.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, 28.0), Sense::click());
     let label = button_label(running);
     resp.widget_info(|| WidgetInfo::selected(Role::Button, true, open, &label));
     let resp = resp.on_hover_text("Tâches en arrière-plan et tâches planifiées").on_hover_cursor(CursorIcon::PointingHand);
-    let hot = resp.hovered() || open;
+    let h = motion::hover(ui.ctx(), resp.id, resp.hovered());
+    let lit = h.max(motion::toward(ui.ctx(), resp.id.with("active"), open, motion::BASE));
+    let pressed = motion::press(ui.ctx(), resp.id, resp.is_pointer_button_down_on());
     let p = ui.painter();
     if running == 0 {
-        if hot {
-            p.rect_filled(rect, CornerRadius::same(RADIUS_SM), BG_ELEV_2);
+        if lit > 0.0 {
+            p.rect_filled(rect, CornerRadius::same(RADIUS_SM), BG_ELEV_2.gamma_multiply(lit));
         }
-        icons::paint_centered(ui, rect.center(), 15.0, "zap", if hot { TEXT } else { TEXT_DIM });
+        icons::paint_centered(ui, rect.center() + vec2(0.0, pressed), 16.0, "zap", motion::mix(TEXT_DIM, TEXT, lit));
     } else {
-        let fill = ACCENT.gamma_multiply(if hot { 0.36 } else { 0.22 });
+        let fill = ACCENT.gamma_multiply(motion::lerp(0.22, 0.36, lit));
         p.rect(rect, CornerRadius::same(RADIUS_SM), fill, Stroke::new(1.0, if open { ACCENT_HOVER } else { ACCENT }), StrokeKind::Inside);
         let cy = rect.center().y;
         icons::paint_centered(ui, pos2(rect.left() + 8.0 + 7.5, cy), 15.0, "zap", ON_ACCENT_SOFT);
@@ -203,11 +205,8 @@ impl TasksPanel {
             .fixed_pos(pos2(anchor.right(), anchor.bottom() + 6.0))
             .pivot(Align2::RIGHT_TOP)
             .show(ctx, |ui| {
-                Frame::new()
-                    .fill(*BG_ELEV)
-                    .stroke(Stroke::new(1.0, BORDER))
-                    .corner_radius(RADIUS_SM)
-                    .shadow(egui::epaint::Shadow { offset: [0, 10], blur: 28, spread: 0, color: warm_shadow(46) })
+                popup_frame()
+                    .inner_margin(Margin::ZERO)
                     .show(ui, |ui| {
                         ui.set_width(width);
                         ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
@@ -323,7 +322,7 @@ pub fn status_pill(ui: &mut Ui, status: &TaskStatus) -> Response {
     let g = ui.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), strong(11.0), fg));
     let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 14.0, 18.0), Sense::hover());
     resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, text));
-    ui.painter().rect_filled(rect, CornerRadius::same(255), bg);
+    ui.painter().rect_filled(rect, CornerRadius::same(RADIUS_XS), bg);
     ui.painter().galley(rect.center() - g.size() / 2.0, g, fg);
     resp
 }
@@ -437,7 +436,7 @@ fn loop_tag(ui: &mut Ui) {
     let g = ui.fonts_mut(|f| f.layout_no_wrap("/loop".to_owned(), strong(11.0), *TEXT_DIM));
     let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 14.0, 18.0), Sense::hover());
     resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, "Créée par /loop"));
-    ui.painter().rect_filled(rect, CornerRadius::same(255), BG_ELEV_2);
+    ui.painter().rect_filled(rect, CornerRadius::same(RADIUS_XS), BG_ELEV_2);
     ui.painter().galley(rect.center() - g.size() / 2.0, g, *TEXT_DIM);
 }
 

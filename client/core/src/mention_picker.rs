@@ -15,7 +15,7 @@
 use egui::text::{CCursor, CCursorRange};
 use egui::text_edit::TextEditState;
 use egui::text::{LayoutJob, TextFormat, TextWrapping};
-use egui::{Align2, CornerRadius, CursorIcon, Event, Frame, Id, Key, Margin, Order, Rect, Response, Role, ScrollArea, Sense, Stroke, Ui, WidgetInfo, pos2, vec2};
+use egui::{Align2, CursorIcon, Event, Id, Key, Order, Rect, Response, Role, ScrollArea, Sense, Ui, WidgetInfo, pos2, vec2};
 
 use crate::api::Api;
 use crate::icons;
@@ -208,14 +208,8 @@ impl Picker {
             .fixed_pos(pos2(anchor.left(), anchor.top() - 6.0))
             .pivot(Align2::LEFT_BOTTOM)
             .show(&ctx, |ui| {
-                let frame = Frame::new()
-                    .fill(*BG_ELEV)
-                    .stroke(Stroke::new(1.0, BORDER))
-                    .corner_radius(RADIUS_SM)
-                    .inner_margin(Margin::same(4))
-                    .shadow(egui::epaint::Shadow { offset: [0, 8], blur: 24, spread: 0, color: warm_shadow(41) });
-                let r = frame.show(ui, |ui| {
-                    ui.set_width(anchor.width() - 10.0);
+                let r = crate::widgets::popup_frame().show(ui, |ui| {
+                    ui.set_width(anchor.width() - 12.0);
                     ScrollArea::vertical().id_salt("mention-picker-scroll").max_height(MAX_HEIGHT).auto_shrink([false, true]).show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;
                         let mut last = "";
@@ -297,8 +291,7 @@ fn row(ui: &mut Ui, m: &Mention, active: bool) -> Response {
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
     let resp = if m.detail.is_empty() { resp } else { resp.on_hover_text(&m.detail) };
     if active {
-        ui.painter().rect_filled(rect, CornerRadius::same(6), BG_ELEV_2);
-        ui.painter().rect_filled(Rect::from_min_size(rect.min, vec2(2.0, rect.height())), CornerRadius { nw: 6, sw: 6, ne: 0, se: 0 }, ACCENT);
+        ui.painter().add(crate::widgets::selection_shape(rect, RADIUS_XS, 1.0));
     }
     let cy = rect.center().y;
     let x = rect.left() + 9.0;

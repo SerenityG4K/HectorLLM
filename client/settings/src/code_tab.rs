@@ -87,7 +87,7 @@ fn block(ui: &mut Ui, title: &str, description: &str, add: impl FnOnce(&mut Ui))
             ui.spacing_mut().item_spacing.y = 3.0;
             ui.add(Label::new(RichText::new(title).font(strong(14.0)).color(TEXT)).wrap());
             if !description.is_empty() {
-                ui.add(Label::new(ui::rich(description, 12.5, TEXT_DIM)).wrap());
+                ui::rich_label(ui, description, 12.5, TEXT_DIM);
             }
         });
         ui.add_space(2.0);
@@ -423,7 +423,7 @@ impl CodeTab {
                     } else {
                         ui.add_space(8.0);
                         for rule in rules {
-                            Frame::new().fill(*BG_ELEV_2).corner_radius(6).inner_margin(Margin { left: 9, right: 4, top: 3, bottom: 3 }).show(ui, |ui| {
+                            Frame::new().fill(*BG_ELEV_2).corner_radius(RADIUS_XS).inner_margin(Margin { left: 9, right: 4, top: 3, bottom: 3 }).show(ui, |ui| {
                                 ui.set_width(ui.available_width());
                                 ui.horizontal(|ui| {
                                     let w = ui.available_width() - 30.0;
@@ -590,7 +590,7 @@ impl CodeTab {
                         copied_prompt = true;
                     }
                 });
-                ui.add(Label::new(ui::rich(INSTALL_HELP, 12.5, TEXT_DIM)).wrap());
+                ui::rich_label(ui, INSTALL_HELP, 12.5, TEXT_DIM);
                 ui::disclosure(ui, &mut self.prompt_open, "Aperçu du prompt");
                 if self.prompt_open {
                     let w = ui.available_width();

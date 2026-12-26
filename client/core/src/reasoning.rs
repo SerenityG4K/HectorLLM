@@ -18,14 +18,15 @@
 
 use std::collections::HashMap;
 
-use egui::{Color32, CornerRadius, CursorIcon, Id, Response, RichText, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2};
+use egui::{Color32, CursorIcon, Id, Response, RichText, Role, Sense, Ui, WidgetInfo, pos2, vec2};
 use serde_json::{Map, Value, json};
 
 use crate::api::{Api, enc};
+use crate::motion;
 use crate::prefs::Prefs;
 use crate::task::Task;
 use crate::theme::*;
-use crate::widgets::focus_ring;
+use crate::widgets::{focus_ring, hover_wash, tile};
 
 /// Niveau « Par défaut » : rien n'est envoyé, le modèle décide.
 pub const DEFAULT_LEVEL: &str = "default";
@@ -490,9 +491,9 @@ pub struct PickerView<'a> {
     pub focus_level: bool,
 }
 
-/// Titre d'une section (petites capitales, comme les groupes du menu des modèles).
+/// Titre d'une section (comme les groupes du menu des modèles).
 fn section_head(ui: &mut Ui, label: &str) {
-    let text = RichText::new(label.to_uppercase()).font(heavy(11.0)).color(TEXT_DIM).extra_letter_spacing(0.35);
+    let text = RichText::new(label).font(strong(12.5)).color(TEXT_DIM);
     let resp = ui.add(egui::Label::new(text).selectable(false));
     let label = label.to_owned();
     resp.widget_info(|| WidgetInfo::labeled(Role::Group, true, &label));
@@ -504,7 +505,7 @@ fn chip_width(ui: &Ui, label: &str) -> f32 {
     ui.fonts_mut(|f| f.layout_no_wrap(label.to_owned(), strong(12.5), Color32::PLACEHOLDER)).size().x + 22.0
 }
 
-/// Pastille d'un choix (rond plein, voile d'accent quand elle est choisie).
+/// Pastille d'un choix (voile d'accent quand elle est choisie).
 fn chip(ui: &mut Ui, label: &str, a11y: &str, selected: bool, tip: Option<&str>) -> Response {
     let font = if selected { strong(12.5) } else { body(12.5) };
     let galley = ui.fonts_mut(|f| f.layout_no_wrap(label.to_owned(), font, Color32::PLACEHOLDER));
@@ -520,19 +521,15 @@ fn chip(ui: &mut Ui, label: &str, a11y: &str, selected: bool, tip: Option<&str>)
         resp = resp.on_hover_text(t);
     }
     if ui.is_rect_visible(rect) {
-        let hovered = resp.hovered();
-        let (fill, stroke, fg): (Color32, Stroke, Color32) = if selected {
-            (ACCENT.gamma_multiply(0.22), Stroke::new(1.0, ACCENT), *ON_ACCENT_SOFT)
-        } else if hovered {
-            (*BG_ELEV_2, Stroke::new(1.0, BORDER), *TEXT)
-        } else {
-            (Color32::TRANSPARENT, Stroke::new(1.0, BORDER), *TEXT_DIM)
-        };
+        let on = motion::toward(ui.ctx(), resp.id.with("on"), selected, motion::FAST);
+        let h = motion::hover(ui.ctx(), resp.id, resp.hovered());
+        let rest = (motion::mix(BG_ELEV, BG_ELEV_2, h), *BORDER);
+        let fg = motion::mix(motion::mix(TEXT_DIM, TEXT, h), ON_ACCENT_SOFT, on);
         let p = ui.painter();
-        p.rect(rect, CornerRadius::same(255), fill, stroke, StrokeKind::Inside);
+        tile(p, rect, RADIUS_XS, rest, (BG_ELEV.blend(ACCENT.gamma_multiply(0.22)), *ACCENT), on);
         p.galley(pos2(rect.center().x - galley.size().x / 2.0, rect.center().y - galley.size().y / 2.0), galley, fg);
     }
-    focus_ring(ui, &resp, 13);
+    focus_ring(ui, &resp, RADIUS_XS);
     resp
 }
 
@@ -678,9 +675,7 @@ pub fn button(ui: &mut Ui, view: &ButtonView<'_>) -> ButtonOut {
     let tip = format!("Raisonnement : {}\nGarder le raisonnement : {}\n{}", view.level_label, view.preserve_label, view.scope_tip);
     let resp = resp.on_hover_text(tip).on_hover_cursor(CursorIcon::PointingHand);
     if ui.is_rect_visible(rect) {
-        let fill = if resp.hovered() || open { *BG_ELEV_2 } else { Color32::TRANSPARENT };
-        let border = if open || resp.has_focus() { ACCENT_HOVER } else if resp.hovered() { ACCENT } else { BORDER };
-        ui.painter().rect(rect, CornerRadius::same(RADIUS_SM), fill, Stroke::new(1.0, border), StrokeKind::Inside);
+        hover_wash(ui, &resp, rect, RADIUS_SM, resp.hovered() || open);
         let cy = rect.center().y;
         let color: Color32 = if view.current.is_default_level() { *TEXT_DIM } else { *TEXT };
         crate::icons::paint_centered(ui, pos2(rect.left() + 8.0 + 7.0, cy), 14.0, "brain", color);

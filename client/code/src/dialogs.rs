@@ -5,11 +5,11 @@
 use std::collections::{HashMap, HashSet};
 
 use egui::text::{LayoutJob, TextFormat};
-use egui::{Align2, Color32, CornerRadius, CursorIcon, Frame, Key, Margin, Rect, RichText, Role, ScrollArea, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2};
+use egui::{Align2, Color32, CornerRadius, CursorIcon, Frame, Key, Margin, Rect, RichText, Role, ScrollArea, Sense, Stroke, Ui, WidgetInfo, pos2, vec2};
 use hector_code_model::{Agent, FileChange, Loadable, MemoryFile, Message, MessageKind};
 use hector_core::theme::*;
 use hector_core::widgets::{self, Btn, Dialog, IconBtn, Input, focus_ring};
-use hector_core::icons;
+use hector_core::{icons, motion};
 
 use crate::export::{self, fr_datetime};
 use crate::paint;
@@ -163,8 +163,8 @@ fn pick_item(ui: &mut Ui, m: &Message) -> egui::Response {
     let preview = export::user_preview(m);
     resp.widget_info(|| WidgetInfo::labeled(Role::ListItem, true, &preview));
     let resp = resp.on_hover_text(m.shown_text()).on_hover_cursor(CursorIcon::PointingHand);
-    let hot = resp.hovered() || resp.has_focus();
-    ui.painter().rect(rect, CornerRadius::same(RADIUS_SM), if hot { BG } else { BG_ELEV }, Stroke::new(1.0, if hot { ACCENT } else { BORDER }), StrokeKind::Inside);
+    let hot = motion::hover(ui.ctx(), resp.id, resp.hovered() || resp.has_focus());
+    widgets::tile(ui.painter(), rect, RADIUS_SM, (*BG_ELEV, *BORDER), (*BG, *ACCENT), hot);
     let cy = rect.center().y;
     let glyph = if m.kind == MessageKind::Bash { "!" } else { "›" };
     ui.painter().text(pos2(rect.left() + 10.0, cy), Align2::LEFT_CENTER, glyph, mono(14.0), *ACCENT_HOVER);
@@ -189,9 +189,9 @@ fn option_item(ui: &mut Ui, num: usize, label: &str, desc: &str, enabled: bool) 
     let (rect, resp) = ui.allocate_exact_size(vec2(width, h), sense);
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, label));
     let resp = if enabled { resp.on_hover_cursor(CursorIcon::PointingHand) } else { resp };
-    let hot = enabled && (resp.hovered() || resp.has_focus());
+    let hot = motion::hover(ui.ctx(), resp.id, enabled && (resp.hovered() || resp.has_focus()));
     let alpha = if enabled { 1.0 } else { 0.5 };
-    ui.painter().rect(rect, CornerRadius::same(RADIUS_SM), if hot { BG } else { BG_ELEV }, Stroke::new(1.0, if hot { ACCENT } else { BORDER }), StrokeKind::Inside);
+    widgets::tile(ui.painter(), rect, RADIUS_SM, (*BG_ELEV, *BORDER), (*BG, *ACCENT), hot);
     let c = pos2(rect.left() + 10.0 + 10.0, rect.top() + 8.0 + 10.0);
     ui.painter().circle_filled(c, 10.0, BG_ELEV_2);
     ui.painter().text(c, Align2::CENTER_CENTER, num.to_string(), heavy(11.5), TEXT_DIM.gamma_multiply(alpha));
@@ -231,9 +231,9 @@ pub struct ChangesDialog {
 /// Libellé et couleurs du statut d'un fichier.
 pub fn change_status(status: &str) -> (&'static str, Color32, Color32) {
     match status {
-        "added" => ("CRÉÉ", *ADD_BG, *ADD_TEXT),
-        "deleted" => ("SUPPRIMÉ", *DEL_BG, *DEL_TEXT),
-        _ => ("MODIFIÉ", *BG_ELEV_2, *TEXT_DIM),
+        "added" => ("Créé", *ADD_BG, *ADD_TEXT),
+        "deleted" => ("Supprimé", *DEL_BG, *DEL_TEXT),
+        _ => ("Modifié", *BG_ELEV_2, *TEXT_DIM),
     }
 }
 
@@ -319,7 +319,7 @@ fn status_pill(ui: &mut Ui, label: &str, fg: impl Into<Color32>, bg: impl Into<C
     let g = ui.fonts_mut(|f| f.layout_job(job));
     let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 14.0, 19.0), Sense::hover());
     resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, label));
-    ui.painter().rect_filled(rect, CornerRadius::same(255), bg);
+    ui.painter().rect_filled(rect, CornerRadius::same(RADIUS_XS), bg);
     ui.painter().galley(rect.center() - g.size() / 2.0, g, fg);
 }
 
@@ -329,14 +329,15 @@ fn path_button(ui: &mut Ui, shown: &str, full: &str, width: f32) -> egui::Respon
     let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x, 22.0), Sense::click());
     resp.widget_info(|| WidgetInfo::labeled(Role::Link, true, shown));
     let resp = resp.on_hover_text(format!("Ouvrir {full}")).on_hover_cursor(CursorIcon::PointingHand);
-    let color = hector_core::motion::mix(TEXT, ACCENT_HOVER, hector_core::motion::hover(ui.ctx(), resp.id, resp.hovered()));
+    let h = motion::hover(ui.ctx(), resp.id, resp.hovered());
+    let color = motion::mix(TEXT, ACCENT_HOVER, h);
     let gy = rect.center().y - g.size().y / 2.0;
     let bottom = gy + g.size().y;
     ui.painter().galley(pos2(rect.left(), gy), g, color);
-    if resp.hovered() {
-        ui.painter().hline(rect.x_range(), bottom + 1.0, Stroke::new(1.0, ACCENT_HOVER));
+    if h > 0.0 {
+        ui.painter().hline(rect.x_range(), bottom + 1.0, Stroke::new(1.0, ACCENT_HOVER.gamma_multiply(h)));
     }
-    focus_ring(ui, &resp, 4);
+    focus_ring(ui, &resp, RADIUS_XS);
     resp
 }
 
@@ -529,12 +530,7 @@ fn memory_item(ui: &mut Ui, path: &str, tag: &str, selected: bool) -> egui::Resp
     let (rect, resp) = ui.allocate_exact_size(vec2(width, 32.0), Sense::click());
     resp.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, path));
     let resp = resp.on_hover_text(path).on_hover_cursor(CursorIcon::PointingHand);
-    if selected || resp.hovered() {
-        ui.painter().rect_filled(rect, CornerRadius::same(RADIUS_SM), BG_ELEV_2);
-    }
-    if selected {
-        ui.painter().rect_stroke(rect, CornerRadius::same(RADIUS_SM), Stroke::new(1.0, ACCENT), StrokeKind::Inside);
-    }
+    paint::pick_ground(ui, &resp, rect, selected, true);
     focus_ring(ui, &resp, RADIUS_SM);
     let cy = rect.center().y;
     icons::paint_centered(ui, pos2(rect.left() + 9.0 + 7.0, cy), 14.0, "file-code", ACCENT_HOVER);
@@ -551,9 +547,9 @@ mod tests {
 
     #[test]
     fn statuses_and_scopes() {
-        assert_eq!(change_status("added").0, "CRÉÉ");
-        assert_eq!(change_status("deleted").0, "SUPPRIMÉ");
-        assert_eq!(change_status("renamed").0, "MODIFIÉ");
+        assert_eq!(change_status("added").0, "Créé");
+        assert_eq!(change_status("deleted").0, "Supprimé");
+        assert_eq!(change_status("renamed").0, "Modifié");
         assert_eq!(scope_label("project"), "Projet");
         assert_eq!(scope_label("user"), "Personnel (tous les projets)");
         assert!(REWIND_OPTIONS[0].3.contains("{agent}"));

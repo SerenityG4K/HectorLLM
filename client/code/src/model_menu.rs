@@ -8,12 +8,12 @@
 
 use std::collections::HashMap;
 
-use egui::{Align2, Color32, CornerRadius, CursorIcon, Frame, Id, Key, Margin, Order, Rect, Response, RichText, Role, ScrollArea, Sense, Stroke, TextEdit, Ui, WidgetInfo, pos2, vec2};
+use egui::{Align2, Color32, CornerRadius, CursorIcon, Frame, Id, Key, Margin, Order, Rect, Response, RichText, Role, ScrollArea, Sense, TextEdit, Ui, WidgetInfo, pos2, vec2};
 use hector_code_model::{ClaudeModel, ModelsEntry, ModelsStatus, ProviderInfo};
 use hector_core::icons;
 use hector_core::reasoning::{self, Options, Pick, PickerView, Setting};
 use hector_core::theme::*;
-use hector_core::widgets::{IconBtn, focus_ring};
+use hector_core::widgets::{IconBtn, focus_ring, popup_frame, selection_shape};
 
 use crate::paint;
 
@@ -207,11 +207,8 @@ impl ModelMenu {
             .fixed_pos(pos)
             .pivot(pivot)
             .show(ctx, |ui| {
-                Frame::new()
-                    .fill(*BG_ELEV)
-                    .stroke(Stroke::new(1.0, BORDER))
-                    .corner_radius(RADIUS_SM)
-                    .shadow(egui::epaint::Shadow { offset: [0, 10], blur: 28, spread: 0, color: warm_shadow(46) })
+                popup_frame()
+                    .inner_margin(Margin::ZERO)
                     .show(ui, |ui| {
                         ui.set_width(width);
                         ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
@@ -266,6 +263,8 @@ impl ModelMenu {
                         self.reveal = true;
                     }
                 }
+                // Le thème impose 30 px aux widgets : le champ prend la hauteur de sa ligne, centrée.
+                ui.spacing_mut().interact_size.y = 0.0;
                 let resp = ui
                     .add(
                         TextEdit::singleline(&mut self.query)
@@ -472,17 +471,12 @@ fn foot_note(ui: &mut Ui, text: &str) {
     });
 }
 
-/// En-tête d'un groupe (CSS `.code-mm-group-head` : petites capitales).
+/// En-tête d'un groupe : le fournisseur.
 fn group_head(ui: &mut Ui, label: &str, remote: bool, loading: bool) {
     let width = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(vec2(width, 24.0), Sense::hover());
     resp.widget_info(|| WidgetInfo::labeled(Role::Group, true, label));
-    let mut job = egui::text::LayoutJob::default();
-    let mut fmt = egui::text::TextFormat::simple(heavy(11.5), *TEXT_DIM);
-    fmt.extra_letter_spacing = 0.35;
-    job.append(&label.to_uppercase(), 0.0, fmt);
-    job.wrap = egui::text::TextWrapping::truncate_at_width(width - 140.0);
-    let g = ui.fonts_mut(|f| f.layout_job(job));
+    let g = paint::one_line(ui, label, strong(12.5), TEXT_DIM, width - 140.0);
     let gw = g.size().x;
     let cy = rect.top() + 5.0 + 8.0;
     paint::galley_left_center(ui, rect.left() + 8.0, cy, g, TEXT_DIM);
@@ -490,7 +484,7 @@ fn group_head(ui: &mut Ui, label: &str, remote: bool, loading: bool) {
         let tg = paint::one_line(ui, "cloud", strong(10.5), TEXT_DIM, 60.0);
         let w = 6.0 + 12.0 + 3.0 + tg.size().x + 6.0;
         let r = Rect::from_min_size(pos2(rect.left() + 8.0 + gw + 6.0, cy - 8.0), vec2(w, 16.0));
-        ui.painter().rect_filled(r, CornerRadius::same(255), BG_ELEV_2);
+        ui.painter().rect_filled(r, CornerRadius::same(RADIUS_XS), BG_ELEV_2);
         icons::paint_centered(ui, pos2(r.left() + 6.0 + 6.0, cy), 12.0, "cloud", TEXT_DIM);
         paint::galley_left_center(ui, r.left() + 6.0 + 12.0 + 3.0, cy, tg, TEXT_DIM);
         ui.interact(r, Id::unique(("code-mm-cloud", label)), Sense::hover()).on_hover_text("Fournisseur distant : le contenu de la session quitte la machine.");
@@ -508,10 +502,9 @@ fn option_row(ui: &mut Ui, label: &str, id: &str, ctx_len: Option<i64>, selected
     resp.widget_info(|| WidgetInfo::selected(Role::ListBoxOption, true, selected, name));
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
     if active {
-        ui.painter().rect_filled(rect, CornerRadius::same(6), BG_ELEV_2);
-        ui.painter().rect_filled(Rect::from_min_size(rect.min, vec2(2.0, rect.height())), CornerRadius { nw: 6, sw: 6, ne: 0, se: 0 }, ACCENT);
+        ui.painter().add(selection_shape(rect, RADIUS_XS, 1.0));
     }
-    focus_ring(ui, &resp, 6);
+    focus_ring(ui, &resp, RADIUS_XS);
     let cy = rect.center().y;
     let mut x = rect.left() + 8.0;
     if selected {
@@ -524,7 +517,7 @@ fn option_row(ui: &mut Ui, label: &str, id: &str, ctx_len: Option<i64>, selected
         let g = paint::one_line(ui, "par défaut", body(11.0), MUTED, 80.0);
         let w = g.size().x + 12.0;
         let r = Rect::from_center_size(pos2(right - w / 2.0, cy), vec2(w, 16.0));
-        ui.painter().rect_filled(r, CornerRadius::same(255), BG_ELEV_2);
+        ui.painter().rect_filled(r, CornerRadius::same(RADIUS_XS), BG_ELEV_2);
         ui.painter().galley(r.center() - g.size() / 2.0, g, *MUTED);
         right -= w + 8.0;
     }

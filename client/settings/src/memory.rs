@@ -4,7 +4,7 @@
 //! document lui-même : il soumet des demandes à l'agent, qui seul y écrit. « Importer une
 //! mémoire… » remplace le mini-chat par l'import d'une autre mémoire (`memory_import.rs`).
 
-use egui::{Align, CornerRadius, Frame, Key, Label, Layout, Margin, Modifiers, RichText, ScrollArea, Stroke, TextEdit, Ui, pos2, vec2};
+use egui::{Align, Frame, Key, Label, Layout, Margin, Modifiers, RichText, ScrollArea, Stroke, TextEdit, Ui, pos2, vec2};
 use hector_core::api::{Flow, StreamOptions, enc};
 use hector_core::markdown::{self, MdStyle};
 use hector_core::task::{self, Inbox, Task};
@@ -422,7 +422,7 @@ impl MemoryModal {
         let undone = e.bool_of("undone");
         let source = e.str_of("source");
         let auto = source == "auto";
-        Frame::new().fill(*BG_ELEV).stroke(Stroke::new(1.0, BORDER)).corner_radius(10).inner_margin(Margin::symmetric(10, 8)).show(ui, |ui| {
+        Frame::new().fill(*BG_ELEV).stroke(Stroke::new(1.0, BORDER)).corner_radius(RADIUS).inner_margin(Margin::symmetric(10, 8)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             if undone {
                 ui.multiply_opacity(0.5);
@@ -431,7 +431,7 @@ impl MemoryModal {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 let (fg, bg) = if auto || source == "import" { (TEXT_DIM, BG_ELEV_2) } else { (ON_ACCENT, ACCENT) };
-                ui::pill(ui, if auto { "AUTO" } else if source == "import" { "IMPORT" } else { "VOUS" }, *fg, *bg, *bg);
+                ui::pill(ui, if auto { "Auto" } else if source == "import" { "Import" } else { "Vous" }, *fg, *bg, *bg);
                 let date = fmt_date(e.i64_of("at").unwrap_or(0));
                 let right_w = if undone { 50.0 } else { 80.0 } + date.len() as f32 * 6.0;
                 let context = e.opt_str("context").unwrap_or("—");
@@ -514,7 +514,7 @@ impl MemoryModal {
             ui.vertical(|ui| {
                 ui.add_space(4.0);
                 let can = !self.busy && !self.input.trim().is_empty();
-                if send_button(ui, can).clicked() {
+                if widgets::send_button(ui, "send", "Envoyer", "Envoyer (Entrée)", can).clicked() {
                     self.submit(shared);
                 }
             });
@@ -558,7 +558,7 @@ fn agent_message(ui: &mut Ui, m: &Msg) {
 }
 
 fn step_chip(ui: &mut Ui, icon: &str, text: &str) {
-    Frame::new().fill(*BG).stroke(Stroke::new(1.0, BORDER)).corner_radius(255).inner_margin(Margin::symmetric(8, 3)).show(ui, |ui| {
+    Frame::new().fill(*BG).stroke(Stroke::new(1.0, BORDER)).corner_radius(RADIUS_XS).inner_margin(Margin::symmetric(8, 3)).show(ui, |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 5.0;
             icons::show(ui, icon, 13.0, TEXT_DIM);
@@ -578,20 +578,6 @@ fn typing(ui: &mut Ui) {
         ui.painter().circle_filled(c, 3.5, MUTED);
     }
     ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
-}
-
-/// Bouton d'envoi carré (`.btn.btn-primary.btn-icon`).
-fn send_button(ui: &mut Ui, enabled: bool) -> egui::Response {
-    let sense = if enabled { egui::Sense::click() } else { egui::Sense::hover() };
-    let (rect, resp) = ui.allocate_exact_size(vec2(40.0, 40.0), sense);
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, "Envoyer"));
-    let resp = if enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
-    let fill = if enabled && resp.hovered() { ACCENT_HOVER } else { ACCENT };
-    let alpha = if enabled { 1.0 } else { 0.45 };
-    ui.painter().rect_filled(rect, CornerRadius::same(RADIUS_SM), fill.gamma_multiply(alpha));
-    icons::paint_centered(ui, rect.center(), 16.0, "send", ON_ACCENT.gamma_multiply(alpha));
-    widgets::focus_ring(ui, &resp, RADIUS_SM);
-    resp
 }
 
 #[cfg(test)]

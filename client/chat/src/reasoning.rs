@@ -66,8 +66,8 @@ pub fn show(ui: &mut Ui, msg_id: &str, text: &str, thinking: bool, seconds: Opti
     let width = ui.available_width();
     ui.add_space(6.0);
     // Le fond et le bord de la carte suivent le dépliage.
-    let o = motion::toward(ui.ctx(), open_id.with("card"), expanded, 0.26);
-    let frame = Frame::new().fill(BG_ELEV_2.gamma_multiply(o)).stroke(Stroke::new(1.0, BORDER.gamma_multiply(o))).corner_radius(10);
+    let o = motion::toward(ui.ctx(), open_id.with("card"), expanded, motion::BASE);
+    let frame = Frame::new().fill(BG_ELEV_2.gamma_multiply(o)).stroke(Stroke::new(1.0, BORDER.gamma_multiply(o))).corner_radius(RADIUS);
     frame.show(ui, |ui| {
         ui.set_width(width - 2.0);
         ui.spacing_mut().item_spacing.y = 0.0;
@@ -90,10 +90,10 @@ pub fn show(ui: &mut Ui, msg_id: &str, text: &str, thinking: bool, seconds: Opti
             ui.painter().layout_no_wrap(lbl.clone(), body(12.5), color)
         };
         // Le chevron pivote d'un quart de tour à l'ouverture.
-        let turn = motion::toward(ui.ctx(), open_id.with("chevron"), expanded, 0.24);
+        let turn = motion::toward(ui.ctx(), open_id.with("chevron"), expanded, motion::BASE);
         icons::paint_rotated(ui, pos2(rect.left() + 10.0 + 7.5, rect.center().y), 15.0, "chevron-right", TEXT_DIM.gamma_multiply(0.6), std::f32::consts::FRAC_PI_2 * turn);
         ui.painter().galley(pos2(x, rect.center().y - galley.size().y / 2.0), galley, color);
-        focus_ring(ui, &resp, 10);
+        focus_ring(ui, &resp, RADIUS);
         // Pas de défilement interne : l'encart grandit avec le raisonnement (c'est le fil
         // qui défile, et il suit le bas pendant la réflexion en direct).
         motion::reveal(ui, open_id.with("body"), expanded && !text.is_empty(), |ui| {

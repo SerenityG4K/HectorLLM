@@ -365,7 +365,7 @@ fn finding_row(ui: &mut Ui, env: &mut Env<'_>, f: &Finding, key: usize) {
         ui.data_mut(|d| d.insert_temp(id, open));
     }
     if has_details && toggle.hovered() && !link_hovered {
-        ui.painter().rect_filled(rect.expand2(vec2(4.0, 1.0)), egui::CornerRadius::same(6), BG_ELEV_2);
+        ui.painter().rect_filled(rect.expand2(vec2(4.0, 1.0)), egui::CornerRadius::same(RADIUS_XS), BG_ELEV_2);
     }
     ui.painter().galley(text_pos, galley.clone(), *color);
     if link_hovered {
@@ -378,7 +378,7 @@ fn finding_row(ui: &mut Ui, env: &mut Env<'_>, f: &Finding, key: usize) {
     }
     if has_details {
         icons::chevron(ui, toggle.id, pos2(rect.left() + 7.0, rect.top() + LINE / 2.0), 13.0, open, false, MUTED);
-        focus_ring(ui, &toggle, 6);
+        focus_ring(ui, &toggle, RADIUS_XS);
     }
     let c = pos2(rect.left() + 23.0, rect.top() + LINE / 2.0);
     if hollow {

@@ -224,7 +224,7 @@ impl SettingsWindow {
                             glide.set_target(rect);
                         }
                     }
-                    glide.finish(ui, |r, a| egui::epaint::RectShape::filled(r, CornerRadius::same(RADIUS_SM), ACCENT.gamma_multiply(a)).into());
+                    glide.finish(ui, |r, a| widgets::selection_shape(r, RADIUS_SM, a));
                 });
                 ui.scope_builder(UiBuilder::new().max_rect(panel).layout(Layout::top_down(Align::Min)), |ui| {
                     let mut area = ScrollArea::vertical().id_salt(("settings-panel", self.tab)).auto_shrink([false, false]).max_height(height);
@@ -232,8 +232,8 @@ impl SettingsWindow {
                         area = area.vertical_scroll_offset(0.0);
                     }
                     // Le panneau d'un onglet arrive en fondu, en glissant un peu vers le haut.
-                    let t = motion::appear(ui.ctx(), egui::Id::unique(("settings-panel-in", self.tab)), 0.0, 0.34);
-                    let enter = motion::Entrance::rise(motion::ease::emphasized(t), (t * 1.8).min(1.0), 10.0);
+                    let t = motion::appear(ui.ctx(), egui::Id::unique(("settings-panel-in", self.tab)), 0.0, motion::BASE);
+                    let enter = motion::Entrance::rise(motion::ease::emphasized(t), (t * 1.8).min(1.0), 6.0);
                     area.show(ui, |ui| {
                         enter.show(ui, |ui| {
                             Frame::new().inner_margin(Margin { left: 28, right: 28, top: 22, bottom: 24 }).show(ui, |ui| {
@@ -452,8 +452,8 @@ fn nav_item(ui: &mut Ui, icon: &str, label: &str, active: bool) -> (Response, Re
     if h > 0.0 {
         ui.painter().rect_filled(rect, CornerRadius::same(RADIUS_SM), BG.gamma_multiply(h));
     }
-    let on = motion::toward(ui.ctx(), resp.id.with("active"), active, 0.22);
-    let color = motion::mix(TEXT, ON_ACCENT, on);
+    let on = motion::toward(ui.ctx(), resp.id.with("active"), active, motion::BASE);
+    let color = motion::mix(TEXT_DIM, TEXT, h.max(on));
     icons::paint_centered(ui, pos2(rect.left() + 12.0 + 8.0, rect.center().y), 16.0, icon, color);
     let font = if active { strong(14.0) } else { body(14.0) };
     ui.painter().text(pos2(rect.left() + 12.0 + 16.0 + 10.0, rect.center().y), egui::Align2::LEFT_CENTER, label, font, color);

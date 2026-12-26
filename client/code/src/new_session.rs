@@ -15,8 +15,8 @@ use std::time::{Duration, Instant};
 use egui::{Align, CornerRadius, CursorIcon, Frame, Id, Layout, Margin, RichText, Role, ScrollArea, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2};
 use hector_code_model::{ClaudeCodeStatus, ClaudeModel, CodeInfo, Engine, FsListing, Loadable};
 use hector_core::theme::*;
-use hector_core::widgets::{self, Btn, Dialog, IconBtn, Input, focus_ring};
-use hector_core::{Task, icons, native, task};
+use hector_core::widgets::{self, Btn, Dialog, IconBtn, Input, focus_ring, hover_wash};
+use hector_core::{Task, icons, motion, native, task};
 
 use crate::paint;
 use crate::sidebar::base_name;
@@ -418,18 +418,20 @@ impl NewSessionDialog {
             let w = ui.available_width();
             let two = w >= 2.0 * 220.0 + 8.0;
             let card_w = if two { (w - 8.0) / 2.0 } else { w };
+            // Côte à côte, les cartes ont la hauteur de la plus haute.
+            let desc_h = if two { ENGINE_DESCS.iter().map(|d| desc_height(ui, d, card_w)).fold(0.0, f32::max) } else { 0.0 };
             let mut pick = None;
             let mut cards = |ui: &mut Ui| {
-                if engine_card(ui, card_w, self.engine == Engine::Hector, "bot", "Hector", "Le modèle choisi dans vos fournisseurs (local ou cloud), avec les outils d’Hector Code.").clicked() {
+                if engine_card(ui, (card_w, desc_h), self.engine == Engine::Hector, "bot", "Hector", ENGINE_DESCS[0]).clicked() {
                     pick = Some(Engine::Hector);
                 }
                 if engine_card(
                     ui,
-                    card_w,
+                    (card_w, desc_h),
                     self.engine == Engine::ClaudeCode,
                     "cloud",
                     "Claude Code · abonnement",
-                    "Votre Claude Code officiel, avec votre abonnement Claude (Pro/Max). HectorLLM ne voit jamais vos identifiants.",
+                    ENGINE_DESCS[1],
                 )
                 .clicked()
                 {
@@ -565,12 +567,7 @@ pub fn recent_item(ui: &mut Ui, dir: &str, selected: bool, enabled: bool, tip: &
     resp.widget_info(|| WidgetInfo::selected(Role::Button, enabled, selected, dir));
     let resp = resp.on_hover_text(tip);
     let resp = if enabled { resp.on_hover_cursor(CursorIcon::PointingHand) } else { resp };
-    if selected || (enabled && resp.hovered()) {
-        ui.painter().rect_filled(rect, CornerRadius::same(RADIUS_SM), BG_ELEV_2);
-    }
-    if selected {
-        ui.painter().rect_stroke(rect, CornerRadius::same(RADIUS_SM), Stroke::new(1.0, ACCENT), StrokeKind::Inside);
-    }
+    paint::pick_ground(ui, &resp, rect, selected, enabled);
     focus_ring(ui, &resp, RADIUS_SM);
     let cy = rect.center().y;
     let x = rect.left() + 9.0;
@@ -590,9 +587,7 @@ fn entry_row(ui: &mut Ui, icon: &str, name: &str, path: &str, hidden: bool) -> e
     let (rect, resp) = ui.allocate_exact_size(vec2(width, 30.0), Sense::click());
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
     let resp = resp.on_hover_text(path).on_hover_cursor(CursorIcon::PointingHand);
-    if resp.hovered() || resp.has_focus() {
-        ui.painter().rect_filled(rect, CornerRadius::same(6), BG_ELEV_2);
-    }
+    hover_wash(ui, &resp, rect, RADIUS_XS, resp.hovered() || resp.has_focus());
     let alpha = if hidden { 0.6 } else { 1.0 };
     icons::paint_centered(ui, pos2(rect.left() + 8.0 + 7.5, rect.center().y), 15.0, icon, ACCENT_HOVER.gamma_multiply(alpha));
     let g = paint::one_line(ui, name, body(13.5), TEXT, width - 40.0);
@@ -600,14 +595,33 @@ fn entry_row(ui: &mut Ui, icon: &str, name: &str, path: &str, hidden: bool) -> e
     resp
 }
 
-/// Carte de choix du moteur (CSS `.code-engine-card`).
-fn engine_card(ui: &mut Ui, width: f32, selected: bool, icon: &str, title: &str, desc: &str) -> egui::Response {
+/// Descriptions des moteurs (Hector, Claude Code).
+const ENGINE_DESCS: [&str; 2] = [
+    "Le modèle choisi dans vos fournisseurs (local ou cloud), avec les outils d’Hector Code.",
+    "Votre Claude Code officiel, avec votre abonnement Claude (Pro/Max). HectorLLM ne voit jamais vos identifiants.",
+];
+/// Marges et bords d'une carte de moteur, de gauche à droite.
+const ENGINE_CARD_PAD: f32 = 2.0 * (12.0 + 1.0);
+
+fn desc_text(desc: &str) -> RichText {
+    RichText::new(desc).size(12.5).color(TEXT_DIM).line_height(Some(18.0))
+}
+
+/// Hauteur d'une description dans une carte de cette largeur.
+fn desc_height(ui: &Ui, desc: &str, width: f32) -> f32 {
+    egui::WidgetText::from(desc_text(desc)).into_galley(ui, Some(egui::TextWrapMode::Wrap), width - ENGINE_CARD_PAD, egui::TextStyle::Body).size().y
+}
+
+/// Carte de choix du moteur (CSS `.code-engine-card`) : largeur, et hauteur au moins de
+/// la description.
+fn engine_card(ui: &mut Ui, (width, desc_h): (f32, f32), selected: bool, icon: &str, title: &str, desc: &str) -> egui::Response {
     let id = Id::unique(("code-engine-card", title));
     let hovered = ui.ctx().read_response(id).is_some_and(|r| r.hovered());
-    let fill = if selected || hovered { BG_ELEV_2 } else { BG_ELEV };
-    let stroke = Stroke::new(1.0, if selected { ACCENT_HOVER } else { BORDER });
-    let inner = Frame::new().fill(*fill).stroke(stroke).corner_radius(RADIUS_SM).inner_margin(Margin::symmetric(12, 10)).show(ui, |ui| {
-        ui.set_width(width - 24.0);
+    let lit = motion::hover(ui.ctx(), id.with("lit"), selected || hovered);
+    let on = motion::toward(ui.ctx(), id.with("on"), selected, motion::BASE);
+    let stroke = Stroke::new(1.0, motion::mix(BORDER, ACCENT_HOVER, on));
+    let inner = Frame::new().fill(motion::mix(BG_ELEV, BG_ELEV_2, lit)).stroke(stroke).corner_radius(RADIUS_SM).inner_margin(Margin::symmetric(12, 10)).show(ui, |ui| {
+        ui.set_width(width - ENGINE_CARD_PAD);
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 4.0;
             ui.horizontal(|ui| {
@@ -615,7 +629,8 @@ fn engine_card(ui: &mut Ui, width: f32, selected: bool, icon: &str, title: &str,
                 icons::show(ui, icon, 15.0, ACCENT_HOVER);
                 ui.label(RichText::new(title).font(strong(13.5)).color(TEXT));
             });
-            ui.add(egui::Label::new(RichText::new(desc).size(12.5).color(TEXT_DIM).line_height(Some(18.0))).wrap());
+            let label = ui.add(egui::Label::new(desc_text(desc)).wrap());
+            ui.add_space((desc_h - label.rect.height()).max(0.0));
         });
     });
     let resp = ui.interact(inner.response.rect, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);

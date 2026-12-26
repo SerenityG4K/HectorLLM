@@ -501,7 +501,7 @@ fn workflow_script(ui: &mut Ui, id: Id, script: &str) {
     let color = hector_core::motion::mix(TEXT_DIM, TEXT, hector_core::motion::hover(ui.ctx(), resp.id, resp.hovered()));
     icons::chevron(ui, resp.id, pos2(rect.left() + 12.0 + 7.0, rect.center().y), 13.0, open, false, color);
     ui.painter().galley(pos2(rect.left() + 30.0, rect.center().y - g.size().y / 2.0), g, color);
-    hector_core::widgets::focus_ring(ui, &resp, 4);
+    hector_core::widgets::focus_ring(ui, &resp, RADIUS_XS);
     if open {
         // Fenêtre courte : la carte (bornée à 58 % de l'écran) garde ses options visibles.
         let max = (ui.ctx().content_rect().height() * 0.2).clamp(120.0, 180.0);

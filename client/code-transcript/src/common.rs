@@ -15,7 +15,7 @@ use hector_code_model::ToolStatus;
 use hector_code_model::format::{
     SavedOutput, format_elapsed, is_doom_loop, limit_lines, parse_cancelled, parse_denied, plural, split_lines, strip_error_tags, truncate,
 };
-use hector_core::icons;
+use hector_core::{icons, motion};
 use hector_core::theme::*;
 use hector_core::widgets::focus_ring;
 
@@ -180,7 +180,7 @@ pub(crate) fn result_details(
     p.galley(rect.min + vec2(COL, 0.0), galley.clone(), tone.color());
     let caret = pos2(rect.left() + COL + galley.size().x + 4.0 + 6.5, rect.top() + 4.0 + 6.5);
     icons::chevron(ui, resp_click.id, caret, 13.0, open, false, MUTED);
-    focus_ring(ui, &resp_click, 4);
+    focus_ring(ui, &resp_click, RADIUS_XS);
     if open {
         ui.add_space(4.0 - ui.spacing().item_spacing.y);
     }
@@ -218,15 +218,15 @@ pub(crate) fn more_button(ui: &mut Ui, id: Id, label: &str, fill: Option<Color32
     if let Some(fill) = fill {
         ui.painter().rect_filled(rect, CornerRadius::ZERO, fill);
     }
-    let hovered = resp.hovered();
-    let color = if hovered { TEXT } else { TEXT_DIM };
-    let galley = ui.fonts_mut(|f| f.layout_no_wrap(label.to_owned(), FontId::proportional(SMALL), *color));
+    let h = motion::hover(ui.ctx(), resp.id, resp.hovered());
+    let color = motion::mix(TEXT_DIM, TEXT, h);
+    let galley = ui.fonts_mut(|f| f.layout_no_wrap(label.to_owned(), FontId::proportional(SMALL), color));
     let pos = pos2(rect.left() + pad_left, rect.center().y - galley.size().y / 2.0);
-    if hovered {
+    if h > 0.0 {
         let y = pos.y + galley.size().y + 0.5;
-        ui.painter().hline(pos.x..=pos.x + galley.size().x, y, Stroke::new(1.0, color));
+        ui.painter().hline(pos.x..=pos.x + galley.size().x, y, Stroke::new(1.0, color.gamma_multiply(h)));
     }
-    ui.painter().galley(pos, galley, *color);
+    ui.painter().galley(pos, galley, color);
     if resp.has_focus() {
         ui.painter().rect_stroke(rect.shrink(1.0), CornerRadius::same(2), Stroke::new(2.0, ACCENT_HOVER), StrokeKind::Inside);
     }
@@ -252,23 +252,20 @@ pub(crate) fn action_button_named(ui: &mut Ui, id: Id, icon: &str, label: Option
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, &name));
     let resp = resp.on_hover_text(tip);
     let resp = if enabled { resp.on_hover_cursor(CursorIcon::PointingHand) } else { resp };
-    let visible = shown || resp.has_focus() || resp.hovered();
-    if visible {
-        let hovered = enabled && resp.hovered();
-        if hovered {
-            ui.painter().rect_filled(rect, CornerRadius::same(6), BG_ELEV);
+    let visible = motion::toward(ui.ctx(), resp.id.with("shown"), shown || resp.has_focus() || resp.hovered(), motion::FAST);
+    if visible > 0.0 {
+        let h = motion::hover(ui.ctx(), resp.id, enabled && resp.hovered());
+        if h > 0.0 {
+            ui.painter().rect_filled(rect, CornerRadius::same(RADIUS_XS), BG_ELEV.gamma_multiply(h));
         }
-        let mut color = if hovered { *TEXT } else { *TEXT_DIM };
-        if !enabled {
-            color = color.gamma_multiply(0.45);
-        }
+        let color = motion::mix(TEXT_DIM, TEXT, h).gamma_multiply(if enabled { visible } else { 0.45 * visible });
         let content = 14.0 + galley.as_ref().map_or(0.0, |g| 5.0 + g.size().x);
         let x = rect.center().x - content / 2.0;
         icons::paint_centered(ui, pos2(x + 7.0, rect.center().y), 14.0, icon, color);
         if let Some(g) = galley {
             ui.painter().galley(pos2(x + 19.0, rect.center().y - g.size().y / 2.0), g, color);
         }
-        focus_ring(ui, &resp, 6);
+        focus_ring(ui, &resp, RADIUS_XS);
     }
     resp
 }
@@ -278,9 +275,9 @@ pub(crate) fn paint_badge(ui: &Ui, left_center: Pos2, text: &str, in_user: bool)
     let galley = ui.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), FontId::proportional(TINY), *TEXT_DIM));
     let rect = Rect::from_min_size(pos2(left_center.x, left_center.y - 9.0), vec2(galley.size().x + 14.0, 18.0));
     if in_user {
-        ui.painter().rect(rect, CornerRadius::same(255), BG_ELEV, Stroke::new(1.0, BORDER), StrokeKind::Inside);
+        ui.painter().rect(rect, CornerRadius::same(RADIUS_XS), BG_ELEV, Stroke::new(1.0, BORDER), StrokeKind::Inside);
     } else {
-        ui.painter().rect_filled(rect, CornerRadius::same(255), BG_ELEV_2);
+        ui.painter().rect_filled(rect, CornerRadius::same(RADIUS_XS), BG_ELEV_2);
     }
     ui.painter().galley(pos2(rect.left() + 7.0, rect.center().y - galley.size().y / 2.0), galley, *TEXT_DIM);
     rect.width()

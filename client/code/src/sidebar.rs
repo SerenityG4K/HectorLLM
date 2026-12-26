@@ -12,7 +12,7 @@ use egui::{Align2, CornerRadius, CursorIcon, Frame, Id, Key, Margin, Rect, Role,
 use hector_code_model::{PendingKind, SessionInfo, path_key};
 use hector_core::motion::{self, Glide};
 use hector_core::theme::*;
-use hector_core::widgets::{Btn, focus_ring};
+use hector_core::widgets::{Btn, focus_ring, selection_shape};
 use hector_core::{Shared, icons};
 use serde_json::{Value, json};
 
@@ -248,6 +248,8 @@ impl SidebarState {
             icons::paint_centered(ui, pos2(rect.left() + 9.0 + 7.0, rect.center().y), 14.0, "search", MUTED);
             let field = Rect::from_min_max(pos2(rect.left() + 9.0 + 14.0 + 6.0, rect.top() + 1.0), pos2(rect.right() - 9.0, rect.bottom() - 1.0));
             let mut child = paint::child(ui, field, egui::Layout::left_to_right(egui::Align::Center));
+            // Le thème impose 30 px aux widgets : le champ prend la hauteur de sa ligne, centrée.
+            child.spacing_mut().interact_size.y = 0.0;
             let edit = TextEdit::singleline(&mut self.filter)
                 .id(id)
                 .frame(Frame::NONE)
@@ -332,11 +334,10 @@ impl SidebarState {
                         ui.set_width(ui.available_width());
                         for s in &g.sessions {
                             // Entrée de la ligne : glissement depuis la gauche, en cascade.
-                            let t = motion::appear(ui.ctx(), Id::unique(("code-row-in", &s.id)), 0.06 + 0.024 * rank.min(16) as f32, 0.45);
+                            let (opacity, slide) = motion::row_in(ui.ctx(), Id::unique(("code-row-in", &s.id)), rank);
                             rank += 1;
-                            let e = motion::ease::emphasized(t);
-                            let ((), painted) = motion::record(ui, (t * 1.6).min(1.0), |ui| self.session_row(ui, s, view, &mut glide, actions));
-                            painted.transform(ui.ctx(), motion::offset(vec2(-14.0 * (1.0 - e), 0.0)));
+                            let ((), painted) = motion::record(ui, opacity, |ui| self.session_row(ui, s, view, &mut glide, actions));
+                            painted.transform(ui.ctx(), motion::offset(slide));
                         }
                     });
                 });
@@ -345,12 +346,7 @@ impl SidebarState {
                 ui.add_space(6.0);
             });
         }
-        glide.finish(ui, |rect, a| {
-            egui::Shape::Vec(vec![
-                egui::epaint::RectShape::filled(rect, CornerRadius::same(RADIUS_SM), ACCENT.gamma_multiply(a)).into(),
-                egui::epaint::RectShape::filled(Rect::from_min_max(pos2(rect.left() + 2.0, rect.top()), rect.max), CornerRadius { nw: 6, sw: 6, ne: RADIUS_SM, se: RADIUS_SM }, SELECTED.gamma_multiply(a)).into(),
-            ])
-        });
+        glide.finish(ui, |rect, a| selection_shape(rect, RADIUS_SM, a));
     }
 
     fn session_row(&mut self, ui: &mut Ui, s: &SessionInfo, view: &SidebarView<'_>, glide: &mut Glide, actions: &mut Vec<SideAction>) {
@@ -366,7 +362,7 @@ impl SidebarState {
         let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
         let hover = ui.rect_contains_pointer(rect);
         let renaming = self.renaming.as_ref().is_some_and(|r| r.id == s.id);
-        // Session ouverte : pastille glissante (barre d'accent à gauche) ; les autres
+        // Session ouverte : pastille glissante (repère d'accent à gauche) ; les autres
         // s'éclairent en fondu au survol.
         if active {
             glide.set_target(rect);
@@ -399,7 +395,7 @@ impl SidebarState {
             color: if s.pinned { *ACCENT } else { MUTED.gamma_multiply(0.7) },
             hover_color: *ACCENT,
             hover_fill: None,
-            radius: 4,
+            radius: RADIUS_XS,
             ..Ghost::new("pin", &pin_label)
         }
         .show_at(ui, pin_rect, Id::unique(("code-pin", &s.id)));
@@ -407,13 +403,13 @@ impl SidebarState {
             actions.push(SideAction::TogglePin(s.id.clone()));
         }
         let ren_label = format!("Renommer « {title} »");
-        let ren = Ghost { tip: Some("Renommer"), icon_size: 14.0, visible: hover && !renaming, hover_color: *ACCENT, hover_fill: None, radius: 4, ..Ghost::new("pencil", &ren_label) }
+        let ren = Ghost { tip: Some("Renommer"), icon_size: 14.0, visible: hover && !renaming, hover_color: *ACCENT, hover_fill: None, radius: RADIUS_XS, ..Ghost::new("pencil", &ren_label) }
             .show_at(ui, ren_rect, Id::unique(("code-rename", &s.id)));
         if ren.clicked() {
             self.start_rename(s);
         }
         let del_label = format!("Supprimer « {title} »");
-        let del = Ghost { tip: Some("Supprimer"), visible: hover && !renaming, hover_color: *DANGER, hover_fill: None, radius: 4, ..Ghost::new("trash", &del_label) }
+        let del = Ghost { tip: Some("Supprimer"), visible: hover && !renaming, hover_color: *DANGER, hover_fill: None, radius: RADIUS_XS, ..Ghost::new("trash", &del_label) }
             .show_at(ui, del_rect, Id::unique(("code-delete", &s.id)));
         if del.clicked() {
             self.renaming = None;
@@ -435,7 +431,7 @@ impl SidebarState {
         if renaming {
             self.rename_field(ui, Rect::from_min_max(text_rect.min, pos2(rect.right() - 6.0, rect.bottom())), actions);
         } else {
-            let lit = motion::toward(ui.ctx(), resp.id.with("lit"), active || hover, 0.16);
+            let lit = motion::toward(ui.ctx(), resp.id.with("lit"), active || hover, motion::FAST);
             let color = motion::mix(TEXT_DIM, TEXT, lit);
             let galley = paint::one_line(ui, title, body(13.5), color, text_rect.width());
             let elided = galley.elided;
@@ -461,10 +457,11 @@ impl SidebarState {
     fn rename_field(&mut self, ui: &mut Ui, rect: Rect, actions: &mut Vec<SideAction>) {
         let Some(r) = self.renaming.as_mut() else { return };
         let field = Rect::from_min_max(pos2(rect.left() - 2.0, rect.center().y - 13.0), pos2(rect.right(), rect.center().y + 13.0));
-        ui.painter().rect(field, CornerRadius::same(6), BG, Stroke::new(1.0, ACCENT), egui::StrokeKind::Inside);
+        ui.painter().rect(field, CornerRadius::same(RADIUS_XS), BG, Stroke::new(1.0, ACCENT), egui::StrokeKind::Inside);
         let id = Id::unique(("code-rename-field", &r.id));
         let edit = TextEdit::singleline(&mut r.draft).id(id).frame(Frame::NONE).font(body(13.5)).text_color(*TEXT).desired_width(field.width() - 12.0).margin(Margin::ZERO).char_limit(200);
         let mut child = paint::child(ui, field.shrink2(vec2(6.0, 3.0)), egui::Layout::left_to_right(egui::Align::Center));
+        child.spacing_mut().interact_size.y = 0.0;
         let resp = child.add(edit).accessible_name("Nouveau titre de la session");
         if r.focus {
             resp.request_focus();
@@ -594,7 +591,7 @@ fn group_head(ui: &mut Ui, g: &Group<'_>, open: bool, status: Option<Status>) ->
     focus_ring(ui, &resp, RADIUS_SM);
     let cy = rect.center().y;
     let mut x = rect.left() + 8.0;
-    let turn = motion::toward(ui.ctx(), resp.id.with("chevron"), open, 0.24);
+    let turn = motion::toward(ui.ctx(), resp.id.with("chevron"), open, motion::BASE);
     icons::paint_rotated(ui, pos2(x + 7.0, cy), 14.0, "chevron-right", TEXT, std::f32::consts::FRAC_PI_2 * turn);
     x += 14.0 + 6.0;
     let icon = if g.scratch { "folder-dashed" } else if open { "folder-open" } else { "folder" };
@@ -643,7 +640,7 @@ fn user_area(ui: &mut Ui, user_name: &str, actions: &mut Vec<SideAction>) {
     let galley = paint::one_line(ui, name, strong(14.0), TEXT, gear_x - 8.0 - 10.0 - x);
     paint::galley_left_center(ui, x, cy, galley, TEXT);
     // L'engrenage fait un sixième de tour au survol.
-    let spin = motion::toward_eased(ui.ctx(), resp.id.with("gear"), resp.hovered(), 0.5, motion::bouncy);
+    let spin = motion::toward_eased(ui.ctx(), resp.id.with("gear"), resp.hovered(), motion::ENTER, motion::firm);
     icons::paint_rotated(ui, pos2(gear_x, cy), 16.0, "settings", motion::mix(MUTED, TEXT, h), std::f32::consts::FRAC_PI_3 * spin);
     focus_ring(ui, &resp, RADIUS_SM);
     if resp.clicked() {

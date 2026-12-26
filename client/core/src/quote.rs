@@ -407,7 +407,7 @@ pub fn card(ui: &mut Ui, id: Id, text: &str, width: f32, style: CardStyle, remov
     let elided = galley.elided;
     let size = vec2(width, galley.size().y + 14.0);
     let t = motion::appear(ui.ctx(), id.with("in"), 0.0, 0.4);
-    let e = motion::ease::spring(t, 0.7);
+    let e = motion::firm(t);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
     let label = format!("Extrait cité : {text}");
     resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, &label));
@@ -425,10 +425,10 @@ pub fn card(ui: &mut Ui, id: Id, text: &str, width: f32, style: CardStyle, remov
             let x = x.on_hover_text("Retirer l’extrait").on_hover_cursor(CursorIcon::PointingHand);
             let h = motion::hover(ui.ctx(), x.id, x.hovered());
             if h > 0.0 {
-                ui.painter().rect_filled(x_rect, CornerRadius::same(4), BG_HOVER.gamma_multiply(h));
+                ui.painter().rect_filled(x_rect, CornerRadius::same(RADIUS_XS), BG_HOVER.gamma_multiply(h));
             }
             icons::paint_centered(ui, x_rect.center(), 12.0, "x", motion::mix(style.text, TEXT, h));
-            crate::widgets::focus_ring(ui, &x, 4);
+            crate::widgets::focus_ring(ui, &x, RADIUS_XS);
             removed = x.clicked();
         }
     });

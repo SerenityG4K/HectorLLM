@@ -6,9 +6,8 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use egui::epaint::text::CharIndex;
 use egui::text::{LayoutJob, TextFormat};
-use egui::{Color32, CursorIcon, FontFamily, FontId, Galley, Label, Rect, Response, Role, Sense, Stroke, Ui, WidgetInfo};
+use egui::{Color32, CursorIcon, FontFamily, FontId, Galley, Response, Role, Sense, Stroke, Ui, WidgetInfo};
 use hector_code_model::format::PathAction;
 use hector_core::theme::*;
 
@@ -147,8 +146,7 @@ pub(crate) fn show_hits(ui: &mut Ui, segs: &[Seg], st: RichStyle) -> (Response, 
                 push(&mut job, t, fmt(base.clone(), *c, st.line_height, st.italic));
             }
             Seg::Code(t) => {
-                let mut f = fmt(mono(12.0), st.color, st.line_height, false);
-                f.background = *BG_ELEV_2;
+                let f = hector_core::widgets::inline_code(fmt(mono(12.0), st.color, st.line_height, false), 12.0);
                 push(&mut job, &format!("\u{2009}{t}\u{2009}"), f);
             }
             Seg::Stat { added, removed } => {
@@ -178,7 +176,7 @@ pub(crate) fn show_hits(ui: &mut Ui, segs: &[Seg], st: RichStyle) -> (Response, 
         }
     }
     let galley: Arc<Galley> = ui.fonts_mut(|f| f.layout_job(job));
-    let resp = ui.add(Label::new(galley.clone()).selectable(true));
+    let resp = hector_core::widgets::text_with_code(ui, galley.clone(), |l| l.selectable(true));
     let mut clicked = None;
     let mut now_hovered = None;
     for (i, link) in links.iter().enumerate() {
@@ -216,19 +214,4 @@ pub(crate) fn show_hits(ui: &mut Ui, segs: &[Seg], st: RichStyle) -> (Response, 
     (resp, clicked)
 }
 
-/// Rectangles (relatifs au texte) couverts par une plage de caractères.
-pub(crate) fn range_rects(galley: &Galley, range: &Range<usize>) -> Vec<Rect> {
-    let mut out = Vec::new();
-    let mut start = 0usize;
-    for row in &galley.rows {
-        let n = row.char_count_excluding_newline().0;
-        let (a, b) = (range.start.max(start), range.end.min(start + n));
-        if a < b {
-            let x0 = row.pos.x + row.x_offset(CharIndex(a - start));
-            let x1 = row.pos.x + row.x_offset(CharIndex(b - start));
-            out.push(Rect::from_x_y_ranges(x0..=x1, row.min_y()..=row.max_y()));
-        }
-        start += row.char_count_including_newline().0;
-    }
-    out
-}
+pub(crate) use hector_core::widgets::range_rects;

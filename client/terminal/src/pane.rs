@@ -10,9 +10,9 @@
 
 use egui::text::{LayoutJob, TextFormat, TextWrapping};
 use egui::{Align, CornerRadius, CursorIcon, Frame, Id, Key, Layout, Margin, Rect, Role, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2};
-use hector_core::icons;
+use hector_core::{icons, motion};
 use hector_core::theme::*;
-use hector_core::widgets::{self, Btn, IconBtn, focus_ring, popup_frame};
+use hector_core::widgets::{self, Btn, IconBtn, focus_ring, popup_frame, raised_shape};
 
 use crate::proto::TermInfo;
 use crate::{PaneOut, PaneState, TerminalPanel, view};
@@ -172,7 +172,7 @@ fn tab_strip(p: &mut TerminalPanel, ui: &mut Ui, rect: Rect) -> bool {
             let menu = IconBtn::new("chevron-down", "Choisir le shell du nouveau terminal").size(22.0, 13.0).enabled(ready && !p.shells().is_empty()).show(ui);
             let shells = p.shells().to_vec();
             let default = p.default_shell().map(str::to_owned);
-            egui::Popup::menu(&menu).width(230.0).frame(popup_frame()).show(|ui| {
+            egui::Popup::menu(&menu).width(256.0).frame(popup_frame()).show(|ui| {
                 for s in &shells {
                     let label = if default.as_deref() == Some(s.id.as_str()) { format!("{} (par défaut)", s.label) } else { s.label.clone() };
                     if widgets::menu_item(ui, Some("terminal"), &label, false).on_hover_text(&s.path).clicked() {
@@ -232,10 +232,14 @@ fn tab(ui: &mut Ui, p: &mut TerminalPanel, t: &TermInfo, active: bool, model: bo
     let resp = resp.on_hover_text(tip).on_hover_cursor(CursorIcon::PointingHand);
     let hovered = resp.hovered();
     let painter = ui.painter().clone();
-    if active {
-        painter.rect(rect, CornerRadius::same(RADIUS_SM), *SELECTED, Stroke::new(1.0, BORDER), StrokeKind::Inside);
-    } else if hovered {
-        painter.rect_filled(rect, CornerRadius::same(RADIUS_SM), *BG_ELEV_2);
+    // L'onglet ouvert est posé sur la bande ; les autres s'éclairent au survol.
+    let h = motion::hover(ui.ctx(), resp.id, hovered && !active);
+    if h > 0.0 {
+        painter.rect_filled(rect, CornerRadius::same(RADIUS_SM), BG_ELEV_2.gamma_multiply(h));
+    }
+    let on = motion::toward(ui.ctx(), resp.id.with("active"), active, motion::BASE);
+    if on > 0.0 {
+        painter.add(raised_shape(rect, RADIUS_SM, *RAISED, Elevation::Resting, on));
     }
     let cy = rect.center().y;
     // Point d'état : commande en cours (accent ; pulse quand le modèle agit), shell
@@ -265,7 +269,7 @@ fn tab(ui: &mut Ui, p: &mut TerminalPanel, t: &TermInfo, active: bool, model: bo
             .id(rename_id())
             .font(body(13.0))
             .text_color(*TEXT)
-            .frame(Frame::new().fill(*FIELD_BG).corner_radius(4).inner_margin(Margin::symmetric(4, 2)))
+            .frame(Frame::new().fill(*FIELD_BG).corner_radius(RADIUS_XS).inner_margin(Margin::symmetric(4, 2)))
             .desired_width(field.width() - 8.0);
         let er = child.add(edit).accessible_name("Nom du terminal");
         if r.focus {
@@ -301,12 +305,13 @@ fn tab(ui: &mut Ui, p: &mut TerminalPanel, t: &TermInfo, active: bool, model: bo
     cr.widget_info(|| WidgetInfo::labeled(Role::Button, true, &label));
     let cr = cr.on_hover_text("Fermer le terminal").on_hover_cursor(CursorIcon::PointingHand);
     if show_close || cr.has_focus() {
-        if cr.hovered() {
-            painter.rect_filled(close_rect, CornerRadius::same(5), *BG_HOVER);
+        let h = motion::hover(ui.ctx(), cr.id, cr.hovered());
+        if h > 0.0 {
+            painter.rect_filled(close_rect, CornerRadius::same(RADIUS_XS), BG_HOVER.gamma_multiply(h));
         }
-        icons::paint_centered(ui, close_rect.center(), 12.0, "x", hector_core::motion::mix(TEXT_DIM, TEXT, hector_core::motion::hover(ui.ctx(), cr.id, cr.hovered())));
+        icons::paint_centered(ui, close_rect.center(), 12.0, "x", motion::mix(TEXT_DIM, TEXT, h));
     }
-    focus_ring(ui, &cr, 5);
+    focus_ring(ui, &cr, RADIUS_XS);
     if cr.clicked() || resp.middle_clicked() {
         return TabAct::Close;
     }
@@ -334,7 +339,7 @@ fn activity_pill(p: &TerminalPanel, ui: &mut Ui, strip: Rect, tab: &str, label: 
     let w = g.size().x + 34.0;
     let rect = Rect::from_min_size(pos2(strip.right() - 4.0 - w, strip.center().y - 13.0), vec2(w, 26.0));
     let painter = ui.painter();
-    painter.rect(rect, CornerRadius::same(255), ACCENT.gamma_multiply(0.24), Stroke::new(1.0, ACCENT), StrokeKind::Inside);
+    painter.rect(rect, CornerRadius::same(RADIUS_SM), ACCENT.gamma_multiply(0.24), Stroke::new(1.0, ACCENT), StrokeKind::Inside);
     painter.circle_filled(pos2(rect.left() + 14.0, rect.center().y), 4.0, ACCENT_HOVER.gamma_multiply(pulse(ui)));
     ui.painter().galley(pos2(rect.left() + 24.0, rect.center().y - g.size().y / 2.0), g.clone(), *ON_ACCENT_SOFT);
     let resp = ui.interact(rect, Id::unique("terminal-activity"), Sense::hover());

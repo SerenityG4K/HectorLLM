@@ -16,11 +16,11 @@
 use std::path::PathBuf;
 
 use egui::text::{CCursor, CCursorRange};
-use egui::{CornerRadius, CursorIcon, Frame, Id, Key, KeyboardShortcut, Margin, Modifiers, Rect, Role, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui, WidgetInfo, pos2, vec2};
+use egui::{Align, CornerRadius, CursorIcon, Frame, Id, Key, KeyboardShortcut, Layout, Margin, Modifiers, Rect, Role, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui, Vec2, WidgetInfo, pos2, vec2};
 use hector_core::mention_picker::Picker;
 use hector_core::mentions::{self, Mention, SearchOpts};
 use hector_core::theme::*;
-use hector_core::widgets::focus_ring;
+use hector_core::widgets::{self, IconBtn, focus_ring};
 use hector_core::{Api, Task, icons, motion, native, task};
 
 use crate::images::{self, ImageCache};
@@ -124,147 +124,170 @@ pub fn can_send(disabled: bool, text: &str, attachments: usize, preparing: usize
     !disabled && preparing == 0 && (!text.trim().is_empty() || attachments > 0)
 }
 
-const H: f32 = 44.0;
+/// Place au plus de la zone de texte avant défilement.
+const MAX_HEIGHT: f32 = 200.0;
 
 impl Composer {
-    /// `tools` dessine le menu rapide des outils (au-dessus), `footer` la rangée du modèle,
-    /// du raisonnement et de la jauge (sous la saisie) ; `api` sert à la recherche des
-    /// mentions « @ ».
+    /// La saisie est une carte posée sur le fond, à la largeur des messages : pièces jointes
+    /// et extraits, texte, puis ses boutons. Au-dessus, les messages en file ; dessous,
+    /// `footer` (modèle, raisonnement et jauge). `tools` dessine le menu rapide des outils,
+    /// à côté du trombone ; `api` sert à la recherche des mentions « @ ».
     #[allow(clippy::too_many_arguments)]
     pub fn show(&mut self, ui: &mut Ui, disabled: bool, streaming: bool, queue: &[Queued], tools: impl FnOnce(&mut Ui), footer: impl FnOnce(&mut Ui), cache: &mut ImageCache, api: &Api) -> Out {
         let mut out = Out::default();
         let attach_enabled = !disabled && !streaming;
         self.poll(ui.ctx(), api);
         self.incoming(ui, api, attach_enabled);
-        ui.spacing_mut().item_spacing = vec2(10.0, 0.0);
-        // Outils.
-        Frame::new().inner_margin(Margin { left: 24, right: 24, top: 8, bottom: 0 }).show(ui, tools);
-        // Messages en attente de la fin de la réponse.
-        if !queue.is_empty() {
-            Frame::new().inner_margin(Margin { left: 24, right: 24, top: 10, bottom: 0 }).show(ui, |ui| queue_row(ui, queue, &mut out));
-        }
-        // Pièces jointes : miniatures des images, puces des fichiers (prêts, en cours, refusés).
-        if !self.attachments.is_empty() || !self.pending.is_empty() || !self.failed.is_empty() {
-            Frame::new().inner_margin(Margin { left: 24, right: 24, top: 10, bottom: 0 }).show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-                    let mut remove = None;
-                    for (i, a) in self.attachments.iter().enumerate() {
-                        let gone = pop_in(ui, Id::unique(("attach-in", &a.name, &a.upload, a.data_url.len())), |ui| {
-                            if a.is_file() {
-                                chips::show(ui, ("ready", i, &a.upload), chips::icon_for(a), &a.name, &a.summary(), chips::State::Ready, true, false).remove
-                            } else {
-                                thumb(ui, a, cache, i)
-                            }
-                        });
-                        if gone {
-                            remove = Some(i);
-                        }
-                    }
-                    if let Some(i) = remove {
-                        let a = self.attachments.remove(i);
-                        // Fichier déjà reçu par le serveur : il n'attend plus rien.
-                        if !a.upload.is_empty() {
-                            let api = api.clone();
-                            drop(Task::spawn(ui.ctx(), move || files::discard(&api, &a)));
-                        }
-                    }
-                    for p in &self.pending {
-                        pop_in(ui, Id::unique(("pending-in", p.key)), |ui| {
-                            chips::show(ui, ("pending", p.key), "file", &p.name, "", chips::State::Sending, false, false);
-                        });
-                    }
-                    let mut dismiss = None;
-                    for f in &self.failed {
-                        if chips::show(ui, ("failed", f.key), "file", &f.name, "", chips::State::Failed(&f.error), true, false).remove {
-                            dismiss = Some(f.key);
-                        }
-                    }
-                    if let Some(key) = dismiss {
-                        self.failed.retain(|f| f.key != key);
-                    }
-                });
-            });
-        }
-        // Extraits joints comme contexte, alignés sur le champ de saisie.
-        if !self.quotes.is_empty() {
-            Frame::new().inner_margin(Margin { left: 24 + H as i8 + 10, right: 24, top: 10, bottom: 0 }).show(ui, |ui| {
-                ui.spacing_mut().item_spacing = vec2(0.0, 6.0);
-                let width = ui.available_width().min(720.0);
-                let mut remove = None;
-                for (i, q) in self.quotes.iter().enumerate() {
-                    if hector_core::quote::card(ui, Id::unique(("chat-quote", q)), q, width, hector_core::quote::CardStyle::composer(), true) {
-                        remove = Some(i);
-                    }
+        let avail = ui.available_width();
+        let col = (avail - 48.0).clamp(200.0, READING_WIDTH);
+        ui.spacing_mut().item_spacing = Vec2::ZERO;
+        ui.add_space(4.0);
+        ui.horizontal_top(|ui| {
+            ui.add_space(((avail - col) / 2.0).max(0.0));
+            ui.vertical(|ui| {
+                ui.set_width(col);
+                // Messages en attente de la fin de la réponse.
+                if !queue.is_empty() {
+                    queue_row(ui, queue, &mut out);
+                    ui.add_space(8.0);
                 }
-                if let Some(i) = remove {
-                    self.quotes.remove(i);
-                    self.focus = true;
-                }
-            });
-        }
-        // Ligne de saisie : boutons alignés en bas du champ (CSS align-items: flex-end).
-        Frame::new().inner_margin(Margin { left: 24, right: 24, top: 10, bottom: 8 }).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            let height_id = Id::unique("chat-composer-height");
-            let row_h = ui.data(|d| d.get_temp::<f32>(height_id)).unwrap_or(H).max(H);
-            // Pendant la réponse : « Stop » à gauche du bouton principal, qui met en file.
-            let main_label = if streaming { "Mettre en file" } else { "Envoyer" };
-            let main_w = button_width(ui, main_label);
-            let stop_w = if streaming { button_width(ui, "Stop") } else { 0.0 };
-            let btn_w = main_w + if streaming { stop_w + 10.0 } else { 0.0 };
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = 10.0;
-                ui.vertical(|ui| {
-                    ui.add_space(row_h - H);
-                    if attach_button(ui, attach_enabled && self.picking.is_none()).clicked() {
-                        self.picking = Some(native::pick_files(ui.ctx(), "Joindre des fichiers", &[]));
-                    }
-                });
-                let field_w = (ui.available_width() - btn_w - 10.0).max(80.0);
-                let dragging = attach_enabled && ui.input(|i| !i.raw.hovered_files.is_empty());
-                let inner = ui.vertical(|ui| self.field(ui, field_w, disabled, streaming, dragging));
-                let (submit, field_rect) = inner.inner;
-                if !disabled {
-                    // Chemins de cette machine : le fichier mentionné part avec le message.
-                    let opts = SearchOpts { kinds: mentions::SERVER_KINDS_NO_PATH, session_id: None, skip_relative_paths: false, windows: hector_core::desktop::available(), local_paths: true };
-                    if self.picker.show(ui, field_rect, &mut self.text, api, &opts) {
-                        ui.memory_mut(|m| m.request_focus(input_id()));
-                    }
-                }
-                ui.data_mut(|d| d.insert_temp(height_id, inner.response.rect.height()));
-                let ok = can_send(disabled, &self.text, self.attachments.len(), self.pending.len());
-                ui.vertical(|ui| {
-                    ui.add_space(row_h - H);
-                    let mut go = submit && ok;
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 10.0;
-                        if streaming && action_button(ui, "Stop", "stop", true, true, stop_w).clicked() {
-                            out.stop = true;
-                        }
-                        let icon = if streaming { "clock" } else { "send" };
-                        if action_button(ui, main_label, icon, false, ok, main_w).clicked() {
-                            go = true;
-                        }
-                    });
-                    if go {
-                        let text = std::mem::take(&mut self.text);
-                        out.mentions = self.picker.take(&text);
-                        // Extraits joints : en citations en tête du message.
-                        let text = hector_core::quote::compose(&std::mem::take(&mut self.quotes), &text);
-                        out.send = Some((text, std::mem::take(&mut self.attachments)));
-                        // Les fichiers refusés ne partent pas : leurs puces s'en vont avec l'envoi.
-                        self.failed.clear();
-                    }
-                });
+                self.card(ui, disabled, streaming, attach_enabled, tools, cache, api, &mut out);
+                ui.add_space(8.0);
+                // Modèle, raisonnement et jauge de contexte.
+                footer(ui);
             });
         });
-        // Modèle, raisonnement et jauge de contexte.
-        Frame::new().inner_margin(Margin { left: 24, right: 24, top: 0, bottom: 12 }).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            footer(ui);
-        });
+        ui.add_space(12.0);
         out
+    }
+
+    /// La carte de saisie.
+    #[allow(clippy::too_many_arguments)]
+    fn card(&mut self, ui: &mut Ui, disabled: bool, streaming: bool, attach_enabled: bool, tools: impl FnOnce(&mut Ui), cache: &mut ImageCache, api: &Api, out: &mut Out) {
+        let id = input_id();
+        let focused = self.take_focus(ui, disabled);
+        let dragging = attach_enabled && ui.input(|i| !i.raw.hovered_files.is_empty());
+        // Au focus, ou quand des fichiers survolent la fenêtre, le bord s'allume et la carte
+        // se soulève un peu.
+        let lit = motion::toward(ui.ctx(), id.with("lit"), (focused && !disabled) || dragging, motion::BASE);
+        let width = ui.available_width();
+        let frame = Frame::new()
+            .fill(*INPUT_BG)
+            .stroke(Stroke::new(1.0, BORDER))
+            .corner_radius(RADIUS)
+            .inner_margin(Margin { left: 8, right: 8, top: 11, bottom: 8 })
+            .shadow(Elevation::lifted(lit))
+            .multiply_with_opacity(if disabled { 0.6 } else { 1.0 });
+        let mut go = false;
+        let shown = frame.show(ui, |ui| {
+            ui.set_width(width - 18.0);
+            let pad = Margin { left: 6, right: 6, top: 0, bottom: 10 };
+            if !self.attachments.is_empty() || !self.pending.is_empty() || !self.failed.is_empty() {
+                Frame::new().inner_margin(pad).show(ui, |ui| self.attached(ui, cache, api));
+            }
+            if !self.quotes.is_empty() {
+                Frame::new().inner_margin(pad).show(ui, |ui| self.quoted(ui));
+            }
+            let submit = Frame::new().inner_margin(Margin::symmetric(6, 0)).show(ui, |ui| self.field(ui, disabled, streaming, dragging)).inner;
+            ui.add_space(9.0);
+            let ok = can_send(disabled, &self.text, self.attachments.len(), self.pending.len());
+            go = submit && ok;
+            ui.allocate_ui_with_layout(vec2(ui.available_width(), widgets::SEND_SIZE.y), Layout::left_to_right(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                let tip = "Joindre des fichiers : documents, tableurs, présentations, code, images… (ou glissez-les sur la fenêtre)";
+                if IconBtn::new("paperclip", tip).label("Joindre des fichiers").size(30.0, 17.0).enabled(attach_enabled && self.picking.is_none()).show(ui).clicked() {
+                    self.picking = Some(native::pick_files(ui.ctx(), "Joindre des fichiers", &[]));
+                }
+                tools(ui);
+                // Pendant la réponse : « Stop », et le bouton principal met en file.
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let (icon, label, tip) = if streaming { ("clock", "Mettre en file", "Mettre en file (envoyé à la fin de la réponse)") } else { ("send", "Envoyer", "Envoyer (Entrée)") };
+                    if widgets::send_button(ui, icon, label, tip, ok).clicked() {
+                        go = true;
+                    }
+                    if streaming && widgets::stop_button(ui, "Arrêter la réponse").clicked() {
+                        out.stop = true;
+                    }
+                });
+            });
+        });
+        let rect = shown.response.rect;
+        widgets::focus_glow(ui, rect, RADIUS, id, (focused && !disabled) || dragging);
+        if !disabled {
+            // Chemins de cette machine : le fichier mentionné part avec le message.
+            let opts = SearchOpts { kinds: mentions::SERVER_KINDS_NO_PATH, session_id: None, skip_relative_paths: false, windows: hector_core::desktop::available(), local_paths: true };
+            if self.picker.show(ui, rect, &mut self.text, api, &opts) {
+                ui.memory_mut(|m| m.request_focus(id));
+            }
+        }
+        if go {
+            let text = std::mem::take(&mut self.text);
+            out.mentions = self.picker.take(&text);
+            // Extraits joints : en citations en tête du message.
+            let text = hector_core::quote::compose(&std::mem::take(&mut self.quotes), &text);
+            out.send = Some((text, std::mem::take(&mut self.attachments)));
+            // Les fichiers refusés ne partent pas : leurs puces s'en vont avec l'envoi.
+            self.failed.clear();
+        }
+    }
+
+    /// Pièces jointes : miniatures des images, puces des fichiers (prêts, en cours, refusés).
+    fn attached(&mut self, ui: &mut Ui, cache: &mut ImageCache, api: &Api) {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+            let mut remove = None;
+            for (i, a) in self.attachments.iter().enumerate() {
+                let gone = pop_in(ui, Id::unique(("attach-in", &a.name, &a.upload, a.data_url.len())), |ui| {
+                    if a.is_file() {
+                        chips::show(ui, ("ready", i, &a.upload), chips::icon_for(a), &a.name, &a.summary(), chips::State::Ready, true, false).remove
+                    } else {
+                        thumb(ui, a, cache, i)
+                    }
+                });
+                if gone {
+                    remove = Some(i);
+                }
+            }
+            if let Some(i) = remove {
+                let a = self.attachments.remove(i);
+                // Fichier déjà reçu par le serveur : il n'attend plus rien.
+                if !a.upload.is_empty() {
+                    let api = api.clone();
+                    drop(Task::spawn(ui.ctx(), move || files::discard(&api, &a)));
+                }
+            }
+            for p in &self.pending {
+                pop_in(ui, Id::unique(("pending-in", p.key)), |ui| {
+                    chips::show(ui, ("pending", p.key), "file", &p.name, "", chips::State::Sending, false, false);
+                });
+            }
+            let mut dismiss = None;
+            for f in &self.failed {
+                if chips::show(ui, ("failed", f.key), "file", &f.name, "", chips::State::Failed(&f.error), true, false).remove {
+                    dismiss = Some(f.key);
+                }
+            }
+            if let Some(key) = dismiss {
+                self.failed.retain(|f| f.key != key);
+            }
+        });
+    }
+
+    /// Extraits joints comme contexte.
+    fn quoted(&mut self, ui: &mut Ui) {
+        ui.spacing_mut().item_spacing = vec2(0.0, 6.0);
+        let width = ui.available_width();
+        let mut remove = None;
+        for (i, q) in self.quotes.iter().enumerate() {
+            if hector_core::quote::card(ui, Id::unique(("chat-quote", q)), q, width, hector_core::quote::CardStyle::composer(), true) {
+                remove = Some(i);
+            }
+        }
+        if let Some(i) = remove {
+            self.quotes.remove(i);
+            self.focus = true;
+        }
     }
 
     /// Relève le sélecteur de fichiers et les pièces jointes en préparation.
@@ -346,9 +369,9 @@ impl Composer {
         }
     }
 
-    /// Champ de texte ; renvoie vrai si Entrée (sans Maj) a été pressée, et son cadre.
-    /// `dragging` : des fichiers survolent la fenêtre (bordure d'accent, invitation à déposer).
-    fn field(&mut self, ui: &mut Ui, width: f32, disabled: bool, streaming: bool, dragging: bool) -> (bool, Rect) {
+    /// Avant de dessiner la zone de texte : touches du menu « @ », focus et curseur demandés.
+    /// Vrai si la zone a le focus.
+    fn take_focus(&mut self, ui: &mut Ui, disabled: bool) -> bool {
         let id = input_id();
         let focused = ui.memory(|m| m.has_focus(id));
         // Menu « @ » ouvert : il prend ↑ ↓ Entrée Tab Échap avant la zone de texte.
@@ -366,49 +389,42 @@ impl Composer {
                 st.store(ui.ctx(), id);
             }
         }
-        let focused = focused || ui.memory(|m| m.has_focus(id));
-        // Le bord s'allume en douceur au focus ; un halo d'accent s'étend autour.
-        let f = motion::toward(ui.ctx(), id.with("focus"), focused && !disabled, 0.24);
-        let d = motion::toward(ui.ctx(), id.with("drag"), dragging, 0.2);
-        let stroke = motion::mix(motion::mix(BORDER, ACCENT, f), ACCENT_HOVER, d);
+        focused || ui.memory(|m| m.has_focus(id))
+    }
+
+    /// Zone de texte ; renvoie vrai si Entrée (sans Maj) a été pressée. `dragging` : des
+    /// fichiers survolent la fenêtre (invitation à déposer).
+    fn field(&mut self, ui: &mut Ui, disabled: bool, streaming: bool, dragging: bool) -> bool {
+        let id = input_id();
+        let width = ui.available_width();
         let mut enter = false;
-        let fill = if disabled { FIELD_BG.gamma_multiply(0.6) } else { *FIELD_BG };
-        let frame = Frame::new().fill(fill).stroke(Stroke::new(1.0, stroke)).corner_radius(RADIUS).inner_margin(Margin::symmetric(14, 11)).show(ui, |ui| {
-            ui.set_width(width - 30.0);
-            ui.set_min_height(H - 24.0);
-            ScrollArea::vertical().id_salt("chat-composer-scroll").max_height(200.0 - 24.0).stick_to_bottom(true).auto_shrink([false, true]).show(ui, |ui| {
-                let hint = match (disabled, streaming) {
-                    (true, _) => PLACEHOLDER_DISABLED,
-                    (false, true) => PLACEHOLDER_QUEUE,
-                    (false, false) if dragging => PLACEHOLDER_DROP,
-                    (false, false) => PLACEHOLDER,
-                };
-                let resp = ui.add(
-                    TextEdit::multiline(&mut self.text)
-                        .id(id)
-                        .frame(Frame::NONE)
-                        .font(body(BODY_SIZE))
-                        .text_color(*TEXT)
-                        .hint_text(egui::RichText::new(hint).color(MUTED))
-                        .desired_rows(1)
-                        .desired_width(width - 30.0)
-                        .interactive(!disabled)
-                        .margin(Margin::ZERO)
-                        .return_key(KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter)),
-                );
-                let resp = resp.accessible_name("Votre message");
-                if resp.has_focus() && ui.input(|i| i.key_pressed(Key::Enter) && !i.modifiers.shift) {
-                    enter = true;
-                }
-                self.picker.after_edit(ui, id, &self.text, resp.changed() || resp.clicked());
-            });
+        ScrollArea::vertical().id_salt("chat-composer-scroll").max_height(MAX_HEIGHT).stick_to_bottom(true).auto_shrink([false, true]).show(ui, |ui| {
+            let hint = match (disabled, streaming) {
+                (true, _) => PLACEHOLDER_DISABLED,
+                (false, true) => PLACEHOLDER_QUEUE,
+                (false, false) if dragging => PLACEHOLDER_DROP,
+                (false, false) => PLACEHOLDER,
+            };
+            let resp = ui.add(
+                TextEdit::multiline(&mut self.text)
+                    .id(id)
+                    .frame(Frame::NONE)
+                    .font(body(BODY_SIZE))
+                    .text_color(*TEXT)
+                    .hint_text(egui::RichText::new(hint).color(MUTED))
+                    .desired_rows(1)
+                    .desired_width(width)
+                    .interactive(!disabled)
+                    .margin(Margin::ZERO)
+                    .return_key(KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter)),
+            );
+            let resp = resp.accessible_name("Votre message");
+            if resp.has_focus() && ui.input(|i| i.key_pressed(Key::Enter) && !i.modifiers.shift) {
+                enter = true;
+            }
+            self.picker.after_edit(ui, id, &self.text, resp.changed() || resp.clicked());
         });
-        let glow = f.max(d);
-        if glow > 0.0 {
-            let spread = 1.0 + 3.0 * motion::ease::out_back(glow, 1.4);
-            ui.painter().rect_stroke(frame.response.rect.expand(spread / 2.0), CornerRadius::same(RADIUS + 2), Stroke::new(spread, ACCENT.gamma_multiply(0.18 * glow)), StrokeKind::Outside);
-        }
-        (enter, frame.response.rect)
+        enter
     }
 }
 
@@ -427,7 +443,7 @@ fn queue_row(ui: &mut Ui, queue: &[Queued], out: &mut Out) {
         resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, label));
         paint::galley_left_center(ui, r.left(), r.center().y, g, TEXT_DIM);
         for q in queue {
-            // Chaque message mis en file éclot à sa place.
+            // Chaque message mis en file se pose à sa place.
             pop_in(ui, Id::unique(("chat-queue-in", &q.id)), |ui| {
                 let text = queue_label(&q.out.text, &q.out.attachments);
                 let g = paint::one_line(ui, &text, body(12.0), TEXT, 320.0);
@@ -435,20 +451,20 @@ fn queue_row(ui: &mut Ui, queue: &[Queued], out: &mut Out) {
                 let (rect, resp) = ui.allocate_exact_size(vec2(9.0 + gw + 5.0 + 16.0 + 2.0 + 16.0 + 5.0, 22.0), Sense::hover());
                 resp.widget_info(|| WidgetInfo::labeled(Role::ListItem, true, &text));
                 resp.on_hover_text(&q.out.text);
-                ui.painter().rect_filled(rect, CornerRadius::same(255), BG_ELEV);
-                hector_core::widgets::dashed_round_rect(ui, rect, 11.0, Stroke::new(1.0, MUTED));
+                ui.painter().rect_filled(rect, CornerRadius::same(RADIUS_XS), BG_ELEV);
+                widgets::dashed_round_rect(ui, rect, RADIUS_XS as f32, Stroke::new(1.0, MUTED));
                 paint::galley_left_center(ui, rect.left() + 9.0, rect.center().y, g, TEXT);
                 let x = rect.left() + 9.0 + gw + 5.0;
                 let send_at = Rect::from_center_size(pos2(x + 8.0, rect.center().y), vec2(16.0, 16.0));
                 let tip = "Envoyer maintenant (sans attendre la fin de la réponse)";
-                let send = paint::Ghost { icon_size: 12.0, hover_color: *ACCENT, radius: 8, tip: Some(tip), ..paint::Ghost::new("send", "Envoyer maintenant") }
+                let send = paint::Ghost { icon_size: 12.0, hover_color: *ACCENT, radius: RADIUS_SM, tip: Some(tip), ..paint::Ghost::new("send", "Envoyer maintenant") }
                     .show_at(ui, send_at, Id::unique(("chat-queue-push", &q.id)));
                 if send.clicked() {
                     out.push_queued = Some(q.id.clone());
                 }
                 let rm_at = Rect::from_center_size(pos2(x + 26.0, rect.center().y), vec2(16.0, 16.0));
                 let rm_tip = "Retirer de la file (le texte revient dans la saisie)";
-                let rm = paint::Ghost { icon_size: 12.0, hover_color: *DANGER, radius: 8, tip: Some(rm_tip), ..paint::Ghost::new("x", "Retirer de la file") }
+                let rm = paint::Ghost { icon_size: 12.0, hover_color: *DANGER, radius: RADIUS_SM, tip: Some(rm_tip), ..paint::Ghost::new("x", "Retirer de la file") }
                     .show_at(ui, rm_at, Id::unique(("chat-queue-remove", &q.id)));
                 if rm.clicked() {
                     out.remove_queued = Some(q.id.clone());
@@ -478,70 +494,17 @@ fn queue_label(text: &str, attachments: &[Attachment]) -> String {
     if line.chars().count() > 60 { format!("{cut}…") } else { cut }
 }
 
-fn button_width(ui: &Ui, label: &str) -> f32 {
-    let g = ui.fonts_mut(|f| f.layout_no_wrap(label.to_owned(), strong(14.0), *TEXT));
-    g.size().x + 16.0 + 6.0 + 44.0
-}
-
-/// « Envoyer » (principal) ou « Stop » (contour rouge), hauts de 44 px.
-fn action_button(ui: &mut Ui, label: &str, icon: &str, stop: bool, enabled: bool, width: f32) -> egui::Response {
-    let sense = if enabled { Sense::click() } else { Sense::hover() };
-    let (rect, resp) = ui.allocate_exact_size(vec2(width, H), sense);
-    resp.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, label));
-    let resp = if enabled { resp.on_hover_cursor(CursorIcon::PointingHand) } else { resp };
-    let ctx = ui.ctx().clone();
-    // Survol et activation en fondu, appui qui enfonce le bouton, icône qui éclot quand
-    // elle change (« Envoyer » ↔ « Mettre en file »).
-    let h = motion::hover(&ctx, resp.id, enabled && resp.hovered());
-    let pressed = motion::press(&ctx, resp.id, enabled && resp.is_pointer_button_down_on());
-    let alpha = motion::lerp(0.45, 1.0, motion::toward(&ctx, resp.id.with("enabled"), enabled, 0.2));
-    let (fill, fg, stroke) = if stop {
-        (DANGER.gamma_multiply(0.1 * h), *DANGER, Stroke::new(1.0, DANGER))
-    } else {
-        (motion::mix(ACCENT, ACCENT_HOVER, h), *ON_ACCENT, Stroke::NONE)
-    };
-    let ((), painted) = motion::record(ui, 1.0, |ui| {
-        ui.painter().rect(rect, CornerRadius::same(RADIUS_SM), fill.gamma_multiply(alpha), stroke, StrokeKind::Inside);
-        let g = ui.fonts_mut(|f| f.layout_no_wrap(label.to_owned(), strong(14.0), fg));
-        let content = 16.0 + 6.0 + g.size().x;
-        let x = rect.center().x - content / 2.0;
-        let k = motion::ease::spring(motion::appear(&ctx, Id::unique(("composer-icon", label, icon)), 0.0, 0.5), 0.55);
-        icons::paint_centered(ui, pos2(x + 8.0, rect.center().y), 16.0 * motion::lerp(0.4, 1.0, k), icon, fg.gamma_multiply(alpha));
-        ui.painter().galley(pos2(x + 22.0, rect.center().y - g.size().y / 2.0), g, fg.gamma_multiply(alpha));
-    });
-    if pressed > 0.0 {
-        painted.transform(&ctx, motion::scale_about(rect.center(), 1.0 - 0.05 * pressed));
-    }
-    focus_ring(ui, &resp, RADIUS_SM);
-    resp
-}
-
-fn attach_button(ui: &mut Ui, enabled: bool) -> egui::Response {
-    let sense = if enabled { Sense::click() } else { Sense::hover() };
-    let (rect, resp) = ui.allocate_exact_size(vec2(H, H), sense);
-    resp.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, "Joindre des fichiers"));
-    let resp = resp.on_hover_text("Joindre des fichiers : documents, tableurs, présentations, code, images… (ou glissez-les sur la fenêtre)");
-    let resp = if enabled { resp.on_hover_cursor(CursorIcon::PointingHand) } else { resp };
-    let alpha = if enabled { 1.0 } else { 0.45 };
-    let h = motion::hover(ui.ctx(), resp.id, enabled && resp.hovered());
-    ui.painter().rect(rect, CornerRadius::same(RADIUS_SM), BG_ELEV_2.gamma_multiply(h), Stroke::new(1.0, BORDER.gamma_multiply(alpha)), StrokeKind::Inside);
-    // Le trombone se penche un peu au survol.
-    icons::paint_rotated(ui, rect.center(), 18.0, "paperclip", TEXT.gamma_multiply(alpha), -0.25 * motion::ease::out_back(h, 2.0));
-    focus_ring(ui, &resp, RADIUS_SM);
-    resp
-}
-
-/// Élément qui éclot à son arrivée (pièce jointe, message en file) : il grandit sur un
-/// ressort depuis son centre, en fondu.
+/// Élément qui se pose à son arrivée (pièce jointe, message en file) : il grandit un peu
+/// depuis son centre, en fondu.
 fn pop_in<R>(ui: &mut Ui, id: Id, add: impl FnOnce(&mut Ui) -> R) -> R {
-    let t = motion::appear(ui.ctx(), id, 0.0, 0.5);
+    let t = motion::appear(ui.ctx(), id, 0.0, motion::BASE);
     if t >= 1.0 {
         return add(ui);
     }
-    let e = motion::ease::spring(t, 0.62);
+    let e = motion::firm(t);
     let (r, painted) = motion::record(ui, (t * 2.5).min(1.0), add);
     let center = painted.bounds(ui.ctx()).center();
-    painted.transform(ui.ctx(), motion::scale_about(center, motion::lerp(0.7, 1.0, e)));
+    painted.transform(ui.ctx(), motion::scale_about(center, motion::lerp(0.88, 1.0, e)));
     r
 }
 
@@ -549,11 +512,11 @@ fn pop_in<R>(ui: &mut Ui, id: Id, add: impl FnOnce(&mut Ui) -> R) -> R {
 fn thumb(ui: &mut Ui, a: &Attachment, cache: &mut ImageCache, i: usize) -> bool {
     let (rect, resp) = ui.allocate_exact_size(vec2(56.0, 56.0), Sense::hover());
     resp.on_hover_text(&a.name);
-    ui.painter().rect_filled(rect, CornerRadius::same(8), BG);
+    ui.painter().rect_filled(rect, CornerRadius::same(RADIUS_SM), BG);
     if let Some(src) = cache.data_url(&a.data_url) {
-        egui::Image::from_bytes(src.uri, src.bytes).fit_to_exact_size(rect.size()).maintain_aspect_ratio(false).corner_radius(8).paint_at(ui, rect);
+        egui::Image::from_bytes(src.uri, src.bytes).fit_to_exact_size(rect.size()).maintain_aspect_ratio(false).corner_radius(RADIUS_SM).paint_at(ui, rect);
     }
-    ui.painter().rect_stroke(rect, CornerRadius::same(8), Stroke::new(1.0, BORDER), StrokeKind::Inside);
+    ui.painter().rect_stroke(rect, CornerRadius::same(RADIUS_SM), Stroke::new(1.0, BORDER), StrokeKind::Inside);
     let x_rect = Rect::from_center_size(pos2(rect.right() - 11.0, rect.top() + 11.0), vec2(18.0, 18.0));
     let x = ui.interact(x_rect, Id::unique(("attach-remove", i, &a.name)), Sense::click());
     x.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Retirer l'image"));

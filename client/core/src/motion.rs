@@ -15,6 +15,10 @@
 //!   continue** (attente, curseur, reflet) **ne demande qu'une image différée**
 //!   ([`ambient`], ≈ 30 images/s) : le GPU est partagé avec les modèles locaux, et
 //!   `Harness::run` des tests ne tourne pas sans fin.
+//! - **Ferme plutôt que souple.** Un retour (survol, appui) est immédiat, un changement
+//!   d'état tient en un cinquième de seconde, et un ressort se pose presque sans rebond
+//!   ([`firm`]). Les durées sont celles de cette page ([`FAST`], [`BASE`], [`ENTER`]) : pas
+//!   de durée ni de ressort écrits ailleurs.
 //! - **« Réduire les animations »** (préférence `motion`, ou le réglage de Windows en mode
 //!   « Système ») : tout arrive à sa place tout de suite ([`enabled`]).
 
@@ -24,6 +28,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::Duration;
 
 use egui::emath::TSTransform;
+use egui::epaint::ClippedShape;
 use egui::layers::ShapeIdx;
 use egui::plugin::Plugin;
 use egui::text::{LayoutJob, TextFormat};
@@ -31,6 +36,13 @@ use egui::{Color32, Context, FontId, Galley, Id, LayerId, Order, Painter, Pos2, 
 
 /// Délai entre deux images d'une animation continue (≈ 30 images/s).
 pub const AMBIENT: Duration = Duration::from_millis(33);
+
+/// Retour à un geste : survol, couleur d'une icône.
+pub const FAST: f32 = 0.1;
+/// Changement d'état : interrupteur, chevron, contour d'un champ, coche.
+pub const BASE: f32 = 0.2;
+/// Entrée d'un élément : message, ligne, bandeau, carte.
+pub const ENTER: f32 = 0.32;
 
 // ---------------------------------------------------------------------------
 // Préférence
@@ -274,7 +286,7 @@ pub fn appear(ctx: &Context, id: Id, delay: f32, dur: f32) -> f32 {
 /// voient le contenu à sa place dès l'image du clic), contrairement à [`reveal`].
 /// L'entrée ne se joue qu'au changement d'état, pas quand le contenu revient à l'écran.
 pub fn unfold<R>(ui: &mut Ui, id: Id, open: bool, add: impl FnOnce(&mut Ui) -> R) -> Option<R> {
-    let t = toward(ui.ctx(), id.with("unfold"), open, 0.3);
+    let t = toward(ui.ctx(), id.with("unfold"), open, BASE);
     if !open {
         return None;
     }
@@ -298,22 +310,31 @@ pub fn toward_eased(ctx: &Context, id: Id, on: bool, dur: f32, curve: fn(f32) ->
     ctx.animate_bool_with_time_and_easing(id, on, dur, curve)
 }
 
-/// Ressort léger (zeta 0,62), pour les courbes de [`toward_eased`].
-pub fn bouncy(t: f32) -> f32 {
-    ease::spring(t, 0.62)
+/// Ressort commun de l'interface : raide, dépassement d'environ 1 % (il arrive net, sans
+/// rebond qui se remarque).
+pub fn firm(t: f32) -> f32 {
+    ease::spring(t, 0.82)
+}
+
+/// Entrée d'une ligne de liste, `rank` lignes après la première : elle vient de la gauche,
+/// d'un pas court, juste après sa voisine. Renvoie (opacité, décalage).
+pub fn row_in(ctx: &Context, id: Id, rank: usize) -> (f32, Vec2) {
+    let t = appear(ctx, id, 0.02 + 0.015 * rank.min(12) as f32, ENTER);
+    ((t * 1.8).min(1.0), vec2(-8.0 * (1.0 - ease::emphasized(t)), 0.0))
 }
 
 /// Survol adouci (fond et couleur des boutons, lignes des listes).
 pub fn hover(ctx: &Context, id: Id, hovered: bool) -> f32 {
-    toward(ctx, id.with("motion-hover"), hovered, 0.14)
+    toward(ctx, id.with("motion-hover"), hovered, FAST)
 }
 
-/// Appui adouci (bouton enfoncé) ; sans animations, rien ne s'enfonce.
+/// Appui (touche enfoncée) : bref, pour que la touche réponde sous le doigt ; sans
+/// animations, rien ne s'enfonce.
 pub fn press(ctx: &Context, id: Id, pressed: bool) -> f32 {
     if !enabled() {
         return 0.0;
     }
-    toward(ctx, id.with("motion-press"), pressed, 0.09)
+    toward(ctx, id.with("motion-press"), pressed, 0.05)
 }
 
 // ---------------------------------------------------------------------------
@@ -488,9 +509,9 @@ struct GlideState {
     born: f64,
 }
 
-/// Raideur et amortissement du ressort des repères (≈ 0,25 s, rebond à peine visible).
-const GLIDE_K: f32 = 420.0;
-const GLIDE_ZETA: f32 = 0.8;
+/// Raideur et amortissement du ressort des repères (≈ 0,18 s, sans rebond visible).
+const GLIDE_K: f32 = 780.0;
+const GLIDE_ZETA: f32 = 0.88;
 
 /// Repère qui rejoint d'un ressort la place de l'élément choisi : fond de la discussion
 /// ouverte, segment actif. Il se dessine SOUS les éléments (place réservée au début)
@@ -557,7 +578,7 @@ impl Glide {
         }
         s.time = now;
         s.seen = now;
-        let alpha = if enabled() { ease::out_cubic(((now - s.born) as f32 / 0.2).clamp(0.0, 1.0)) } else { 1.0 };
+        let alpha = if enabled() { ease::out_cubic(((now - s.born) as f32 / BASE).clamp(0.0, 1.0)) } else { 1.0 };
         if alpha < 1.0 {
             ctx.request_repaint();
         }
@@ -574,7 +595,7 @@ impl Glide {
 /// `CollapsingHeader` d'egui mais plus lent et adouci. Renvoie `None` replié.
 pub fn reveal<R>(ui: &mut Ui, id: Id, open: bool, add: impl FnOnce(&mut Ui) -> R) -> Option<R> {
     let t = if enabled() {
-        ui.ctx().animate_bool_with_time_and_easing(id.with("motion-reveal"), open, 0.26, ease::in_out_cubic)
+        ui.ctx().animate_bool_with_time_and_easing(id.with("motion-reveal"), open, BASE, ease::in_out_cubic)
     } else if open {
         1.0
     } else {
@@ -645,8 +666,8 @@ pub fn shimmer(ui: &Ui, text: &str, font: FontId, base: impl Into<Color32>, glin
 /// Titre dont les lettres montent une à une sur un ressort (accueil, démarrage), à chaque
 /// apparition. `color(i, n)` colore la lettre `i` sur `n` (dégradés).
 pub fn cascade(ui: &mut Ui, id: Id, text: &str, font: FontId, color: impl Fn(usize, usize) -> Color32, delay: f32) -> Response {
-    const STAGGER: f32 = 0.032;
-    const DUR: f32 = 0.6;
+    const STAGGER: f32 = 0.02;
+    const DUR: f32 = 0.38;
     let chars: Vec<char> = text.chars().collect();
     let n = chars.len();
     let mut job = LayoutJob::default();
@@ -666,10 +687,10 @@ pub fn cascade(ui: &mut Ui, id: Id, text: &str, font: FontId, color: impl Fn(usi
     for row in &galley.rows {
         for g in &row.glyphs {
             let t = progress(&ctx, start, delay + STAGGER * i as f32, DUR);
-            let e = ease::spring(t, 0.68);
+            let e = firm(t);
             let c = color(i.min(n.saturating_sub(1)), n);
             let single = ui.fonts_mut(|f| f.layout_no_wrap(g.chr.to_string(), font.clone(), c));
-            let pos = rect.min + row.pos.to_vec2() + vec2(g.pos.x, 0.0) + vec2(0.0, 0.42 * font.size * (1.0 - e));
+            let pos = rect.min + row.pos.to_vec2() + vec2(g.pos.x, 0.0) + vec2(0.0, 0.3 * font.size * (1.0 - e));
             let mut p = ui.painter().clone();
             p.multiply_opacity((t * 2.2).clamp(0.002, 1.0));
             p.galley(pos, single, c);
@@ -731,7 +752,7 @@ pub fn ripple_dot(p: &Painter, center: Pos2, radius: f32, color: Color32, time: 
 }
 
 // ---------------------------------------------------------------------------
-// Éclosion des fenêtres surgissantes
+// Ouverture et fermeture des fenêtres surgissantes
 
 #[derive(Clone, Copy, Debug)]
 struct Popped {
@@ -741,15 +762,76 @@ struct Popped {
     anchor: Pos2,
 }
 
+/// Une fenêtre fermée : ses dernières formes, rejouées le temps de s'effacer.
+struct Leaving {
+    order: Order,
+    start: f64,
+    anchor: Pos2,
+    shapes: Vec<ClippedShape>,
+    /// Images de ces formes, gardées tant qu'on les rejoue.
+    _textures: KeptTextures,
+}
+
+/// Textures retenues : egui libère à l'image suivante la taille d'une icône que plus rien
+/// ne dessine, et les icônes d'une fenêtre qui se ferme s'éteindraient avant elle.
+struct KeptTextures {
+    manager: Arc<egui::mutex::RwLock<egui::epaint::TextureManager>>,
+    ids: Vec<egui::TextureId>,
+}
+
+impl KeptTextures {
+    fn of(ctx: &Context, shapes: &[ClippedShape]) -> Self {
+        fn collect(shape: &Shape, ids: &mut Vec<egui::TextureId>) {
+            match shape {
+                Shape::Vec(list) => list.iter().for_each(|s| collect(s, ids)),
+                s => ids.push(s.texture_id()),
+            }
+        }
+        let mut ids = Vec::new();
+        shapes.iter().for_each(|c| collect(&c.shape, &mut ids));
+        ids.sort_unstable();
+        ids.dedup();
+        let manager = ctx.tex_manager();
+        {
+            let mut m = manager.write();
+            // L'atlas des polices (texture par défaut) vit autant que le contexte.
+            ids.retain(|id| *id != egui::TextureId::default() && m.meta(*id).is_some());
+            ids.iter().for_each(|id| m.retain(*id));
+        }
+        Self { manager, ids }
+    }
+}
+
+impl Drop for KeptTextures {
+    fn drop(&mut self) {
+        let mut m = self.manager.write();
+        self.ids.iter().for_each(|id| m.free(*id));
+    }
+}
+
 /// Greffon : chaque menu, liste déroulante, infobulle ou fenêtre modale qui apparaît
-/// éclot depuis le point d'où on l'a ouverte (mise à l'échelle et glissement, sur un
-/// ressort) ; egui y ajoute son fondu. Seul le dessin bouge.
+/// s'ouvre depuis le point d'où on l'a demandée (mise à l'échelle et glissement) ; egui y
+/// ajoute son fondu. À la fermeture, ses dernières formes s'effacent en se resserrant un
+/// peu : la fenêtre, elle, n'existe déjà plus (les clics vont à ce qu'elle cachait). Seul
+/// le dessin bouge.
 #[derive(Default)]
 struct Popups {
     layers: HashMap<LayerId, Popped>,
+    /// Dernières formes de chaque fenêtre ouverte (pour sa fermeture).
+    last: HashMap<LayerId, Vec<ClippedShape>>,
+    leaving: Vec<Leaving>,
 }
 
-const POP_DUR: f32 = 0.26;
+/// Ouverture et fermeture : la sortie est plus brève que l'entrée.
+const POP_DUR: f32 = 0.17;
+const POP_OUT: f32 = 0.09;
+/// Au-delà, une fenêtre se ferme sans effet : ses formes ne sont pas gardées à chaque image.
+const POP_OUT_MAX_SHAPES: usize = 3000;
+
+/// Cette forme couvre-t-elle tout l'écran (voile d'une fenêtre modale) ?
+fn covers(shape: &Shape, screen: Rect) -> bool {
+    matches!(shape, Shape::Rect(r) if r.rect.width() >= screen.width() * 0.98 && r.rect.height() >= screen.height() * 0.98)
+}
 
 fn no_pop_key() -> Id {
     Id::unique("hector-motion-no-pop")
@@ -784,7 +866,11 @@ impl Plugin for Popups {
                 .collect()
         });
         let pointer = ctx.input(|i| i.pointer.interact_pos().or(i.pointer.latest_pos()));
-        let gone: Vec<Popped> = self.layers.values().filter(|p| p.pass + 1 < pass).copied().collect();
+        // Fenêtres dessinées tout récemment et plus à cette passe : elles viennent de se
+        // fermer (ou d'être remplacées par une autre au même endroit).
+        let open: Vec<LayerId> = ctx.graphics(|g| candidates.iter().map(|(l, _)| *l).filter(|l| g.get(*l).is_some_and(|p| !p.is_empty())).collect());
+        let gone: Vec<Popped> = self.layers.iter().filter(|(l, p)| p.pass + 3 >= pass && !open.contains(l)).map(|(_, p)| *p).collect();
+        let mut opened: Vec<Rect> = Vec::new();
         for (layer, rect) in candidates {
             if skip.contains(&layer) {
                 continue;
@@ -793,8 +879,7 @@ impl Plugin for Popups {
             if rect.width() >= screen.width() * 0.9 && rect.height() >= screen.height() * 0.9 {
                 continue;
             }
-            let painted = ctx.graphics(|g| g.get(layer).is_some_and(|l| !l.is_empty()));
-            if !painted {
+            if !open.contains(&layer) {
                 continue;
             }
             let entry = match self.layers.get(&layer) {
@@ -805,6 +890,7 @@ impl Plugin for Popups {
                     let replaces = gone.iter().any(|g| g.rect.min.distance(rect.min) < 6.0 && (g.rect.size() - rect.size()).length() < 24.0);
                     let large = rect.width() > screen.width() * 0.45 || rect.height() > screen.height() * 0.6;
                     let anchor = if large { rect.center() } else { pointer.map_or(rect.center_top(), |p| rect.clamp(p)) };
+                    opened.push(rect);
                     Popped { start: if replaces { now - 10.0 } else { now }, pass, rect, anchor }
                 }
             };
@@ -813,20 +899,84 @@ impl Plugin for Popups {
                 continue;
             }
             let t = ((now - entry.start) as f32 / POP_DUR).clamp(0.0, 1.0);
-            if t >= 1.0 {
-                continue;
+            if t < 1.0 {
+                let e = firm(t);
+                let large = rect.width() > screen.width() * 0.45 || rect.height() > screen.height() * 0.6;
+                let (from, shift) = if large { (0.98, vec2(0.0, 8.0)) } else { (0.94, Vec2::ZERO) };
+                let transform = offset(shift * (1.0 - e)) * scale_about(entry.anchor, lerp(from, 1.0, e));
+                ctx.graphics_mut(|g| {
+                    let list = g.entry(layer);
+                    // Le voile d'une fenêtre modale est la première forme de son calque : il
+                    // reste en place, sinon les bords de l'écran se découvriraient.
+                    let skip = list.all_entries().take_while(|c| covers(&c.shape, screen)).count();
+                    let end = list.next_idx();
+                    list.transform_after_rounding_range(ShapeIdx(skip), end, transform);
+                });
+                ctx.request_repaint();
             }
-            let e = ease::spring(t, 0.78);
-            let large = rect.width() > screen.width() * 0.45 || rect.height() > screen.height() * 0.6;
-            let (from, shift) = if large { (0.965, vec2(0.0, 10.0)) } else { (0.9, Vec2::ZERO) };
-            let s = lerp(from, 1.0, e);
-            let transform = offset(shift * (1.0 - e)) * scale_about(entry.anchor, s);
-            ctx.transform_layer_shapes_after_rounding(layer, transform);
-            ctx.request_repaint();
+            // Les infobulles s'effacent d'un coup : d'un bouton à l'autre, l'ancienne
+            // traînerait sous la nouvelle.
+            if layer.order == Order::Foreground {
+                let shapes = ctx.graphics(|g| g.get(layer).filter(|l| l.next_idx().0 <= POP_OUT_MAX_SHAPES).map(|l| l.all_entries().cloned().collect::<Vec<_>>()));
+                match shapes {
+                    Some(s) => self.last.insert(layer, s),
+                    None => self.last.remove(&layer),
+                };
+            }
         }
+        self.close(&ctx, pass, now, &opened);
         // Calques disparus depuis longtemps : oubliés.
         self.layers.retain(|_, p| p.pass + 120 >= pass);
+        let n = self.leaving.len();
+        ctx.data_mut(|d| d.insert_temp(leaving_key(), n));
     }
+}
+
+impl Popups {
+    /// Rejoue les dernières formes des fenêtres qui viennent de se fermer, en fondu.
+    fn close(&mut self, ctx: &Context, pass: u64, now: f64, opened: &[Rect]) {
+        let closed: Vec<LayerId> = self.last.keys().filter(|l| self.layers.get(l).is_none_or(|p| p.pass != pass)).copied().collect();
+        for layer in closed {
+            let shapes = self.last.remove(&layer).unwrap_or_default();
+            let Some(p) = self.layers.get(&layer) else { continue };
+            // Remplacée par une fenêtre qui la recouvre : celle-ci prend le relais.
+            let replaced = opened.iter().any(|r| r.expand(4.0).contains(p.rect.center()));
+            if enabled() && !replaced && p.pass + 1 == pass {
+                let textures = KeptTextures::of(ctx, &shapes);
+                self.leaving.push(Leaving { order: layer.order, start: now, anchor: p.anchor, shapes, _textures: textures });
+            }
+        }
+        if !enabled() {
+            self.leaving.clear();
+        }
+        self.leaving.retain(|l| ((now - l.start) as f32) < POP_OUT);
+        let screen = ctx.content_rect();
+        for (i, l) in self.leaving.iter().enumerate() {
+            let t = ((now - l.start) as f32 / POP_OUT).clamp(0.0, 1.0);
+            let layer = LayerId::new(l.order, Id::unique(("hector-motion-leaving", i)));
+            let mut painter = ctx.layer_painter(layer);
+            painter.multiply_opacity((1.0 - ease::out_cubic(t)).max(0.002));
+            let transform = scale_about(l.anchor, lerp(1.0, 0.97, t));
+            for c in &l.shapes {
+                if matches!(c.shape, Shape::Callback(_)) {
+                    continue;
+                }
+                let idx = painter.with_clip_rect(c.clip_rect).add(c.shape.clone());
+                let after = if covers(&c.shape, screen) { c.transform_after_tessellation } else { transform * c.transform_after_tessellation };
+                ctx.graphics_mut(|g| g.entry(layer).mutate_shape(idx, |s| s.transform_after_tessellation = after));
+            }
+            ctx.request_repaint();
+        }
+    }
+}
+
+fn leaving_key() -> Id {
+    Id::unique("hector-motion-leaving")
+}
+
+/// Fenêtres surgissantes en train de s'effacer à la dernière image (tests).
+pub fn leaving_count(ctx: &Context) -> usize {
+    ctx.data(|d| d.get_temp(leaving_key())).unwrap_or(0)
 }
 
 // ---------------------------------------------------------------------------
@@ -855,13 +1005,13 @@ struct Ripples {
 }
 
 /// Durée de l'expansion, puis de l'effacement après le relâchement (secondes).
-const RIPPLE_GROW: f32 = 0.38;
-const RIPPLE_FADE: f32 = 0.32;
+const RIPPLE_GROW: f32 = 0.26;
+const RIPPLE_FADE: f32 = 0.22;
 /// Un relâchement trop rapide laisse l'onde grandir un peu avant de s'effacer.
-const RIPPLE_MIN_HOLD: f32 = 0.1;
+const RIPPLE_MIN_HOLD: f32 = 0.08;
 /// Opacité du voile au plus fort (couleur du texte : il assombrit en clair, éclaircit en
 /// sombre).
-const RIPPLE_ALPHA: f32 = 0.11;
+const RIPPLE_ALPHA: f32 = 0.09;
 
 /// L'élément reçoit-il une onde ? Cliquable sans glisser, actif, de taille raisonnable.
 fn ripple_target(ctx: &Context, id: Id, screen: Rect) -> Option<Response> {
@@ -982,6 +1132,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_closing_window_keeps_its_images() {
+        let ctx = Context::default();
+        let image = egui::ColorImage::filled([2, 2], Color32::WHITE);
+        let handle = ctx.load_texture("icône", image, egui::TextureOptions::LINEAR);
+        let id = handle.id();
+        let mut mesh = egui::Mesh::with_texture(id);
+        mesh.add_rect_with_uv(Rect::from_min_size(Pos2::ZERO, vec2(8.0, 8.0)), Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE);
+        let clip = |shape| ClippedShape { clip_rect: Rect::EVERYTHING, shape, transform_after_tessellation: TSTransform::IDENTITY };
+        let shapes = [clip(Shape::Vec(vec![Shape::mesh(mesh)])), clip(Shape::rect_filled(Rect::NOTHING, 0.0, Color32::WHITE))];
+        let alive = || ctx.tex_manager().read().meta(id).is_some();
+        let kept = KeptTextures::of(&ctx, &shapes);
+        assert_eq!(kept.ids, [id]);
+        drop(handle);
+        assert!(alive(), "l'icône reste tant que la fenêtre s'efface");
+        drop(kept);
+        assert!(!alive(), "puis sa texture est libérée");
+        assert!(KeptTextures::of(&ctx, &shapes).ids.is_empty(), "une texture déjà libérée est ignorée");
+    }
+
+    #[test]
     fn curves_start_at_zero_and_end_at_one() {
         let curves: [(&str, fn(f32) -> f32); 7] = [
             ("out_cubic", ease::out_cubic),
@@ -1010,6 +1180,15 @@ mod tests {
         let calm = (1..100).map(|i| ease::spring(i as f32 / 100.0, 0.99)).fold(0.0f32, f32::max);
         assert!(calm < 1.01, "presque sans rebond : {calm}");
         assert!((ease::spring(0.99, 0.7) - 1.0).abs() < 0.01, "posé avant la fin");
+    }
+
+    #[test]
+    fn the_common_spring_is_firm() {
+        let peak = (1..100).map(|i| firm(i as f32 / 100.0)).fold(0.0f32, f32::max);
+        assert!(peak > 1.0 && peak < 1.02, "dépassement de 2 % au plus : {peak}");
+        // Presque arrivé à la moitié du temps : le reste n'est qu'une mise en place.
+        assert!(firm(0.5) > 0.9, "{}", firm(0.5));
+        assert!(FAST < BASE && BASE < ENTER && ENTER < 0.4);
     }
 
     #[test]

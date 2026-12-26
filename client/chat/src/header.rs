@@ -25,7 +25,7 @@ fn project_badge(ui: &mut Ui, name: &str) {
     resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, &n));
     resp.on_hover_text("Discussion rattachée à un projet (contexte partagé actif)");
     let p = ui.painter();
-    p.rect(rect, CornerRadius::same(255), ACCENT.gamma_multiply(0.18), Stroke::new(1.0, ACCENT), StrokeKind::Inside);
+    p.rect(rect, CornerRadius::same(RADIUS_XS), ACCENT.gamma_multiply(0.18), Stroke::new(1.0, ACCENT), StrokeKind::Inside);
     icons::paint_centered(ui, pos2(rect.left() + 10.0 + 6.5, rect.center().y), 13.0, "folder", ACCENT_HOVER);
     paint::galley_left_center(ui, rect.left() + 10.0 + 13.0 + 5.0, rect.center().y, galley, ACCENT_HOVER);
 }

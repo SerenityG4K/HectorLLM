@@ -235,7 +235,7 @@ pub(crate) fn autonomous_message(ui: &mut Ui, env: &mut Env<'_>, m: &Message, ru
     let last_row_w = galley.rows.last().map_or(0.0, |r| r.rect().right());
     let caret = pos2(rect.left() + COL + 6.0 + last_row_w + 4.0 + 6.5, rect.top() + h - LINE / 2.0);
     icons::chevron(ui, resp.id, caret, 13.0, open, false, MUTED);
-    focus_ring(ui, &resp, 4);
+    focus_ring(ui, &resp, RADIUS_XS);
     // « Revenir ici » au survol de la ligne.
     if can_rewind {
         let hovered = ui.rect_contains_pointer(rect.expand2(vec2(10.0, 4.0)));

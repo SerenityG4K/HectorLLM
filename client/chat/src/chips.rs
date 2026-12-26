@@ -2,10 +2,10 @@
 //! « Retirer », l'envoi en cours ou l'erreur ; dans la bulle d'un message, cliquables pour
 //! télécharger le fichier rangé dans la discussion.
 
-use egui::{CornerRadius, CursorIcon, Id, Rect, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2};
-use hector_core::icons;
+use egui::{Color32, CursorIcon, Id, Rect, Role, Sense, Ui, WidgetInfo, pos2, vec2};
+use hector_core::{icons, motion};
 use hector_core::theme::*;
-use hector_core::widgets::focus_ring;
+use hector_core::widgets::{focus_ring, hover_wash, tile};
 
 use crate::model::Attachment;
 use crate::paint;
@@ -76,8 +76,8 @@ pub fn show(ui: &mut Ui, salt: impl std::hash::Hash + std::fmt::Debug, icon: &st
     resp.widget_info(|| WidgetInfo::labeled(if open { Role::Link } else { Role::ListItem }, true, &label));
     let resp = if failed { resp.on_hover_text(&meta) } else { resp.on_hover_text(name) };
     let resp = if open { resp.on_hover_cursor(CursorIcon::PointingHand) } else { resp };
-    let fill = if open && resp.hovered() { BG_ELEV_2 } else { BG_ELEV };
-    ui.painter().rect(rect, CornerRadius::same(10), fill, Stroke::new(1.0, if failed { DANGER } else { BORDER }), StrokeKind::Inside);
+    let border: Color32 = if failed { *DANGER } else { *BORDER };
+    tile(ui.painter(), rect, RADIUS_SM, (*BG_ELEV, border), (*BG_ELEV_2, border), motion::hover(ui.ctx(), resp.id, open && resp.hovered()));
     let icon_center = pos2(rect.left() + 10.0 + 9.0, rect.center().y);
     if state == State::Sending {
         egui::Spinner::new().size(16.0).color(MUTED).paint_at(ui, Rect::from_center_size(icon_center, vec2(16.0, 16.0)));
@@ -90,7 +90,7 @@ pub fn show(ui: &mut Ui, salt: impl std::hash::Hash + std::fmt::Debug, icon: &st
     ui.painter().galley(pos2(x, ny), ng, *TEXT);
     ui.painter().galley(pos2(x, my), mg, if failed { *DANGER } else { *TEXT_DIM });
     if open {
-        focus_ring(ui, &resp, 10);
+        focus_ring(ui, &resp, RADIUS_SM);
     }
     let mut out = Clicked { open: open && resp.clicked(), remove: false };
     if remove {
@@ -99,11 +99,9 @@ pub fn show(ui: &mut Ui, salt: impl std::hash::Hash + std::fmt::Debug, icon: &st
         let tip = format!("Retirer {name}");
         x.widget_info(|| WidgetInfo::labeled(Role::Button, true, &tip));
         let x = x.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(&tip);
-        if x.hovered() {
-            ui.painter().circle_filled(x_rect.center(), 9.0, BG_ELEV_2);
-        }
-        icons::paint_centered(ui, x_rect.center(), 12.0, "x", hector_core::motion::mix(MUTED, TEXT, hector_core::motion::hover(ui.ctx(), x.id, x.hovered())));
-        focus_ring(ui, &x, 9);
+        let h = hover_wash(ui, &x, x_rect, RADIUS_XS, x.hovered());
+        icons::paint_centered(ui, x_rect.center(), 12.0, "x", motion::mix(MUTED, TEXT, h));
+        focus_ring(ui, &x, RADIUS_XS);
         out.remove = x.clicked();
     }
     out

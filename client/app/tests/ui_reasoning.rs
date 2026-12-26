@@ -116,9 +116,9 @@ fn code_menu_header_and_effort() {
     // --- Nouvelle session : « Par défaut », rien n'est rappelé dans l'en-tête -----------
     click(&mut h, "Ouvrir un dossier");
     settle(&mut h, "boîte « Nouvelle session »", |h| label_exists(h, "Créer la session") && label_exists(h, "Dossier"));
-    h.get_by_label("Dossier").focus();
+    h.get_by_role_and_label(egui::Role::TextInput, "Dossier").focus();
     h.step();
-    h.get_by_label("Dossier").type_text(&root.display().to_string());
+    h.get_by_role_and_label(egui::Role::TextInput, "Dossier").type_text(&root.display().to_string());
     h.step();
     click(&mut h, "Créer la session");
     settle(&mut h, "session ouverte", |h| !label_exists(h, "Créer la session") && label_exists(h, COMPOSER));
@@ -318,7 +318,7 @@ fn assert_apart(h: &Harness<'_, HectorApp>, size: egui::Vec2, texts: &[&str]) {
 }
 
 /// Rangée sous la saisie, en clair ou en sombre (selon `HECTOR_TEST_THEME`), dans une fenêtre
-/// étroite puis large : Hector Code (aide sur sa propre ligne ou à côté) et chat.
+/// étroite puis large : Hector Code (mode, modèle, raisonnement, aide, compteur) et chat.
 #[test]
 fn bar_layout_narrow_and_wide() {
     let _gpu = gpu();
@@ -340,11 +340,13 @@ fn bar_layout_narrow_and_wide() {
         settle(&mut h, "session listée", |h| label_exists(h, "Mise en page"));
         click(&mut h, "Mise en page");
         settle(&mut h, "rangée de la session", |h| label_exists(h, COMPOSER) && label_exists(h, "Raisonnement du modèle : Très élevé"));
-        assert_apart(&h, size, &["Modèle de la session : ", "Raisonnement du modèle : ", " tokens", "Mode de permission : Normal", "/ commandes"]);
+        assert_apart(&h, size, &["Modèle de la session : ", "Raisonnement du modèle : ", " tokens", "Mode de permission : Normal"]);
+        // L'aide n'occupe que la place libre : absente d'une fenêtre étroite.
+        assert_eq!(h.query_all_by_label_contains("/ commandes").count(), usize::from(tag == "large"));
         let field = rect_of(&h, COMPOSER);
         assert!(rect_of(&h, "Modèle de la session : ").top() > field.bottom(), "rangée sous la saisie");
-        // L'en-tête garde le titre, le dossier, le mode et ses boutons ; plus de jauge.
-        assert!(label_exists(&h, "Mode de permission") && label_exists(&h, "Fichiers modifiés pendant la session"));
+        // L'en-tête garde le titre, le dossier et ses boutons ; le mode est sous la saisie.
+        assert!(rect_of(&h, "Mode de permission : Normal").top() > field.bottom() && label_exists(&h, "Fichiers modifiés pendant la session"));
         assert_eq!(h.query_all_by_label_contains(" tokens").count(), 1, "une seule jauge");
         capture(&mut h, &format!("reasoning-layout-code-{tag}"));
         // Menu des modèles : ouvert vers le haut, dans la fenêtre.

@@ -74,8 +74,8 @@ impl<'a> Ghost<'a> {
         resp.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, label));
         let resp = if self.visible || resp.has_focus() { resp.on_hover_text(self.tip.unwrap_or(self.label)) } else { resp };
         let resp = if self.enabled { resp.on_hover_cursor(CursorIcon::PointingHand) } else { resp };
-        // Apparition et survol en fondu ; l'icône s'enfonce un peu sous le doigt.
-        let shown = motion::toward(ui.ctx(), id.with("ghost-visible"), self.visible || resp.has_focus(), 0.16);
+        // Apparition et survol en fondu ; l'icône descend d'un point sous le doigt.
+        let shown = motion::toward(ui.ctx(), id.with("ghost-visible"), self.visible || resp.has_focus(), motion::FAST);
         if shown > 0.0 && ui.is_rect_visible(rect) {
             let hovered = self.enabled && resp.hovered();
             let h = motion::hover(ui.ctx(), id, hovered);
@@ -90,8 +90,7 @@ impl<'a> Ghost<'a> {
                 }
                 icons::paint_centered(ui, rect.center(), self.icon_size, self.icon, color);
             });
-            let s = motion::lerp(0.86, 1.0, shown) - 0.1 * pressed;
-            painted.transform(ui.ctx(), motion::scale_about(rect.center(), s));
+            painted.transform(ui.ctx(), motion::offset(vec2(0.0, pressed)));
         }
         focus_ring(ui, &resp, self.radius);
         resp
@@ -120,7 +119,7 @@ pub fn text_button(ui: &mut Ui, text: &str, size: f32, color: impl Into<Color32>
     let label = text.to_owned();
     resp.widget_info(|| WidgetInfo::labeled(Role::Link, true, &label));
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
-    let c = if resp.hovered() { *TEXT } else { color };
+    let c = motion::mix(color, TEXT, motion::hover(ui.ctx(), resp.id, resp.hovered()));
     if underline {
         for row in &galley.rows {
             let y = rect.top() + row.rect().bottom() - 1.5;
@@ -128,7 +127,7 @@ pub fn text_button(ui: &mut Ui, text: &str, size: f32, color: impl Into<Color32>
         }
     }
     ui.painter().galley(rect.min, galley, c);
-    focus_ring(ui, &resp, 4);
+    focus_ring(ui, &resp, RADIUS_XS);
     resp
 }
 

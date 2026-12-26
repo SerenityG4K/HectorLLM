@@ -82,16 +82,16 @@ fn open_in(tag: &str, scenario: &str, theme: egui::Theme) -> (FixtureServer, Har
 fn new_session(h: &mut Harness<'_, HectorApp>, opener: &str, root: &PathBuf, capture_as: Option<&str>) {
     click(h, opener);
     settle(h, "boîte « Nouvelle session »", |h| label_exists(h, "Créer la session") && label_exists(h, "Dossier"));
-    h.get_by_label("Dossier").focus();
+    h.get_by_role_and_label(egui::Role::TextInput, "Dossier").focus();
     h.step();
-    h.get_by_label("Dossier").type_text(&root.display().to_string());
+    h.get_by_role_and_label(egui::Role::TextInput, "Dossier").type_text(&root.display().to_string());
     h.step();
     h.step();
     if let Some(name) = capture_as {
         capture(h, name);
     }
     click(h, "Créer la session");
-    settle(h, "session ouverte", |h| !label_exists(h, "Créer la session") && label_exists(h, COMPOSER) && label_exists(h, "Mode de permission"));
+    settle(h, "session ouverte", |h| !label_exists(h, "Créer la session") && label_exists(h, COMPOSER) && label_exists(h, "Mode de permission : Normal"));
 }
 
 /// Cartes d'extraits joints (« Extrait cité : … ») dont le texte contient `text`.
@@ -200,10 +200,10 @@ fn turn_permission_changes_and_rewind() {
 
     // --- Fichiers modifiés pendant la session ------------------------------------------
     click(&mut h, "Fichiers modifiés pendant la session");
-    settle(&mut h, "fichiers modifiés", |h| label_exists(h, "bonjour.txt") && has_text(h, "CRÉÉ"));
+    settle(&mut h, "fichiers modifiés", |h| label_exists(h, "bonjour.txt") && has_text(h, "Créé"));
     capture(&mut h, "code-06-modifications");
     h.key_press(Key::Escape);
-    settle(&mut h, "dialogue fermé", |h| !has_text(h, "CRÉÉ"));
+    settle(&mut h, "dialogue fermé", |h| !has_text(h, "Créé"));
 
     // --- Retour en arrière (Échap Échap sur une saisie vide) ---------------------------
     // (deux images : egui ne verrouille le focus d'une zone de texte qu'à la seconde)
@@ -512,7 +512,7 @@ fn memory_bypass_add_dir_queue_and_interrupt() {
     settle(&mut h, "dialogue fermé", |h| !label_exists(h, "Contenu du fichier mémoire"));
 
     // --- « Sans permissions » : confirmation (annuler, puis accepter) -----------------------
-    click(&mut h, "Mode de permission");
+    click(&mut h, "Mode de permission : Normal");
     settle(&mut h, "menu des modes", |h| label_exists(h, "Sans permissions"));
     click(&mut h, "Sans permissions");
     settle(&mut h, "confirmation", |h| label_exists(h, "Passer en « Sans permissions »"));
@@ -542,10 +542,10 @@ fn memory_bypass_add_dir_queue_and_interrupt() {
     click(&mut h, "Naviguer dans les dossiers");
     settle(&mut h, "navigateur", |h| label_exists(h, "Choisir ce dossier") && label_exists(h, "Dossier parent") && !has_text(h, "Chargement…"));
     capture(&mut h, "code-22-navigateur-dossiers");
-    h.get_by_label("Dossier").focus();
+    h.get_by_role_and_label(egui::Role::TextInput, "Dossier").focus();
     h.step();
     h.step();
-    h.get_by_label("Dossier").type_text(&extra.display().to_string());
+    h.get_by_role_and_label(egui::Role::TextInput, "Dossier").type_text(&extra.display().to_string());
     h.step();
     click(&mut h, "Ajouter le dossier");
     until_server(&mut h, "dossier ajouté", || session(&server, &id).get("session").is_some_and(|s| s.arr_of("dirs").len() == 1));

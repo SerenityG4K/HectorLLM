@@ -8,9 +8,9 @@ use egui::{
     Align, Color32, CornerRadius, CursorIcon, Frame, Label, Layout, Margin, Rect, Response, RichText, Role, ScrollArea, Sense, Stroke,
     StrokeKind, TextEdit, Ui, Vec2, WidgetInfo, pos2, vec2,
 };
-use hector_core::icons;
+use hector_core::{icons, motion};
 use hector_core::theme::*;
-use hector_core::widgets::{self, focus_ring};
+use hector_core::widgets::{self, Key, focus_ring};
 
 use crate::provider_logic::{Choice, Group};
 
@@ -39,7 +39,7 @@ pub fn muted_hint(ui: &mut Ui, text: &str) {
 /// Paragraphe secondaire (`.setting-desc`, `.pv-help`).
 pub fn desc(ui: &mut Ui, text: &str) -> Response {
     let w = ui.available_width().min(READING_MAX);
-    ui.allocate_ui_with_layout(vec2(w, 0.0), Layout::top_down(Align::Min), |ui| ui.add(Label::new(rich(text, DESC_SIZE, TEXT_DIM)).wrap())).inner
+    ui.allocate_ui_with_layout(vec2(w, 0.0), Layout::top_down(Align::Min), |ui| rich_label(ui, text, DESC_SIZE, TEXT_DIM)).inner
 }
 
 /// Texte avec des segments `code` entre accents graves (rendus en chasse fixe).
@@ -47,13 +47,20 @@ pub fn rich(text: &str, size: f32, color: impl Into<Color32>) -> LayoutJob {
     let color: Color32 = color.into();
     let mut job = LayoutJob::default();
     let normal = TextFormat { font_id: body(size), color, line_height: Some((size * 1.5).round()), ..Default::default() };
-    let code = TextFormat { font_id: mono(size * 0.92), color: *TEXT, background: *BG_ELEV_2, line_height: Some((size * 1.5).round()), ..Default::default() };
+    let code = widgets::inline_code(TextFormat { color: *TEXT, line_height: Some((size * 1.5).round()), ..Default::default() }, size * 0.92);
     for (i, part) in text.split('`').enumerate() {
         if !part.is_empty() {
             job.append(part, 0.0, if i % 2 == 1 { code.clone() } else { normal.clone() });
         }
     }
     job
+}
+
+/// Affiche un texte de [`rich`], avec le fond de ses passages de code.
+pub fn rich_label(ui: &mut Ui, text: &str, size: f32, color: impl Into<Color32>) -> Response {
+    let width = ui.available_width();
+    let galley = ui.fonts_mut(|f| f.layout_job(with_wrap(rich(text, size, color), width)));
+    widgets::text_with_code(ui, galley, |l| l)
 }
 
 /// Message d'erreur précédé d'une icône (`.error-text`).
@@ -160,7 +167,7 @@ pub fn setting_body<R>(ui: &mut Ui, title: &str, description: &str, ctrl: Vec2, 
                 ui.spacing_mut().item_spacing.y = 4.0;
                 ui.add(Label::new(RichText::new(title).font(strong(14.5)).color(TEXT)).wrap());
                 if !description.is_empty() {
-                    ui.add(Label::new(rich(description, DESC_SIZE, TEXT_DIM)).wrap());
+                    rich_label(ui, description, DESC_SIZE, TEXT_DIM);
                 }
             });
         });
@@ -278,7 +285,7 @@ pub fn pill(ui: &mut Ui, text: &str, fg: impl Into<Color32>, bg: impl Into<Color
     let size = galley.size() + vec2(18.0, 4.0);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
     resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, text));
-    ui.painter().rect(rect, CornerRadius::same(255), bg, Stroke::new(1.0, border), StrokeKind::Inside);
+    ui.painter().rect(rect, CornerRadius::same(RADIUS_XS), bg, Stroke::new(1.0, border), StrokeKind::Inside);
     ui.painter().galley(rect.center() - galley.size() / 2.0, galley, fg);
     resp
 }
@@ -295,35 +302,12 @@ pub fn model_chip(ui: &mut Ui, text: &str, more: bool, max_w: f32) -> Response {
     let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
     resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, text));
     if more {
-        dashed_round_rect(ui, rect, BORDER);
+        widgets::dashed_round_rect(ui, rect, RADIUS_XS as f32, Stroke::new(1.0, BORDER));
     } else {
-        ui.painter().rect(rect, CornerRadius::same(255), BG_ELEV_2, Stroke::new(1.0, BORDER), StrokeKind::Inside);
+        ui.painter().rect(rect, CornerRadius::same(RADIUS_XS), BG_ELEV_2, Stroke::new(1.0, BORDER), StrokeKind::Inside);
     }
     ui.painter().galley(rect.center() - galley.size() / 2.0, galley, *TEXT);
     resp
-}
-
-fn dashed_round_rect(ui: &Ui, rect: Rect, color: impl Into<Color32>) {
-    let color: Color32 = color.into();
-    let r = rect.height() / 2.0;
-    let stroke = Stroke::new(1.0, color);
-    let y0 = rect.top() + 0.5;
-    let y1 = rect.bottom() - 0.5;
-    let x0 = rect.left() + r;
-    let x1 = rect.right() - r;
-    for y in [y0, y1] {
-        ui.painter().add(egui::Shape::dashed_line(&[pos2(x0, y), pos2(x1, y)], stroke, 3.0, 2.0));
-    }
-    let n = 10;
-    for (cx, from, to) in [(x0, std::f32::consts::FRAC_PI_2, 3.0 * std::f32::consts::FRAC_PI_2), (x1, -std::f32::consts::FRAC_PI_2, std::f32::consts::FRAC_PI_2)] {
-        for i in (0..n).step_by(2) {
-            let a = from + (to - from) * i as f32 / n as f32;
-            let b = from + (to - from) * (i + 1) as f32 / n as f32;
-            let c = pos2(cx, rect.center().y);
-            let rr = r - 0.5;
-            ui.painter().line_segment([c + vec2(a.cos(), a.sin()) * rr, c + vec2(b.cos(), b.sin()) * rr], stroke);
-        }
-    }
 }
 
 /// Pictogramme d'un fournisseur (`.pv-glyph`) : nuage (cloud) ou serveur (local).
@@ -346,15 +330,13 @@ pub fn link_button(ui: &mut Ui, text: &str, size: f32, color: impl Into<Color32>
     let resp = if enabled { resp.on_hover_cursor(CursorIcon::PointingHand) } else { resp };
     let c = if !enabled {
         color.gamma_multiply(0.45)
-    } else if resp.hovered() {
-        hover
     } else {
-        color
+        motion::mix(color, hover, motion::hover(ui.ctx(), resp.id, resp.hovered()))
     };
     ui.painter().galley(rect.min, galley.clone(), c);
     let y = rect.min.y + galley.size().y - 1.0;
     ui.painter().hline(rect.left()..=rect.left() + galley.size().x, y, Stroke::new(1.0, c));
-    focus_ring(ui, &resp, 4);
+    focus_ring(ui, &resp, RADIUS_XS);
     resp
 }
 
@@ -371,7 +353,7 @@ pub fn external_link(ui: &mut Ui, text: &str, url: &str) -> Response {
     if resp.clicked() {
         ui.ctx().open_url(egui::OpenUrl::new_tab(url));
     }
-    focus_ring(ui, &resp, 4);
+    focus_ring(ui, &resp, RADIUS_XS);
     resp
 }
 
@@ -382,16 +364,11 @@ pub fn chip(ui: &mut Ui, text: &str, pressed: bool) -> Response {
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     resp.widget_info(|| WidgetInfo::selected(Role::Button, true, pressed, text));
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
-    let (fill, border) = if pressed {
-        (ACCENT.gamma_multiply(0.24), ACCENT_HOVER)
-    } else if resp.hovered() {
-        (*BG_ELEV_2, ACCENT_HOVER)
-    } else {
-        (*BG_ELEV_2, BORDER)
-    };
-    ui.painter().rect(rect, CornerRadius::same(255), fill, Stroke::new(1.0, border), StrokeKind::Inside);
+    let border = motion::mix(BORDER, ACCENT_HOVER, motion::hover(ui.ctx(), resp.id, resp.hovered()));
+    let on = motion::toward(ui.ctx(), resp.id.with("on"), pressed, motion::BASE);
+    widgets::tile(ui.painter(), rect, RADIUS_XS, (*BG_ELEV_2, border), (BG_ELEV_2.blend(ACCENT.gamma_multiply(0.24)), *ACCENT_HOVER), on);
     ui.painter().galley(rect.center() - galley.size() / 2.0, galley, *TEXT);
-    focus_ring(ui, &resp, 255);
+    focus_ring(ui, &resp, RADIUS_XS);
     resp
 }
 
@@ -410,7 +387,7 @@ pub fn disclosure(ui: &mut Ui, open: &mut bool, text: &str) -> Response {
     let color = hector_core::motion::mix(TEXT_DIM, TEXT, hector_core::motion::hover(ui.ctx(), resp.id, resp.hovered()));
     icons::chevron(ui, resp.id, pos2(rect.left() + 6.0, rect.center().y), 13.0, is_open, false, color);
     ui.painter().galley(pos2(rect.left() + 17.0, rect.center().y - galley.size().y / 2.0), galley, color);
-    focus_ring(ui, &resp, 4);
+    focus_ring(ui, &resp, RADIUS_XS);
     resp
 }
 
@@ -429,8 +406,7 @@ pub fn grouped_select(
     resp.widget_info(|| WidgetInfo::labeled(Role::ComboBox, true, text));
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
     if ui.is_rect_visible(rect) {
-        let fill = if resp.hovered() { BG_HOVER } else { BG_ELEV_2 };
-        ui.painter().rect(rect, CornerRadius::same(RADIUS_SM), fill, Stroke::new(1.0, BORDER), StrokeKind::Inside);
+        widgets::tile(ui.painter(), rect, RADIUS_SM, (*BG_ELEV_2, *BORDER), (*BG_HOVER, *BORDER), motion::hover(ui.ctx(), resp.id, resp.hovered()));
         let text_rect = Rect::from_min_max(rect.min + vec2(10.0, 0.0), rect.max - vec2(30.0, 0.0));
         let galley = ui.fonts_mut(|f| {
             let mut job = LayoutJob::single_section(text.to_owned(), TextFormat::simple(body(14.0), *TEXT));
@@ -492,7 +468,7 @@ pub fn link_row(ui: &mut Ui, text: &str) -> Response {
     let color = hector_core::motion::mix(TEXT, ACCENT_HOVER, hector_core::motion::hover(ui.ctx(), resp.id, resp.hovered()));
     ui.painter().text(pos2(rect.left(), rect.center().y), egui::Align2::LEFT_CENTER, text, body(14.0), color);
     icons::paint_centered(ui, pos2(rect.right() - 8.0, rect.center().y), 16.0, "chevron-right", color);
-    focus_ring(ui, &resp, 4);
+    focus_ring(ui, &resp, RADIUS_XS);
     resp
 }
 
@@ -514,9 +490,8 @@ pub fn ghost_icon_button(ui: &mut Ui, icon: &str, tip: &str, size: Vec2, pressed
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     resp.widget_info(|| WidgetInfo::selected(Role::Button, true, pressed, tip));
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tip);
-    let fill = if resp.hovered() { *BG_ELEV_2 } else { Color32::TRANSPARENT };
-    ui.painter().rect(rect, CornerRadius::same(RADIUS_SM), fill, Stroke::new(1.0, BORDER), StrokeKind::Inside);
-    icons::paint_centered(ui, rect.center(), 16.0, icon, TEXT);
+    let face = Key::outlined(motion::hover(ui.ctx(), resp.id, resp.hovered())).paint(ui.painter(), rect, Key::press(ui, &resp, true), true);
+    icons::paint_centered(ui, face.center(), 16.0, icon, TEXT);
     focus_ring(ui, &resp, RADIUS_SM);
     resp
 }
@@ -528,14 +503,14 @@ pub fn menu_button(ui: &mut Ui, icon: &str, text: &str, open: bool) -> Response 
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     resp.widget_info(|| WidgetInfo::selected(Role::Button, true, open, text));
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
-    let fill = if resp.hovered() { *BG_ELEV_2 } else { Color32::TRANSPARENT };
-    ui.painter().rect(rect, CornerRadius::same(RADIUS_SM), fill, Stroke::new(1.0, BORDER), StrokeKind::Inside);
+    let face = Key::outlined(motion::hover(ui.ctx(), resp.id, resp.hovered())).paint(ui.painter(), rect, Key::press(ui, &resp, true), true);
+    let cy = face.center().y;
     let mut x = rect.left() + 14.0;
-    icons::paint_centered(ui, pos2(x + 7.5, rect.center().y), 15.0, icon, TEXT);
+    icons::paint_centered(ui, pos2(x + 7.5, cy), 15.0, icon, TEXT);
     x += 15.0 + 6.0;
-    ui.painter().galley(pos2(x, rect.center().y - galley.size().y / 2.0), galley.clone(), *TEXT);
+    ui.painter().galley(pos2(x, cy - galley.size().y / 2.0), galley.clone(), *TEXT);
     x += galley.size().x + 6.0;
-    icons::chevron(ui, resp.id, pos2(x + 7.0, rect.center().y), 14.0, open, true, TEXT);
+    icons::chevron(ui, resp.id, pos2(x + 7.0, cy), 14.0, open, true, TEXT);
     focus_ring(ui, &resp, RADIUS_SM);
     resp
 }

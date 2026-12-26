@@ -232,7 +232,7 @@ fn new_project_then_edit_and_delete() {
     select_all(&mut h);
     h.root().type_text("Roman policier");
     h.step();
-    h.get_by_label("Contexte partagé").focus();
+    h.get_by_role_and_label(egui::accesskit::Role::MultilineTextInput, "Contexte partagé").focus();
     h.step();
     h.root().type_text("Ton sombre, phrases courtes.");
     h.step();

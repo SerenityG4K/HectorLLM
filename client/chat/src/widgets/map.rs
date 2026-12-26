@@ -145,7 +145,7 @@ pub fn show(ui: &mut Ui, data: &Value) {
         pos2(rect.center().x + ((x - view.cx) / view.per_px) as f32, rect.center().y + ((y - view.cy) / view.per_px) as f32)
     };
     let painter = ui.painter().with_clip_rect(rect);
-    painter.rect(rect, CornerRadius::same(10), BG_ELEV_2, Stroke::NONE, StrokeKind::Inside);
+    painter.rect(rect, CornerRadius::same(RADIUS), BG_ELEV_2, Stroke::NONE, StrokeKind::Inside);
     // Quadrillage (méridiens et parallèles).
     let (top_lat, left_lon) = unproject(view.cx - rect.width() as f64 / 2.0 * view.per_px, view.cy - rect.height() as f64 / 2.0 * view.per_px);
     let (bottom_lat, right_lon) = unproject(view.cx + rect.width() as f64 / 2.0 * view.per_px, view.cy + rect.height() as f64 / 2.0 * view.per_px);
@@ -177,7 +177,7 @@ pub fn show(ui: &mut Ui, data: &Value) {
         if !p.name.is_empty() {
             let galley = painter.layout_no_wrap(p.name.clone(), body(12.0), *TEXT);
             let r = Rect::from_min_size(pos2(c.x + 11.0, c.y - galley.size().y / 2.0 - 2.0), galley.size() + vec2(10.0, 4.0));
-            painter.rect_filled(r, CornerRadius::same(5), SURFACE.gamma_multiply(0.88));
+            painter.rect_filled(r, CornerRadius::same(RADIUS_XS), SURFACE.gamma_multiply(0.88));
             painter.galley(r.min + vec2(5.0, 2.0), galley, *TEXT);
         }
         if pointer.is_some_and(|pos| pos.distance(c) < 12.0) {
@@ -194,7 +194,7 @@ pub fn show(ui: &mut Ui, data: &Value) {
     painter.line_segment([base, base - vec2(0.0, 5.0)], bar);
     painter.line_segment([base + vec2(px, 0.0), base + vec2(px, -5.0)], bar);
     painter.text(base + vec2(px + 6.0, -2.0), Align2::LEFT_CENTER, format_length(len), body(11.5), *TEXT_DIM);
-    painter.rect_stroke(rect, CornerRadius::same(10), Stroke::new(1.0, BORDER), StrokeKind::Inside);
+    painter.rect_stroke(rect, CornerRadius::same(RADIUS), Stroke::new(1.0, BORDER), StrokeKind::Inside);
     if let Some(t) = tip {
         resp.on_hover_text(t);
     }

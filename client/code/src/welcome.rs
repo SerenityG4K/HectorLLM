@@ -1,10 +1,10 @@
 //! Accueil du mode Code sans session ouverte (`CodeEmpty` de `CodeWorkspace.jsx`) :
 //! présentation, « Ouvrir un dossier », dossiers récents, raccourcis utiles.
 //!
-//! Mouvement : le logo éclot, le titre monte lettre à lettre, puis chaque bloc arrive
-//! en fondu, l'un après l'autre.
+//! Mouvement : la touche du logo se relève, le titre monte lettre à lettre, puis chaque
+//! bloc arrive en fondu, juste après le précédent.
 
-use egui::{CornerRadius, Frame, Margin, RichText, ScrollArea, Sense, Stroke, Ui, vec2};
+use egui::{CornerRadius, Frame, Margin, Rect, RichText, ScrollArea, Sense, Stroke, Ui, pos2, vec2};
 use hector_core::theme::*;
 use hector_core::widgets::{self, Btn};
 use hector_core::motion::{self, Entrance};
@@ -40,7 +40,7 @@ pub fn show(ui: &mut Ui, recent: &[String], has_model: bool, sessions: usize) ->
                 ui.vertical_centered(|ui| {
                     ui.spacing_mut().item_spacing.y = 14.0;
                     logo(ui);
-                    let title = motion::cascade(ui, egui::Id::unique("code-welcome-title"), "Hector Code", heavy(30.0), |i, n| ACCENT_HOVER.lerp_to_gamma(*TEXT, i as f32 / (n.max(2) - 1) as f32), 0.12);
+                    let title = motion::cascade(ui, egui::Id::unique("code-welcome-title"), "Hector Code", heavy(30.0), |i, n| ACCENT_HOVER.lerp_to_gamma(*TEXT, i as f32 / (n.max(2) - 1) as f32), 0.06);
                     title.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Heading, true, "Hector Code"));
                     stage(ui, 0, |ui| {
                         ui.add(egui::Label::new(RichText::new(LEAD).size(14.5).color(TEXT_DIM).line_height(Some(23.0))).wrap().halign(egui::Align::Center));
@@ -88,23 +88,25 @@ pub fn show(ui: &mut Ui, recent: &[String], has_model: bool, sessions: usize) ->
 
 /// Bloc de l'accueil qui arrive à son tour (`rank`) : fondu et montée.
 fn stage<R>(ui: &mut Ui, rank: usize, add: impl FnOnce(&mut Ui) -> R) -> R {
-    let t = motion::appear(ui.ctx(), egui::Id::unique(("code-welcome-stage", rank)), 0.3 + 0.08 * rank as f32, 0.55);
-    Entrance::rise(motion::ease::emphasized(t), (t * 1.6).min(1.0), 12.0).show(ui, add)
+    let t = motion::appear(ui.ctx(), egui::Id::unique(("code-welcome-stage", rank)), 0.12 + 0.04 * rank as f32, motion::ENTER);
+    Entrance::rise(motion::ease::emphasized(t), (t * 1.8).min(1.0), 8.0).show(ui, add)
 }
 
-/// Pastille du logo (CSS `.code-empty-logo`) : elle éclot sur un ressort et fait un
-/// petit quart de tour.
+/// Logo : une grosse touche, la forme de tous les boutons de l'application. Elle apparaît
+/// enfoncée et se relève.
 fn logo(ui: &mut Ui) {
-    let (rect, _) = ui.allocate_exact_size(vec2(58.0, 58.0), Sense::hover());
-    let t = motion::appear(ui.ctx(), egui::Id::unique("code-welcome-logo"), 0.0, 0.7);
-    let e = motion::ease::spring(t, 0.55);
-    let ((), painted) = motion::record(ui, (t * 3.0).min(1.0), |ui| {
-        let shadow = egui::epaint::Shadow { offset: [0, 4], blur: 14, spread: 0, color: with_alpha(*ACCENT_HOVER, 89) };
-        ui.painter().add(shadow.as_shape(rect, CornerRadius::same(16)));
-        ui.painter().rect_filled(rect, CornerRadius::same(16), ACCENT);
-        icons::paint_rotated(ui, rect.center(), 30.0, "square-terminal", ON_ACCENT, -0.6 * (1.0 - e));
-    });
-    painted.transform(ui.ctx(), motion::scale_about(rect.center(), motion::lerp(0.5, 1.0, e)));
+    const EDGE: f32 = 5.0;
+    let (rect, _) = ui.allocate_exact_size(vec2(60.0, 60.0 + EDGE), Sense::hover());
+    let t = motion::appear(ui.ctx(), egui::Id::unique("code-welcome-logo"), 0.04, motion::ENTER);
+    let up = motion::firm(t);
+    let r = CornerRadius::same(RADIUS_LG);
+    let face = Rect::from_min_size(rect.min, vec2(60.0, 60.0)).translate(vec2(0.0, EDGE * (1.0 - up)));
+    let p = ui.painter();
+    p.add(Elevation::Raised.shadow().as_shape(rect, r));
+    p.rect_filled(Rect::from_min_max(pos2(rect.left(), rect.center().y), rect.max), r, ACCENT_EDGE);
+    p.rect_filled(face, r, ACCENT);
+    p.hline(face.left() + 9.0..=face.right() - 9.0, face.top() + 0.5, Stroke::new(1.0, SHEEN));
+    icons::paint_centered(ui, face.center(), 30.0, "square-terminal", ON_ACCENT);
 }
 
 fn no_model(ui: &mut Ui, out: &mut Vec<WelcomeAction>) {

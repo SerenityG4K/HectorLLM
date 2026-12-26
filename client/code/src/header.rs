@@ -1,25 +1,23 @@
 //! En-tête d'une session (`CodeHeader.jsx`) : titre, dossier (révélable dans
 //! l'explorateur), dossiers additionnels, branche git, worktree isolé et dossier
-//! courant du shell si connus ; état de la connexion, mode de permission, tâches en
+//! courant du shell si connus ; état de la connexion, tâches en
 //! arrière-plan, fichiers modifiés, mémoire du projet, navigateur et terminal intégrés.
-//! Le modèle, le raisonnement et la jauge de contexte sont sous la zone de saisie
+//! Le mode de permission, le modèle, le raisonnement et la jauge de contexte sont sous la zone de saisie
 //! (`bar.rs`).
 
-use egui::{Align, Align2, CornerRadius, CursorIcon, Layout, Rect, Response, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2};
-use hector_code_model::{CODE_MODES, Connection, PermissionMode, SessionInfo, WorktreeInfo, path_key};
+use egui::{Align, CornerRadius, Layout, Rect, Response, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2};
+use hector_code_model::{Connection, SessionInfo, WorktreeInfo, path_key};
 use hector_core::theme::*;
-use hector_core::widgets::{IconBtn, focus_ring, menu_item_checked, popup_frame};
+use hector_core::widgets::IconBtn;
 use hector_core::icons;
 use serde_json::Value;
 
-use crate::composer::mode_colors;
 use crate::paint;
 use crate::tasks;
 
 /// Ce que l'utilisateur a demandé dans l'en-tête.
 #[derive(Clone, Debug, PartialEq)]
 pub enum HeaderAction {
-    Mode(PermissionMode),
     ShowChanges,
     ShowMemory,
     /// Ouvre la fenêtre des échanges entre agents.
@@ -205,7 +203,7 @@ fn chip_in(ui: &mut Ui, icon: &str, text: &str, font: egui::FontId, max_w: f32, 
     let size = vec2(8.0 + 13.0 + 5.0 + g.size().x + 8.0, 20.0);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
     resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, text));
-    ui.painter().rect(rect, CornerRadius::same(255), BG, Stroke::new(1.0, BORDER), StrokeKind::Inside);
+    ui.painter().rect(rect, CornerRadius::same(RADIUS_XS), BG, Stroke::new(1.0, BORDER), StrokeKind::Inside);
     icons::paint_centered(ui, pos2(rect.left() + 8.0 + 6.5, rect.center().y), 13.0, icon, TEXT_DIM);
     paint::galley_left_center(ui, rect.left() + 8.0 + 13.0 + 5.0, rect.center().y, g, TEXT_DIM);
     resp.on_hover_text(tip)
@@ -219,52 +217,51 @@ fn worktree_chip(ui: &mut Ui, w: &WorktreeInfo) -> Response {
     let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
     let label = format!("Worktree : {name}");
     resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, &label));
-    ui.painter().rect(rect, CornerRadius::same(255), ACCENT.gamma_multiply(0.22), Stroke::new(1.0, ACCENT), StrokeKind::Inside);
+    ui.painter().rect(rect, CornerRadius::same(RADIUS_XS), ACCENT.gamma_multiply(0.22), Stroke::new(1.0, ACCENT), StrokeKind::Inside);
     icons::paint_centered(ui, pos2(rect.left() + 8.0 + 6.5, rect.center().y), 13.0, "split", ON_ACCENT_SOFT);
     paint::galley_left_center(ui, rect.left() + 8.0 + 13.0 + 5.0, rect.center().y, g, ON_ACCENT_SOFT);
     resp.on_hover_text(worktree_tooltip(w))
 }
 
-fn mode_select_width(ui: &Ui, mode: PermissionMode) -> f32 {
-    9.0 + 14.0 + 6.0 + paint::text_width(ui, mode.label(), strong(13.0)) + 6.0 + 13.0 + 6.0
-}
+/// Côté d'un bouton de l'en-tête.
+const HEAD_BTN: f32 = 28.0;
 
 fn side_width(ui: &Ui, v: &HeaderView<'_>) -> f32 {
     let conn = if v.connection == Connection::Retrying { paint::text_width(ui, "Reconnexion…", body(12.0)) + 10.0 } else { 0.0 };
     let tasks_w = tasks::button_width(ui, v.tasks_running) + 6.0;
-    conn + mode_select_width(ui, v.session.mode) + 10.0 + tasks_w + 26.0 + 6.0 + 26.0 + 6.0 + 26.0 + 6.0 + 26.0 + 6.0 + 26.0 + 6.0 + 26.0
+    conn + tasks_w + 6.0 * (HEAD_BTN + 6.0)
 }
 
 /// Contrôles de droite (dessinés de droite à gauche) ; renvoie le rectangle du bouton
 /// des tâches.
 fn side(ui: &mut Ui, v: &HeaderView<'_>, actions: &mut Vec<HeaderAction>) -> Rect {
     ui.spacing_mut().item_spacing.x = 6.0;
-    if browser_button(ui, v.browser_open, v.browser_busy).clicked() {
+    let tip = if v.browser_busy { "Navigateur intégré\nHector Code agit dans une page" } else { "Navigateur intégré" };
+    if panel_button(ui, "globe", "Navigateur", tip, v.browser_open, v.browser_busy).clicked() {
         actions.push(HeaderAction::ToggleBrowser);
     }
-    if terminal_button(ui, v.terminal_open, v.terminal_busy).clicked() {
+    // (Ctrl+² : la touche physique sous Échap.)
+    let tip = if v.terminal_busy { "Terminal intégré (Ctrl+², touche sous Échap)\nHector Code exécute une commande" } else { "Terminal intégré (Ctrl+², touche sous Échap)" };
+    if panel_button(ui, "square-terminal", "Terminal", tip, v.terminal_open, v.terminal_busy).clicked() {
         actions.push(HeaderAction::ToggleTerminal);
     }
-    if side_button(ui, v.side_open, v.side_busy).clicked() {
+    let tip = if v.side_busy { "Questions à côté (/btw)\nUne réponse s’écrit" } else { "Questions à côté (/btw) : sans interrompre le tour ni l’ajouter à la conversation" };
+    if panel_button(ui, "message-circle-question", "Questions à côté", tip, v.side_open, v.side_busy).clicked() {
         actions.push(HeaderAction::ToggleSide);
     }
     let tasks_resp = tasks::header_button(ui, v.tasks_running, v.tasks_open);
     if tasks_resp.clicked() {
         actions.push(HeaderAction::ToggleTasks);
     }
-    if IconBtn::new("message-square", "Échanges entre agents").size(26.0, 16.0).show(ui).clicked() {
+    if IconBtn::new("message-square", "Échanges entre agents").size(HEAD_BTN, 16.0).show(ui).clicked() {
         actions.push(HeaderAction::ShowAgents);
     }
-    if IconBtn::new("file-diff", "Fichiers modifiés pendant la session").size(26.0, 16.0).show(ui).clicked() {
+    if IconBtn::new("file-diff", "Fichiers modifiés pendant la session").size(HEAD_BTN, 16.0).show(ui).clicked() {
         actions.push(HeaderAction::ShowChanges);
     }
     let mem_tip = format!("Mémoire du projet ({})", v.memory_file);
-    if IconBtn::new("file-code", &mem_tip).size(26.0, 16.0).show(ui).clicked() {
+    if IconBtn::new("file-code", &mem_tip).size(HEAD_BTN, 16.0).show(ui).clicked() {
         actions.push(HeaderAction::ShowMemory);
-    }
-    ui.add_space(4.0);
-    if let Some(m) = mode_select(ui, v.session.mode) {
-        actions.push(HeaderAction::Mode(m));
     }
     if v.connection == Connection::Retrying {
         let a = paint::pulse(ui);
@@ -277,104 +274,11 @@ fn side(ui: &mut Ui, v: &HeaderView<'_>, actions: &mut Vec<HeaderAction>) -> Rec
     tasks_resp.rect
 }
 
-/// Bouton « Navigateur » (globe) : ouvre ou ferme le panneau du navigateur intégré ;
-/// pastille qui pulse quand le modèle agit dans une page.
-fn browser_button(ui: &mut Ui, open: bool, busy: bool) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
-    resp.widget_info(|| WidgetInfo::selected(Role::Button, true, open, "Navigateur"));
-    let tip = if busy { "Navigateur intégré
-Hector Code agit dans une page" } else { "Navigateur intégré" };
-    let resp = resp.on_hover_text(tip).on_hover_cursor(CursorIcon::PointingHand);
-    let hot = resp.hovered() || open;
-    if hot {
-        ui.painter().rect_filled(rect, CornerRadius::same(RADIUS_SM), BG_ELEV_2);
-    }
-    icons::paint_centered(ui, rect.center(), 15.0, "globe", if hot { TEXT } else { TEXT_DIM });
-    if busy {
-        let c = pos2(rect.right() - 5.0, rect.top() + 5.0);
-        ui.painter().circle_filled(c, 4.5, BG_ELEV);
-        ui.painter().circle_filled(c, 3.5, ACCENT_HOVER.gamma_multiply(paint::pulse(ui)));
-    }
-    focus_ring(ui, &resp, RADIUS_SM);
-    resp
-}
-
-/// Bouton « Terminal » : ouvre ou ferme le panneau du terminal intégré (Ctrl+`, touche
-/// physique sous Échap) ;
-/// pastille qui pulse quand le modèle agit dans un onglet.
-fn terminal_button(ui: &mut Ui, open: bool, busy: bool) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
-    resp.widget_info(|| WidgetInfo::selected(Role::Button, true, open, "Terminal"));
-    let tip = if busy { "Terminal intégré (Ctrl+², touche sous Échap)\nHector Code exécute une commande" } else { "Terminal intégré (Ctrl+², touche sous Échap)" };
-    let resp = resp.on_hover_text(tip).on_hover_cursor(CursorIcon::PointingHand);
-    let hot = resp.hovered() || open;
-    if hot {
-        ui.painter().rect_filled(rect, CornerRadius::same(RADIUS_SM), BG_ELEV_2);
-    }
-    icons::paint_centered(ui, rect.center(), 15.0, "square-terminal", if hot { TEXT } else { TEXT_DIM });
-    if busy {
-        let c = pos2(rect.right() - 5.0, rect.top() + 5.0);
-        ui.painter().circle_filled(c, 4.5, BG_ELEV);
-        ui.painter().circle_filled(c, 3.5, ACCENT_HOVER.gamma_multiply(paint::pulse(ui)));
-    }
-    focus_ring(ui, &resp, RADIUS_SM);
-    resp
-}
-
-/// Bouton « Questions à côté » (« /btw ») : ouvre ou ferme leur panneau ; pastille qui
-/// pulse pendant qu'une réponse s'écrit.
-fn side_button(ui: &mut Ui, open: bool, busy: bool) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
-    resp.widget_info(|| WidgetInfo::selected(Role::Button, true, open, "Questions à côté"));
-    let tip = if busy { "Questions à côté (/btw)\nUne réponse s’écrit" } else { "Questions à côté (/btw) : sans interrompre le tour ni l’ajouter à la conversation" };
-    let resp = resp.on_hover_text(tip).on_hover_cursor(CursorIcon::PointingHand);
-    let hot = resp.hovered() || open;
-    if hot {
-        ui.painter().rect_filled(rect, CornerRadius::same(RADIUS_SM), BG_ELEV_2);
-    }
-    icons::paint_centered(ui, rect.center(), 15.0, "message-circle-question", if hot { TEXT } else { TEXT_DIM });
-    if busy {
-        let c = pos2(rect.right() - 5.0, rect.top() + 5.0);
-        ui.painter().circle_filled(c, 4.5, BG_ELEV);
-        ui.painter().circle_filled(c, 3.5, ACCENT_HOVER.gamma_multiply(paint::pulse(ui)));
-    }
-    focus_ring(ui, &resp, RADIUS_SM);
-    resp
-}
-
-/// Sélecteur du mode de permission ; « Sans permissions » passe par une confirmation
-/// (le choix est seulement renvoyé : la sélection affichée ne change pas).
-fn mode_select(ui: &mut Ui, mode: PermissionMode) -> Option<PermissionMode> {
-    let info = mode.info();
-    let w = mode_select_width(ui, mode);
-    let (rect, resp) = ui.allocate_exact_size(vec2(w, 28.0), Sense::click());
-    resp.widget_info(|| {
-        let mut wi = WidgetInfo::labeled(Role::ComboBox, true, "Mode de permission");
-        wi.current_text_value = Some(info.label.to_owned());
-        wi
-    });
-    let resp = resp.on_hover_text(format!("{}\nMaj+Tab : mode suivant", info.hint)).on_hover_cursor(CursorIcon::PointingHand);
-    let (fill, border, fg) = mode_colors(mode);
-    let (fill, fg) = if mode == PermissionMode::Default { (*BG_ELEV, *TEXT) } else { (fill, fg) };
-    let border = if resp.has_focus() { *ACCENT_HOVER } else { border };
-    ui.painter().rect(rect, CornerRadius::same(RADIUS_SM), fill, Stroke::new(1.0, border), StrokeKind::Inside);
-    let cy = rect.center().y;
-    icons::paint_centered(ui, pos2(rect.left() + 9.0 + 7.0, cy), 14.0, info.icon, fg);
-    ui.painter().text(pos2(rect.left() + 9.0 + 14.0 + 6.0, cy), Align2::LEFT_CENTER, info.label, strong(13.0), fg);
-    icons::paint_centered(ui, pos2(rect.right() - 6.0 - 6.5, cy), 13.0, "chevron-down", fg.gamma_multiply(0.7));
-    focus_ring(ui, &resp, RADIUS_SM);
-    let mut chosen = None;
-    egui::Popup::menu(&resp).width(200.0).frame(popup_frame()).show(|ui| {
-        for m in CODE_MODES {
-            if menu_item_checked(ui, m.label, m.mode == mode).clicked() {
-                if m.mode != mode {
-                    chosen = Some(m.mode);
-                }
-                ui.close();
-            }
-        }
-    });
-    chosen
+/// Bouton de panneau de l'en-tête : allumé quand le panneau est ouvert, avec une pastille
+/// qui bat quand le modèle y travaille (`busy`).
+fn panel_button(ui: &mut Ui, icon: &str, name: &str, tip: &str, open: bool, busy: bool) -> Response {
+    let dot = busy.then(|| ACCENT_HOVER.gamma_multiply(paint::pulse(ui)));
+    IconBtn::new(icon, tip).label(name).size(HEAD_BTN, 16.0).active(open).dot(dot, BG_ELEV).show(ui)
 }
 
 #[cfg(test)]

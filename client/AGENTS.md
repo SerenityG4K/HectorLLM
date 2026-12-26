@@ -206,8 +206,8 @@ tour d'un orchestrateur) finit en bloc refusé « Bloqué par le mode Auto : …
   et `Color32::PLACEHOLDER` sont permis). Une couleur qui manque devient un jeton, avec sa
   valeur claire **et** sa valeur sombre (voir « Thème clair et sombre »). Widgets communs dans
   `widgets.rs` (`Btn`, `IconBtn`, `Input`, `select`, `toggle_row`, `Dialog`, `confirm`,
-  `banner`, `menu_item`, `choice_card`, `copy_button`, `segmented`, `dashed_round_rect`…). Un composant propre à un
-  domaine reste dans son crate.
+  `banner`, `menu_item`, `choice_card`, `copy_button`, `segmented`, `dashed_round_rect`…, voir
+  « Relief et formes »). Un composant propre à un domaine reste dans son crate.
 - **Accessibilité** : chaque widget cliquable a un `widget_info` (rôle + libellé) et un contour
   de focus (`widgets::focus_ring`). Les tests d'interface trouvent les éléments par ces libellés.
 - **Texte d'interface en français**, avec les caractères exacts (« », ’, espaces fines insécables
@@ -242,9 +242,9 @@ tour d'un orchestrateur) finit en bloc refusé « Bloqué par le mode Auto : …
   d'Hector Code `INPUT_BG`, champs (message du chat, réglages) `FIELD_BG`, élément choisi
   d'une liste (barre latérale) `SELECTED`, poignée d'interrupteur
   `KNOB`, coche `CHECK_FG` ; texte blanc sur fond saturé ou voile `ON_COLOR` (notification
-  d'erreur `DANGER_FILL`, voile `SCRIM`). Ombres : `theme::shadow(alpha)`,
-  `warm_shadow(alpha)`, `text_shadow(f)` — jamais `TEXT.gamma_multiply` comme ombre (il
-  deviendrait une lueur claire en sombre).
+  d'erreur `DANGER_FILL`, voile `SCRIM`). Ombres : `theme::Elevation` (voir « Relief et
+  formes ») ; ailleurs `theme::shadow(alpha)`, `warm_shadow(alpha)`, `text_shadow(f)` —
+  jamais `TEXT.gamma_multiply` comme ombre (il deviendrait une lueur claire en sombre).
 - Le thème courant est global au processus : la coquille appelle `theme::sync(ctx)` au début
   de chaque image (préférence ou thème de Windows en mode « Système ») ; les réglages
   appellent `theme::set_appearance(ctx, Appearance::…)` et enregistrent la préférence locale
@@ -257,7 +257,44 @@ tour d'un orchestrateur) finit en bloc refusé « Bloqué par le mode Auto : …
   (`text_stays_readable_on_every_surface`, `dark_theme_reaches_wcag_aa`), valeur claire
   identique à l'existant.
 
+## Relief et formes
+
+Une interface propre, un peu de relief, plutôt ferme : la profondeur dit ce qu'un élément
+fait, jamais « joli ».
+
+- **Quatre niveaux d'ombre**, `theme::Elevation` : `Resting` (segment ou onglet choisi,
+  poignée d'interrupteur, saisie au repos), `Raised` (saisie où l'on écrit, par
+  `Elevation::lifted(t)`, demande d'autorisation, notification), `Floating` (menus), `Modal`
+  (fenêtres). `Frame::shadow(Elevation::Raised.shadow())` ou `widgets::raised_shape` ; pas
+  d'ombre écrite à la main.
+- **La touche** est la forme des boutons : une face sur une tranche nette (`KEY_EDGE`,
+  `ACCENT_EDGE`), qui s'enfonce de `KEY_TRAVEL` sous le doigt et ne s'étire jamais.
+  `widgets::Btn` et `IconBtn` la dessinent ; pour un bouton fait à la main, `widgets::Key`.
+  Les raccourcis montrés dans un texte ont la même forme en petit (`widgets::kbd`).
+- **Rayons** : `RADIUS_XS` (5 : pastilles, étiquettes, lignes de menu), `RADIUS_SM` (7 :
+  boutons, champs, cartes), `RADIUS` (10 : saisie, menus), `RADIUS_LG` (14 : fenêtres). Le rond
+  plein est réservé aux points d'état, avatars, jauges et interrupteurs.
+- **Relief seulement pour agir.** Une rangée d'état (modèle, raisonnement, mode ordinaire sous
+  la saisie) est plate au repos : `widgets::hover_wash` pose un fond au survol. Une case à
+  contour passe de `repos` à `survol` avec `widgets::tile`. L'élément choisi d'une liste a
+  `widgets::selection_shape` (fond et trait d'accent), partout pareil.
+- **Saisie** : carte posée sur le fond, bords alignés sur la colonne de lecture,
+  `send_button` et `stop_button` communs au Chat et à Hector Code. Sous la saisie, **une seule
+  rangée** : mode de permission (Hector Code), modèle, raisonnement, mot d'aide, compteur.
+  L'aide n'occupe que la place libre (entière ou absente, la suite dans l'infobulle) ; à
+  l'étroit, le nom du fournisseur puis celui du mode s'effacent avant celui du modèle.
+- **Titres de section** en minuscules avec une majuscule initiale, `strong` ; pas de capitales.
+- **Code en ligne** : `widgets::inline_code` pour le style, `widgets::text_with_code` pour
+  l'affichage (le `background` d'egui pend sous le texte quand la hauteur de ligne est fixée).
+- Bords alignés : un `Frame` ajoute ses marges **et** son trait à la largeur du contenu
+  (`set_width(largeur - marges - 2.0)` pour un trait de 1).
+
 ## Mouvement (`core/src/motion.rs`)
+
+- **Court et ferme.** Trois durées, pas d'autres : `FAST` (0,1 s : survol, appui), `BASE`
+  (0,2 s : bascule d'état), `ENTER` (0,32 s : entrée d'un élément). Un seul ressort,
+  `motion::firm`, qui dépasse à peine. Déplacements courts (8 à 18 px), échelle jamais sous
+  0,94. Les lignes d'une liste entrent avec `motion::row_in(ctx, id, rang)`.
 
 - **Rien ne bouge la mise en page ni les zones cliquables.** Une entrée dessine à sa place
   puis transforme ses formes après coup : `motion::record(ui, opacité, |ui| …)` rend une
@@ -276,6 +313,10 @@ tour d'un orchestrateur) finit en bloc refusé « Bloqué par le mode Auto : …
 - Menus, listes, infobulles et fenêtres modales éclosent tout seuls (greffon `Popups`,
   installé par `hector_core::install`) ; un calque qui anime lui-même ses éléments s'en
   exclut par `motion::no_pop` (notifications).
+  - À la fermeture, `Popups` rejoue 0,09 s les dernières formes de la fenêtre, qui
+    s'effacent : elle n'existe déjà plus, les clics vont à ce qu'elle cachait. Les textures
+    de ces formes sont retenues (`KeptTextures`) : egui libère sinon à l'image suivante les
+    icônes que plus rien ne dessine. `motion::leaving_count` sert aux tests.
 - Chaque appui sur un élément cliquable a son onde (greffon `Ripples`, installé avec
   `Popups`) :
   - un voile translucide de la couleur du texte grandit depuis le point d'appui jusqu'à
@@ -423,7 +464,9 @@ tour d'un orchestrateur) finit en bloc refusé « Bloqué par le mode Auto : …
 - Une `Area` (donc une `Modal`) borne son contenu à **sa taille de l'image précédente** :
   un corps qui doit grandir passe par un sous-`Ui` à `max_rect` explicite (c'est ce que fait
   `DialogUi::body`). Le thème impose 30 px aux widgets interactifs : un `TextEdit` encadré
-  remet `interact_size.y` à 0 (fait dans `widgets::Input`).
+  remet `interact_size.y` à 0 (fait dans `widgets::Input`), sinon son texte colle en haut.
+- L'étiquette d'un champ et le champ portent le même libellé : dans un test, visez le champ
+  par son rôle (`get_by_role_and_label(Role::TextInput, …)`, `PasswordInput` pour un secret).
 
 ## Windows : pièges connus
 

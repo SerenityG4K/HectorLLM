@@ -1,9 +1,10 @@
 //! Briques des widgets du chat (CSS `.chat-widget …`) : paragraphes, tableaux,
 //! onglets, pagination, boutons de copie, listes numérotées.
 
-use egui::{Align, Color32, CornerRadius, CursorIcon, Id, Label, Layout, Rect, Response, RichText, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2};
+use egui::{Align, Color32, CursorIcon, Id, Label, Layout, Rect, Response, RichText, Role, Sense, Stroke, Ui, WidgetInfo, pos2, vec2};
 use hector_core::theme::*;
-use hector_core::widgets::{Btn, focus_ring};
+use hector_core::motion;
+use hector_core::widgets::{self, Btn, focus_ring};
 
 use crate::paint;
 
@@ -130,12 +131,15 @@ pub fn tabs(ui: &mut Ui, id: Id, labels: &[String], current: usize) -> usize {
                 let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x + 24.0, galley.size().y + 18.0), Sense::click());
                 resp.widget_info(|| WidgetInfo::selected(Role::Tab, true, active, label));
                 let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
-                let color = if active { LINK } else if resp.hovered() { TEXT } else { TEXT_DIM };
-                ui.painter().galley(pos2(rect.left() + 12.0, rect.top() + 9.0), galley, *color);
-                if active {
-                    ui.painter().hline(rect.left()..=rect.right(), rect.bottom() - 1.0, Stroke::new(2.0, LINK));
+                let on = motion::toward(ui.ctx(), resp.id.with("on"), active, motion::BASE);
+                let color = motion::mix(motion::mix(TEXT_DIM, TEXT, motion::hover(ui.ctx(), resp.id, resp.hovered())), LINK, on);
+                ui.painter().galley(pos2(rect.left() + 12.0, rect.top() + 9.0), galley, color);
+                if on > 0.0 {
+                    // Le trait de l'onglet choisi s'ouvre depuis son milieu.
+                    let half = rect.width() / 2.0 * on;
+                    ui.painter().hline(rect.center().x - half..=rect.center().x + half, rect.bottom() - 1.0, Stroke::new(2.0, LINK));
                 }
-                focus_ring(ui, &resp, 4);
+                focus_ring(ui, &resp, RADIUS_XS);
                 if resp.clicked() {
                     chosen = i;
                 }
@@ -190,13 +194,14 @@ pub fn choice(ui: &mut Ui, text: &str, selected: bool, enabled: bool, full_width
     let (rect, resp) = ui.allocate_exact_size(vec2(w, h), sense);
     resp.widget_info(|| WidgetInfo::selected(Role::Button, enabled, selected, text));
     let resp = if enabled { resp.on_hover_cursor(CursorIcon::PointingHand) } else { resp };
-    let hot = selected || (enabled && resp.hovered());
-    let (fill, stroke) = if hot { (SURFACE.lerp_to_gamma(*ACCENT, 0.2), CHART_SERIES[0]) } else { (*SURFACE, BORDER) };
+    let t = motion::hover(ui.ctx(), resp.id, selected || (enabled && resp.hovered()));
     let alpha = if enabled { 1.0 } else { 0.55 };
-    ui.painter().rect(rect, CornerRadius::same(9), fill.gamma_multiply(alpha), Stroke::new(1.0, stroke.gamma_multiply(alpha)), StrokeKind::Inside);
+    let rest = (SURFACE.gamma_multiply(alpha), BORDER.gamma_multiply(alpha));
+    let hot = (SURFACE.lerp_to_gamma(*ACCENT, 0.2).gamma_multiply(alpha), CHART_SERIES[0].gamma_multiply(alpha));
+    widgets::tile(ui.painter(), rect, RADIUS_SM, rest, hot, t);
     let pos = if full_width { pos2(rect.center().x - galley.size().x / 2.0, rect.center().y - galley.size().y / 2.0) } else { pos2(rect.left() + 16.0, rect.center().y - galley.size().y / 2.0) };
     ui.painter().galley(pos, galley, TEXT.gamma_multiply(alpha));
-    focus_ring(ui, &resp, 9);
+    focus_ring(ui, &resp, RADIUS_SM);
     resp
 }
 

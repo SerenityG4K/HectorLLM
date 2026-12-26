@@ -1,14 +1,15 @@
 //! Rangée sous la zone de saisie (avant dans l'en-tête de `CodeHeader.jsx`) : bouton du
 //! modèle de la session, qui ouvre le menu des modèles (et sa section du raisonnement),
 //! bouton du raisonnement (niveau, conservation : `hector_core::reasoning`) et compteur
-//! de jetons. La zone de saisie la place à côté de sa ligne d'aide, ou dessus.
+//! de jetons ; entre les deux, un mot d'aide quand il tient.
 
-use egui::{Align2, CornerRadius, CursorIcon, Rect, Response, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2};
+use egui::{Align2, CursorIcon, Rect, Response, Role, Sense, Ui, WidgetInfo, pos2, vec2};
 use hector_core::icons;
 use hector_core::reasoning::{self, ButtonOut, ButtonView, Options, Setting};
 use hector_core::theme::*;
-use hector_core::widgets::focus_ring;
+use hector_core::widgets::{focus_ring, hover_wash};
 
+use crate::complete::Hint;
 use crate::meter;
 use crate::model_menu::EffectiveModel;
 use crate::paint;
@@ -86,8 +87,8 @@ fn model_parts(v: &BarView) -> (Option<String>, Option<String>, bool) {
     }
 }
 
-/// Largeur naturelle du bouton du modèle (texte entier, 340 px au plus).
-fn model_width(ui: &Ui, v: &BarView) -> f32 {
+/// Largeur du bouton du modèle, texte entier.
+fn model_natural(ui: &Ui, v: &BarView) -> f32 {
     let (p, m, d) = model_parts(v);
     let mut w = 10.0 + 14.0 + 6.0;
     if let Some(p) = &p {
@@ -100,7 +101,12 @@ fn model_width(ui: &Ui, v: &BarView) -> f32 {
     if d {
         w += 6.0 + paint::text_width(ui, "(par défaut)", body(12.0));
     }
-    (w + 6.0 + 13.0 + 10.0).min(MODEL_MAX)
+    w + 6.0 + 13.0 + 10.0
+}
+
+/// Largeur voulue du bouton du modèle (texte entier, 340 px au plus).
+fn model_width(ui: &Ui, v: &BarView) -> f32 {
+    model_natural(ui, v).min(MODEL_MAX)
 }
 
 /// Largeur des éléments autres que le modèle (raisonnement, compteur sous cette forme, écarts).
@@ -109,22 +115,30 @@ fn fixed_width(ui: &Ui, v: &BarView, fit: meter::Fit) -> f32 {
     effort + 2.0 * GAP + meter::width_fit(ui, v.tokens, v.context, fit)
 }
 
-/// Largeur de la rangée sans rien tronquer.
-pub fn natural_width(ui: &Ui, v: &BarView) -> f32 {
-    model_width(ui, v) + fixed_width(ui, v, meter::Fit::Full)
-}
-
 /// Forme du compteur qui tient dans `width` à côté d'un bouton du modèle tronqué à
 /// MODEL_MIN (anneau seul en dernier recours).
 fn meter_fit(ui: &Ui, v: &BarView, width: f32) -> meter::Fit {
     [meter::Fit::Full, meter::Fit::Short].into_iter().find(|f| MODEL_MIN + fixed_width(ui, v, *f) <= width).unwrap_or(meter::Fit::Ring)
 }
 
-/// Dessine la rangée dans `width` : le compteur se raccourcit, puis le bouton du modèle
-/// se tronque, pour ne jamais déborder.
-/// `spread` : modèle et raisonnement à gauche, compteur à droite (rangée seule) ; sinon
-/// les trois se suivent (à droite de la ligne d'aide).
-pub fn show(ui: &mut Ui, v: &BarView, width: f32, spread: bool) -> BarOut {
+/// Mot d'aide dans la place libre `room` : entier ou absent (l'infobulle dit la suite).
+pub fn hint_line(ui: &mut Ui, hint: &Hint, room: f32) {
+    let g = paint::one_line(ui, &hint.text, body(12.0), MUTED, f32::INFINITY);
+    if g.size().x > room {
+        return;
+    }
+    let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x, 20.0), Sense::hover());
+    resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, &hint.text));
+    if !hint.tip.is_empty() {
+        resp.on_hover_text(&hint.tip);
+    }
+    paint::galley_left_center(ui, rect.left(), rect.center().y, g, MUTED);
+}
+
+/// Dessine la rangée dans `width` : modèle et raisonnement à gauche, compteur à droite,
+/// aide entre les deux. Le compteur se raccourcit, puis le bouton du modèle se tronque,
+/// pour ne jamais déborder.
+pub fn show(ui: &mut Ui, v: &BarView, width: f32, hint: &Hint) -> BarOut {
     let mut out = BarOut::default();
     let fit = meter_fit(ui, v, width);
     let fixed = fixed_width(ui, v, fit);
@@ -144,8 +158,9 @@ pub fn show(ui: &mut Ui, v: &BarView, width: f32, spread: bool) -> BarOut {
             out.reasoning = reasoning::button(ui, &view);
         }
         let meter_w = meter::width_fit(ui, v.tokens, v.context, fit);
-        let gap = if spread { (ui.available_width() - meter_w).max(2.0 * GAP) } else { 2.0 * GAP };
-        ui.add_space(gap);
+        ui.add_space(GAP);
+        hint_line(ui, hint, ui.available_width() - meter_w - 2.0 * GAP);
+        ui.add_space((ui.available_width() - meter_w).max(GAP));
         meter::show_fit(ui, v.tokens, v.context, fit);
     });
     out
@@ -163,15 +178,8 @@ fn model_button(ui: &mut Ui, v: &BarView, width: f32) -> Response {
     let open = v.menu_open;
     resp.widget_info(|| WidgetInfo::selected(Role::Button, true, open, &label));
     let resp = resp.on_hover_text(model_tooltip(v)).on_hover_cursor(CursorIcon::PointingHand);
-    let border = if open || resp.has_focus() {
-        ACCENT_HOVER
-    } else if resp.hovered() {
-        ACCENT
-    } else {
-        BORDER
-    };
-    let fill = if resp.hovered() || open { *BG_ELEV_2 } else { *BG_ELEV };
-    ui.painter().rect(rect, CornerRadius::same(RADIUS_SM), fill, Stroke::new(1.0, border), StrokeKind::Inside);
+    // Plat au repos : la rangée se lit comme une ligne d'état, pas comme des boutons.
+    hover_wash(ui, &resp, rect, RADIUS_SM, resp.hovered() || open);
     let cy = rect.center().y;
     let mut x = rect.left() + 10.0;
     let icon = if v.remote || v.effective.claude { "cloud" } else { "bot" };
@@ -180,6 +188,8 @@ fn model_button(ui: &mut Ui, v: &BarView, width: f32) -> Response {
     let caret_x = rect.right() - 10.0 - 6.5;
     icons::paint_centered(ui, pos2(caret_x, cy), 13.0, "chevron-down", MUTED);
     let end = caret_x - 6.5 - 6.0;
+    // À l'étroit, le nom du modèle passe avant celui du fournisseur (que dit l'infobulle).
+    let provider = provider.filter(|_| model.is_none() || model_natural(ui, v) <= width + 0.5);
     match (&provider, &model) {
         (_, None) => {
             let g = paint::one_line(ui, "Choisir un modèle", body(13.0), MUTED, end - x);
@@ -187,7 +197,7 @@ fn model_button(ui: &mut Ui, v: &BarView, width: f32) -> Response {
         }
         (p, Some(m)) => {
             if let Some(p) = p {
-                let g = paint::one_line(ui, p, strong(13.0), TEXT_DIM, (end - x) * 0.5);
+                let g = paint::one_line(ui, p, strong(13.0), TEXT_DIM, end - x);
                 let w = g.size().x;
                 paint::galley_left_center(ui, x, cy, g, TEXT_DIM);
                 x += w + 6.0;

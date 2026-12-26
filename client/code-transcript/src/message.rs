@@ -7,7 +7,6 @@
 use std::borrow::Cow;
 use std::collections::HashSet;
 
-use egui::epaint::Shadow;
 use egui::text::{LayoutJob, TextFormat};
 use egui::{
     Align, Color32, CornerRadius, CursorIcon, FontId, Frame, Id, Image, Label, Layout, Margin, Rect, Response, RichText, Role, ScrollArea, Sense, Shape,
@@ -206,8 +205,7 @@ pub(crate) fn user_message(ui: &mut Ui, env: &mut Env<'_>, m: &Message, live: bo
     let frame = Frame::new()
         .fill(*BG_ELEV_2)
         .corner_radius(RADIUS_SM)
-        .inner_margin(Margin { left: 6, right: 10, top: 7, bottom: 7 })
-        .outer_margin(Margin { left: -6, right: 0, top: 0, bottom: 0 });
+        .inner_margin(Margin { left: 0, right: 10, top: 7, bottom: 7 });
     let resp = frame.show(ui, |ui| {
         let w = ui.available_width();
         let top = ui.cursor().min;
@@ -304,12 +302,12 @@ pub(crate) fn user_images(ui: &mut Ui, env: &mut Env<'_>, m: &Message) {
             let img = Image::from_bytes(format!("bytes://ct-image/{key}"), egui::load::Bytes::Shared(bytes))
                 .fit_to_original_size(1.0)
                 .max_size(vec2(140.0, 110.0))
-                .corner_radius(6)
+                .corner_radius(RADIUS_XS)
                 .sense(Sense::click());
             let r = ui.add(img);
-            ui.painter().rect_stroke(r.rect, CornerRadius::same(6), Stroke::new(1.0, BORDER), StrokeKind::Inside);
+            ui.painter().rect_stroke(r.rect, CornerRadius::same(RADIUS_XS), Stroke::new(1.0, BORDER), StrokeKind::Inside);
             r.widget_info(|| WidgetInfo::labeled(Role::Image, true, &alt));
-            focus_ring(ui, &r, 6);
+            focus_ring(ui, &r, RADIUS_XS);
             if r.clicked() {
                 clicked = Some(i);
             }
@@ -341,10 +339,10 @@ fn expanded_prompt(ui: &mut Ui, base: Id, content: &str) {
     }
     icons::chevron(ui, resp.id, pos2(rect.left() + 5.0, rect.center().y), 11.0, open, false, TEXT_DIM);
     ui.painter().galley(pos2(rect.left() + 14.0, rect.center().y - g.size().y / 2.0), g, *TEXT_DIM);
-    focus_ring(ui, &resp, 4);
+    focus_ring(ui, &resp, RADIUS_XS);
     if open {
         let w = ui.available_width();
-        Frame::new().fill(*BG_ELEV).stroke(Stroke::new(1.0, BORDER)).corner_radius(6).inner_margin(Margin::symmetric(10, 8)).show(ui, |ui| {
+        Frame::new().fill(*BG_ELEV).stroke(Stroke::new(1.0, BORDER)).corner_radius(RADIUS_XS).inner_margin(Margin::symmetric(10, 8)).show(ui, |ui| {
             ui.set_width(w - 22.0);
             ScrollArea::vertical().id_salt(id.with("scroll")).max_height(244.0).auto_shrink([false, true]).show(ui, |ui| {
                 ui.add(Label::new(RichText::new(tabs(content)).font(mono(SMALL)).color(TEXT)).wrap().selectable(true));
@@ -471,7 +469,7 @@ fn reasoning_panel(ui: &mut Ui, env: &mut Env<'_>, key: &str, text: &str, thinki
     let seconds = env.clocks.track(key, thinking, env.time);
     let label = reasoning_label(env.agent, thinking, seconds);
     let w = ui.available_width();
-    let frame = if expanded { Frame::new().fill(*BG_ELEV_2).stroke(Stroke::new(1.0, BORDER)).corner_radius(10) } else { Frame::new().stroke(Stroke::new(1.0, Color32::TRANSPARENT)).corner_radius(10) };
+    let frame = if expanded { Frame::new().fill(*BG_ELEV_2).stroke(Stroke::new(1.0, BORDER)).corner_radius(RADIUS) } else { Frame::new().stroke(Stroke::new(1.0, Color32::TRANSPARENT)).corner_radius(RADIUS) };
     frame.show(ui, |ui| {
         ui.set_width(w - 2.0);
         ui.spacing_mut().item_spacing.y = 0.0;
@@ -490,7 +488,7 @@ fn reasoning_panel(ui: &mut Ui, env: &mut Env<'_>, key: &str, text: &str, thinki
         }
         icons::chevron(ui, resp.id, pos2(rect.left() + 10.0 + 7.5, rect.center().y), 15.0, expanded, false, TEXT_DIM.gamma_multiply(0.6));
         ui.painter().text(pos2(rect.left() + 31.0, rect.center().y), egui::Align2::LEFT_CENTER, &label, FontId::proportional(NOTE), color);
-        focus_ring(ui, &resp, 10);
+        focus_ring(ui, &resp, RADIUS);
         if expanded && !text.is_empty() {
             // Pas de défilement interne : le bloc grandit avec le raisonnement (c'est la
             // transcription qui défile, et elle suit le bas pendant la réflexion en direct).
@@ -577,7 +575,7 @@ fn compact(ui: &mut Ui, env: &mut Env<'_>, m: &Message, auto_compact: bool) {
     let dash = |a: f32, b: f32| Shape::dashed_line(&[pos2(a, rect.center().y), pos2(b, rect.center().y)], Stroke::new(1.0, BORDER), 3.0, 3.0);
     p.extend(dash(rect.left(), pill.left() - 10.0));
     p.extend(dash(pill.right() + 10.0, rect.right()));
-    p.rect(pill, CornerRadius::same(255), BG_ELEV, Stroke::new(1.0, BORDER), StrokeKind::Inside);
+    p.rect(pill, CornerRadius::same(RADIUS_SM), BG_ELEV, Stroke::new(1.0, BORDER), StrokeKind::Inside);
     let mut x = pill.left() + 10.0;
     icons::paint_centered(ui, pos2(x + 6.5, pill.center().y), 13.0, "refresh", color);
     x += 13.0 + 6.0;
@@ -688,10 +686,7 @@ fn kbd(ui: &mut Ui, text: &str) {
     let g = ui.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), mono(SMALL), *TEXT));
     let w = (g.size().x + 10.0).max(20.0);
     let (rect, _) = ui.allocate_exact_size(vec2(w, 20.0), Sense::hover());
-    let p = ui.painter();
-    p.rect(rect, CornerRadius::same(5), BG_ELEV, Stroke::new(1.0, BORDER), StrokeKind::Inside);
-    p.hline(rect.x_range().shrink(3.0), rect.bottom() - 1.0, Stroke::new(1.0, BORDER));
-    p.galley(rect.center() - g.size() / 2.0 - vec2(0.0, 1.0), g, *TEXT);
+    hector_core::widgets::kbd(ui, rect, text, SMALL, TEXT, false);
 }
 
 /// Aide de la session vide (`EmptyState`) ; `scratch` : session sans dossier (pas de
@@ -748,11 +743,6 @@ pub(crate) fn empty_state(ui: &mut Ui, agent: &Agent, scratch: bool) {
         item(ui, &["#"], "ajouter une note à la mémoire", None);
         item(ui, &["Maj", "Tab"], "changer de mode de permission", None);
     });
-}
-
-/// Ombre portée d'un bouton flottant.
-pub(crate) fn float_shadow() -> Shadow {
-    Shadow { offset: [0, 4], blur: 14, spread: 0, color: warm_shadow(36) }
 }
 
 #[cfg(test)]

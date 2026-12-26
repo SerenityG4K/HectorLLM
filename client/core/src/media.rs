@@ -805,7 +805,7 @@ pub fn tile(ui: &mut Ui, id: Id, item: &Item, size: Vec2, caption: bool) -> Resp
             let g = ui.fonts_mut(|f| f.layout_no_wrap(clock(d), strong(11.0), *ON_COLOR));
             let pad = vec2(6.0, 2.0);
             let r = Rect::from_min_size(pos2(rect.right() - 6.0 - g.size().x - pad.x * 2.0, rect.top() + 6.0), g.size() + pad * 2.0);
-            ui.painter().rect_filled(r, CornerRadius::same(5), MEDIA_BADGE);
+            ui.painter().rect_filled(r, CornerRadius::same(RADIUS_XS), MEDIA_BADGE);
             ui.painter().galley(r.min + pad, g, *ON_COLOR);
         }
         if caption {

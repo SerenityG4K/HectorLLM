@@ -184,7 +184,7 @@ pub fn show(ui: &mut Ui, draft: &mut Draft) {
 /// Fiche d'une instruction.
 fn card(ui: &mut Ui, i: usize, n: usize, item: &mut Instruction, changed: &mut bool, op: &mut Option<Op>) {
     let number = i + 1;
-    Frame::new().stroke(Stroke::new(1.0, BORDER)).corner_radius(9).inner_margin(Margin::same(14)).show(ui, |ui| {
+    Frame::new().stroke(Stroke::new(1.0, BORDER)).corner_radius(RADIUS_SM).inner_margin(Margin::same(14)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 12.0;
         // En-tête : numéro et interrupteur.

@@ -480,7 +480,6 @@ impl CodeMode {
         }
         for a in header_acts {
             match a {
-                HeaderAction::Mode(m) => self.request_mode(m, false),
                 HeaderAction::ShowChanges => {
                     self.store.load_changes();
                     self.dialog = Some(Dlg::Changes(ChangesDialog::default()));
@@ -1006,6 +1005,9 @@ impl CodeMode {
         }
         if out.cycle_mode {
             self.store.cycle_mode();
+        }
+        if let Some(m) = out.mode {
+            self.request_mode(m, false);
         }
         if out.rewind_menu {
             self.dialog = Some(Dlg::Rewind(RewindDialog::new(None)));

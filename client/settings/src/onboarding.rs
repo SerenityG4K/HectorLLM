@@ -9,7 +9,7 @@ use egui::{Align, CornerRadius, CursorIcon, Frame, Label, Layout, Margin, RichTe
 use hector_core::task::{self, Task};
 use hector_core::theme::*;
 use hector_core::widgets::{self, Btn, Input};
-use hector_core::{ApiError, JsonExt, Shared, icons};
+use hector_core::{ApiError, JsonExt, Shared, icons, motion};
 use serde_json::{Value, json};
 
 use crate::provider_form::{FormEvent, ProviderForm, Variant};
@@ -128,18 +128,18 @@ impl Onboarding {
                     let resp = Frame::new()
                         .fill(*BG_ELEV)
                         .stroke(Stroke::new(1.0, BORDER))
-                        .corner_radius(18)
+                        .corner_radius(RADIUS_LG)
                         .inner_margin(Margin { left: 30, right: 30, top: 32, bottom: 22 })
-                        .shadow(egui::epaint::Shadow { offset: [0, 24], blur: 60, spread: 0, color: text_shadow(0.18) })
+                        .shadow(Elevation::Modal.shadow())
                         .show(ui, |ui| {
                             ui.set_width(card_w - 60.0);
                             // Le cadre hérite de la rangée qui le centre : on revient en colonne.
                             ui.with_layout(Layout::top_down(Align::Min), |ui| {
                                 ui.spacing_mut().item_spacing.y = 0.0;
                                 // Chaque étape arrive en glissant depuis la droite, en fondu.
-                                let t = hector_core::motion::appear(ui.ctx(), egui::Id::unique(("onboarding-step", self.step)), 0.0, 0.5);
+                                let t = hector_core::motion::appear(ui.ctx(), egui::Id::unique(("onboarding-step", self.step)), 0.0, motion::ENTER);
                                 let e = hector_core::motion::ease::emphasized(t);
-                                let enter = hector_core::motion::Entrance { opacity: (t * 1.8).min(1.0), transform: hector_core::motion::offset(vec2(30.0 * (1.0 - e), 0.0)) };
+                                let enter = hector_core::motion::Entrance { opacity: (t * 1.8).min(1.0), transform: hector_core::motion::offset(vec2(16.0 * (1.0 - e), 0.0)) };
                                 enter.show(ui, |ui| match self.step {
                                     1 => self.step_welcome(ui),
                                     2 => self.step_provider(ui, shared),
@@ -235,7 +235,7 @@ impl Onboarding {
         let w = ui.available_width();
         let col = (w - 16.0) / 3.0;
         for (group, cloud) in [("Sur votre machine", false), ("Cloud · clé API", true)] {
-            ui.label(RichText::new(group.to_uppercase()).size(12.5).color(TEXT_DIM).extra_letter_spacing(0.5));
+            ui.label(RichText::new(group).font(strong(13.0)).color(TEXT_DIM));
             ui.add_space(8.0);
             let items: Vec<_> = CHOICES.iter().filter(|c| c.3 == cloud).collect();
             let h = items.iter().map(|c| choice_height(ui, c.2, col)).fold(0.0, f32::max);
@@ -340,14 +340,10 @@ fn choice_card(ui: &mut Ui, name: &str, subtitle: &str, cloud: bool, pressed: bo
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     resp.widget_info(|| WidgetInfo::selected(Role::Button, true, pressed, name));
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
-    let (fill, stroke) = if pressed {
-        (ACCENT.gamma_multiply(0.14), Stroke::new(2.0, ACCENT_HOVER))
-    } else if resp.hovered() {
-        (*BG_ELEV, Stroke::new(1.0, ACCENT))
-    } else {
-        (*BG_ELEV, Stroke::new(1.0, BORDER))
-    };
-    ui.painter().rect(rect, CornerRadius::same(RADIUS), fill, stroke, StrokeKind::Inside);
+    let on = motion::toward(ui.ctx(), resp.id.with("on"), pressed, motion::BASE);
+    let border = motion::mix(BORDER, ACCENT, motion::hover(ui.ctx(), resp.id, resp.hovered()));
+    let stroke = Stroke::new(1.0 + on, motion::mix(border, ACCENT_HOVER, on));
+    ui.painter().rect(rect, CornerRadius::same(RADIUS), motion::mix(BG_ELEV, BG_ELEV.blend(ACCENT.gamma_multiply(0.14)), on), stroke, StrokeKind::Inside);
     let g = egui::Rect::from_min_size(rect.min + vec2(10.0, 10.0), vec2(28.0, 28.0));
     let (gfill, gcolor) = if cloud { (ACCENT.gamma_multiply(0.24), ON_ACCENT_SOFT) } else { (*BG_ELEV_2, TEXT_DIM) };
     ui.painter().rect_filled(g, CornerRadius::same(RADIUS_SM), gfill);
@@ -376,7 +372,7 @@ fn dots(ui: &mut Ui, step: u8) {
                 ui.painter().circle_filled(pos2(left + 3.5, rect.center().y), 3.5, BORDER);
             }
         }
-        glide.finish(ui, |r, a| egui::epaint::RectShape::filled(r, egui::CornerRadius::same(4), ACCENT.gamma_multiply(a)).into());
+        glide.finish(ui, |r, a| egui::epaint::RectShape::filled(r, egui::CornerRadius::same(RADIUS_XS), ACCENT.gamma_multiply(a)).into());
     });
 }
 

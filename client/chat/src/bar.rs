@@ -87,7 +87,7 @@ pub fn show(ui: &mut Ui, info: &ModelInfo, r: &Reasoning<'_>, tokens: i64, conte
                 ui.label(egui::RichText::new("Aucun modèle sélectionné — ouvrez les Réglages").size(13.0).color(MUTED));
             }
         }
-        ui.add_space((ui.available_width() - meter_w - GAP).max(GAP));
+        ui.add_space((ui.available_width() - meter_w).max(GAP));
         meter::show(ui, tokens, context);
     });
     out

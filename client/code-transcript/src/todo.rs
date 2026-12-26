@@ -4,7 +4,7 @@
 
 use egui::{CornerRadius, CursorIcon, FontId, Frame, Rect, Role, RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, pos2, vec2};
 use hector_code_model::{Agent, Todo, TodoStatus};
-use hector_core::icons;
+use hector_core::{icons, motion};
 use hector_core::prefs::Prefs;
 use hector_core::theme::*;
 use hector_core::widgets::focus_ring;
@@ -76,9 +76,10 @@ pub(crate) fn show(ui: &mut Ui, todos: &[Todo], prefs: &mut Prefs, agent: &Agent
         let head_label = format!("Tâches {count}");
         resp.widget_info(|| WidgetInfo::selected(Role::Button, true, !is_collapsed, &head_label));
         let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
-        if resp.hovered() {
+        let h = motion::hover(ui.ctx(), resp.id, resp.hovered());
+        if h > 0.0 {
             let r = if is_collapsed { CornerRadius::same(RADIUS_SM - 1) } else { CornerRadius { nw: RADIUS_SM - 1, ne: RADIUS_SM - 1, sw: 0, se: 0 } };
-            ui.painter().rect_filled(rect, r, BG_ELEV_2);
+            ui.painter().rect_filled(rect, r, BG_ELEV_2.gamma_multiply(h));
         }
         if resp.clicked() {
             prefs.set(TODOS_COLLAPSED_KEY, !is_collapsed);

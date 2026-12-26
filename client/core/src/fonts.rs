@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use egui::epaint::text::{FontData, FontInsert, FontPriority, InsertFontFamily};
+use egui::epaint::text::{FontData, FontInsert, FontPriority, FontTweak, InsertFontFamily};
 use egui::{FontDefinitions, FontFamily};
 
 use crate::theme::{bold, semibold};
@@ -15,23 +15,30 @@ fn windows_font(file: &str) -> Option<Vec<u8>> {
     std::fs::read(std::path::Path::new(&root).join("Fonts").join(file)).ok()
 }
 
+/// Remontée des polices d'interface, en fraction du corps. Segoe UI place ses capitales
+/// 6 % (et ses minuscules 16 %) sous le milieu de sa ligne : centré, un libellé paraissait
+/// un point plus bas que son icône. Ainsi remontée, elle s'aligne comme Cascadia, la police
+/// du code, qui n'en a pas besoin. Seul le dessin bouge, pas la mise en page.
+const UI_LIFT: f32 = -0.075;
+
 /// Définitions de polices de l'application.
 pub fn definitions() -> FontDefinitions {
     let mut defs = FontDefinitions::default();
-    let mut load = |key: &str, files: &[&str]| -> bool {
+    let mut load = |key: &str, files: &[&str], lift: f32| -> bool {
         for f in files {
             if let Some(bytes) = windows_font(f) {
-                defs.font_data.insert(key.to_owned(), Arc::new(FontData::from_owned(bytes)));
+                let data = FontData::from_owned(bytes).tweak(FontTweak { y_offset_factor: lift, ..Default::default() });
+                defs.font_data.insert(key.to_owned(), Arc::new(data));
                 return true;
             }
         }
         false
     };
-    let regular = load("ui", &["segoeui.ttf"]);
-    let semi = load("ui-semibold", &["seguisb.ttf", "segoeuib.ttf"]);
-    let heavy = load("ui-bold", &["segoeuib.ttf"]);
-    let code = load("code", &["CascadiaMono.ttf", "consola.ttf"]);
-    let symbols = load("symbols", &["seguisym.ttf"]);
+    let regular = load("ui", &["segoeui.ttf"], UI_LIFT);
+    let semi = load("ui-semibold", &["seguisb.ttf", "segoeuib.ttf"], UI_LIFT);
+    let heavy = load("ui-bold", &["segoeuib.ttf"], UI_LIFT);
+    let code = load("code", &["CascadiaMono.ttf", "consola.ttf"], 0.0);
+    let symbols = load("symbols", &["seguisym.ttf"], UI_LIFT);
 
     let base_prop = defs.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
     let base_mono = defs.families.get(&FontFamily::Monospace).cloned().unwrap_or_default();

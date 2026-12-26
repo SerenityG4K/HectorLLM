@@ -6,13 +6,13 @@
 
 use std::collections::{HashMap, HashSet};
 
-use egui::{Align, CornerRadius, CursorIcon, Frame, Label, Layout, Margin, Rect, RichText, Role, Sense, Stroke, StrokeKind, Ui, UiBuilder, WidgetInfo, pos2, vec2};
+use egui::{Align, CornerRadius, CursorIcon, Frame, Label, Layout, Margin, Rect, RichText, Role, Sense, Stroke, Ui, UiBuilder, WidgetInfo, pos2, vec2};
 use hector_core::api::{ApiError, enc};
 use hector_core::providers::{self, KeyNeed, PRESETS, Preset};
 use hector_core::task::{self, Task};
 use hector_core::theme::*;
 use hector_core::widgets::{self, Btn};
-use hector_core::{JsonExt, Shared, icons};
+use hector_core::{JsonExt, Shared, icons, motion};
 use serde_json::{Value, json};
 
 use crate::provider_form::{FormEvent, ProviderForm, Variant};
@@ -367,13 +367,13 @@ impl ProvidersPanel {
             .stroke(Stroke::new(1.0, BORDER))
             .corner_radius(RADIUS)
             .inner_margin(Margin::same(8))
-            .shadow(egui::epaint::Shadow { offset: [0, 8], blur: 24, spread: 0, color: text_shadow(0.12) })
+            .shadow(Elevation::Raised.shadow())
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 let col_w = (ui.available_width() - 4.0) / 2.0;
                 for (title, cloud) in [("Cloud · clé API", true), ("Compatible OpenAI et serveurs locaux", false)] {
                     Frame::new().inner_margin(Margin { left: 8, right: 8, top: 6, bottom: 2 }).show(ui, |ui| {
-                        ui.label(RichText::new(title.to_uppercase()).size(12.5).color(TEXT_DIM).extra_letter_spacing(0.5));
+                        ui.label(RichText::new(title).font(strong(12.5)).color(TEXT_DIM));
                     });
                     let presets: Vec<&'static Preset> = PRESETS.iter().filter(|p| p.cloud == cloud).collect();
                     for row in presets.chunks(2) {
@@ -579,12 +579,10 @@ fn preset_item(ui: &mut Ui, preset: &Preset, width: f32) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(width, h), Sense::click());
     resp.widget_info(|| WidgetInfo::labeled(Role::MenuItem, true, preset.title));
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
-    if resp.hovered() || resp.has_focus() {
-        ui.painter().rect(rect, CornerRadius::same(RADIUS_SM), BG_ELEV_2, Stroke::new(1.0, BORDER), StrokeKind::Inside);
-    }
+    let h = widgets::hover_wash(ui, &resp, rect, RADIUS_SM, resp.hovered() || resp.has_focus());
     let g = Rect::from_min_size(rect.min + vec2(8.0, 8.0), vec2(28.0, 28.0));
     let (fill, color) = if preset.cloud { (ACCENT.gamma_multiply(0.24), ON_ACCENT_SOFT) } else { (BG_ELEV_2.gamma_multiply(1.0), TEXT_DIM) };
-    let fill = if resp.hovered() && !preset.cloud { *BG_HOVER } else { fill };
+    let fill = if preset.cloud { fill } else { motion::mix(fill, BG_HOVER, h) };
     ui.painter().rect_filled(g, CornerRadius::same(RADIUS_SM), fill);
     icons::paint_centered(ui, g.center(), 15.0, if preset.cloud { "cloud" } else { "server" }, *color);
     let x = g.right() + 10.0;

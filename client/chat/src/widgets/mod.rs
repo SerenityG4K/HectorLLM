@@ -82,7 +82,7 @@ pub fn summary(ui: &mut Ui, label: &str, open: bool) -> Response {
     let color = hector_core::motion::mix(TEXT_DIM, TEXT, hector_core::motion::hover(ui.ctx(), resp.id, resp.hovered()));
     icons::chevron(ui, resp.id, pos2(rect.left() + 6.0, rect.center().y), 12.0, open, false, color);
     paint::galley_left_center(ui, rect.left() + 18.0, rect.center().y, galley, color);
-    focus_ring(ui, &resp, 4);
+    focus_ring(ui, &resp, RADIUS_XS);
     resp
 }
 
@@ -90,7 +90,7 @@ pub fn summary(ui: &mut Ui, label: &str, open: bool) -> Response {
 pub fn section(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
     ui.add_space(12.0);
     let width = ui.available_width();
-    Frame::new().fill(*BG_ELEV).stroke(Stroke::new(1.0, BORDER)).corner_radius(14).inner_margin(Margin::same(20)).show(ui, |ui| {
+    Frame::new().fill(*BG_ELEV).stroke(Stroke::new(1.0, BORDER)).corner_radius(RADIUS_LG).inner_margin(Margin::same(20)).show(ui, |ui| {
         ui.set_width(width - 42.0);
         ui.spacing_mut().item_spacing.y = 8.0;
         if !title.is_empty() {
@@ -310,7 +310,7 @@ fn translation(ui: &mut Ui, data: &Value, id: Id) {
 
 fn inner_card(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     let width = ui.available_width();
-    Frame::new().fill(*INNER).corner_radius(9).inner_margin(Margin::same(14)).show(ui, |ui| {
+    Frame::new().fill(*INNER).corner_radius(RADIUS_SM).inner_margin(Margin::same(14)).show(ui, |ui| {
         ui.set_width(width - 28.0);
         ui.spacing_mut().item_spacing.y = 6.0;
         add(ui);

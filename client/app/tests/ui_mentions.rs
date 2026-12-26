@@ -140,13 +140,13 @@ fn code_mentions_reach_the_model() {
     settle(&mut h, "accueil du mode Code", |h| label_exists(h, "Ouvrir un dossier") && has_text(h, "Hector Code"));
     click(&mut h, "Ouvrir un dossier");
     settle(&mut h, "boîte « Nouvelle session »", |h| label_exists(h, "Créer la session") && label_exists(h, "Dossier"));
-    h.get_by_label("Dossier").focus();
+    h.get_by_role_and_label(egui::Role::TextInput, "Dossier").focus();
     h.step();
-    h.get_by_label("Dossier").type_text(&root.display().to_string());
+    h.get_by_role_and_label(egui::Role::TextInput, "Dossier").type_text(&root.display().to_string());
     h.step();
     h.step();
     click(&mut h, "Créer la session");
-    settle(&mut h, "session ouverte", |h| !label_exists(h, "Créer la session") && label_exists(h, COMPOSER) && label_exists(h, "Mode de permission"));
+    settle(&mut h, "session ouverte", |h| !label_exists(h, "Créer la session") && label_exists(h, COMPOSER) && label_exists(h, "Mode de permission : Normal"));
     let id = server.api().get("/api/code/sessions").unwrap().as_array().unwrap()[0].str_of("id").to_owned();
 
     // --- Dossier hors du projet : « @" » puis Tab pour y entrer, Entrée sur le fichier --

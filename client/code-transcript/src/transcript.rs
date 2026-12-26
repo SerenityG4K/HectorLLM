@@ -10,14 +10,14 @@ use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use egui::{Align, CornerRadius, CursorIcon, FontId, Id, Layout, Rect, Role, ScrollArea, Sense, Stroke, StrokeKind, Ui, UiBuilder, WidgetInfo, pos2, vec2};
+use egui::{Align, CornerRadius, CursorIcon, FontId, Id, Layout, Rect, Response, Role, ScrollArea, Sense, Ui, UiBuilder, WidgetInfo, pos2, vec2};
 use hector_code_model::format::{find_block, last_user_time, plural};
 use hector_code_model::{Block, CodeState, Message, MessageKind, Role as MsgRole, ToolStatus};
 use hector_core::motion::{self, Arrivals};
 use hector_core::theme::*;
 use hector_core::icons;
 use hector_core::util::now_ms;
-use hector_core::widgets::focus_ring;
+use hector_core::widgets::{Key, focus_ring};
 
 use crate::env::{Clocks, Env, ImageCache};
 use crate::message::*;
@@ -307,13 +307,13 @@ pub(crate) fn show(ui: &mut Ui, view: &mut TranscriptView, ctx: &TranscriptCtx<'
                             // Plus haut (hors de la vue, qui part du bas) : déjà en place.
                             (1.0, 0.0)
                         } else if arrival.initial {
-                            let delay = (4 - (total - 1 - i).min(4)) as f32 * 0.045;
-                            let t = motion::progress(ui.ctx(), arrival.start, delay, 0.48);
-                            ((t * 1.7).min(1.0), 16.0 * (1.0 - motion::ease::emphasized(t)))
+                            let delay = (4 - (total - 1 - i).min(4)) as f32 * 0.03;
+                            let t = motion::progress(ui.ctx(), arrival.start, delay, motion::ENTER);
+                            ((t * 1.8).min(1.0), 10.0 * (1.0 - motion::ease::emphasized(t)))
                         } else {
-                            let delay = if m.role == MsgRole::User { 0.0 } else { 0.08 };
-                            let t = motion::progress(ui.ctx(), arrival.start, delay, 0.5);
-                            let dy = if m.role == MsgRole::User { 22.0 } else { 12.0 };
+                            let delay = if m.role == MsgRole::User { 0.0 } else { 0.05 };
+                            let t = motion::progress(ui.ctx(), arrival.start, delay, motion::ENTER);
+                            let dy = if m.role == MsgRole::User { 14.0 } else { 8.0 };
                             ((t * 1.8).min(1.0), dy * (1.0 - motion::ease::emphasized(t)))
                         };
                         let r = ui.push_id(("ct-msg", &m.id, i), |ui| {
@@ -353,7 +353,7 @@ pub(crate) fn show(ui: &mut Ui, view: &mut TranscriptView, ctx: &TranscriptCtx<'
     if let Some(next) = show_older {
         view.window = Some((first, if next > 0 { list[next].id.clone() } else { String::new() }));
     }
-    if view.away && jump_button(ui, base, out.inner_rect, running) {
+    if jump_button(ui, base, out.inner_rect, view.away, running) {
         view.force_bottom = true;
         ui.ctx().request_repaint();
     }
@@ -384,34 +384,47 @@ fn older_button(ui: &mut Ui, base: Id, start: usize) -> bool {
     let resp = ui.interact(btn, base.with("older"), Sense::click());
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, &label));
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
-    let fill = if resp.hovered() { BG_ELEV_2 } else { BG_ELEV };
-    ui.painter().rect(btn, CornerRadius::same(255), fill, Stroke::new(1.0, BORDER), StrokeKind::Inside);
-    icons::paint_centered(ui, pos2(btn.left() + 12.0 + 7.0, btn.center().y), 14.0, "chevron-up", TEXT);
-    ui.painter().galley(pos2(btn.left() + 32.0, btn.center().y - lg.size().y / 2.0), lg, *TEXT);
+    let h = motion::hover(ui.ctx(), resp.id, resp.hovered());
+    let face = Key::outlined(h).paint(ui.painter(), btn, Key::press(ui, &resp, true), true);
+    icons::paint_centered(ui, pos2(btn.left() + 12.0 + 7.0, face.center().y), 14.0, "chevron-up", TEXT);
+    ui.painter().galley(pos2(btn.left() + 32.0, face.center().y - lg.size().y / 2.0), lg, *TEXT);
     let note_rect = Rect::from_min_size(pos2(btn.right() + 10.0, btn.center().y - ng.size().y / 2.0), ng.size());
     ui.painter().galley(note_rect.min, ng, *TEXT_DIM);
     let nr = ui.interact(note_rect, base.with("older-note"), Sense::hover());
     nr.widget_info(|| WidgetInfo::labeled(Role::Label, true, &note));
-    focus_ring(ui, &resp, 255);
+    focus_ring(ui, &resp, RADIUS_SM);
     resp.clicked()
 }
 
 /// Bouton flottant « Suivre la progression » / « Aller en bas » (`.ct-jump`).
-fn jump_button(ui: &mut Ui, base: Id, area: Rect, running: bool) -> bool {
+/// Il monte en fondu quand l'utilisateur quitte le bas (`away`) et repart de même ; il ne
+/// se clique que présent.
+fn jump_button(ui: &mut Ui, base: Id, area: Rect, away: bool, running: bool) -> bool {
+    let id = base.with("jump");
+    let shown = motion::toward(ui.ctx(), id.with("shown"), away, motion::BASE);
+    if shown <= 0.0 {
+        return false;
+    }
     let label = if running { "Suivre la progression" } else { "Aller en bas" };
     let g = ui.fonts_mut(|f| f.layout_no_wrap(label.to_owned(), FontId::proportional(NOTE), *TEXT));
     let w = 12.0 + 14.0 + 6.0 + g.size().x + 12.0;
-    let rect = Rect::from_min_size(pos2(area.center().x - w / 2.0, area.bottom() - 14.0 - 28.0), vec2(w, 28.0));
-    let resp = ui.interact(rect, base.with("jump"), Sense::click());
-    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
-    let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
-    let p = ui.painter();
-    p.add(float_shadow().as_shape(rect, CornerRadius::same(255)));
-    let fill = if resp.hovered() { BG_ELEV_2 } else { BG_ELEV };
-    p.rect(rect, CornerRadius::same(255), fill, Stroke::new(1.0, BORDER), StrokeKind::Inside);
-    icons::paint_centered(ui, pos2(rect.left() + 12.0 + 7.0, rect.center().y), 14.0, "chevron-down", TEXT);
-    ui.painter().galley(pos2(rect.left() + 32.0, rect.center().y - g.size().y / 2.0), g, *TEXT);
-    focus_ring(ui, &resp, 255);
+    let rect = Rect::from_min_size(pos2(area.center().x - w / 2.0, area.bottom() - 14.0 - 30.0), vec2(w, 30.0));
+    let resp = away.then(|| {
+        let resp = ui.interact(rect, id, Sense::click());
+        resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
+        resp.on_hover_cursor(CursorIcon::PointingHand)
+    });
+    let h = motion::hover(ui.ctx(), id, resp.as_ref().is_some_and(Response::hovered));
+    let press = motion::press(ui.ctx(), id, resp.as_ref().is_some_and(Response::is_pointer_button_down_on));
+    let ((), painted) = motion::record(ui, shown, |ui| {
+        ui.painter().add(Elevation::Raised.shadow().as_shape(rect, CornerRadius::same(RADIUS_SM)));
+        let face = Key::outlined(h).paint(ui.painter(), rect, press, true);
+        icons::paint_centered(ui, pos2(rect.left() + 12.0 + 7.0, face.center().y), 14.0, "chevron-down", TEXT);
+        ui.painter().galley(pos2(rect.left() + 32.0, face.center().y - g.size().y / 2.0), g, *TEXT);
+    });
+    painted.transform(ui.ctx(), motion::offset(vec2(0.0, 8.0 * (1.0 - shown))));
+    let Some(resp) = resp else { return false };
+    focus_ring(ui, &resp, RADIUS_SM);
     resp.clicked()
 }
 

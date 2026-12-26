@@ -252,11 +252,11 @@ impl HectorApp {
                 now
             }
         };
-        let t = motion::progress(&ctx, since, 0.0, 0.5);
+        let t = motion::progress(&ctx, since, 0.0, motion::ENTER);
         if t < 1.0 {
             let e = motion::ease::emphasized(t);
             let area = ctx.content_rect();
-            painted.transform(&ctx, motion::scale_about(area.center(), motion::lerp(0.985, 1.0, e)));
+            painted.transform(&ctx, motion::scale_about(area.center(), motion::lerp(0.99, 1.0, e)));
             ui.painter().rect_filled(area, CornerRadius::ZERO, BG.gamma_multiply(1.0 - motion::ease::out_cubic(t)));
         }
         if self.motion_checked.elapsed() > Duration::from_secs(2) {
@@ -647,23 +647,23 @@ fn paint_toasts(ctx: &egui::Context, shared: &Shared) {
             let (bg, fg) = if t.error { (DANGER_FILL, ON_COLOR) } else { (TEXT, BG_ELEV) };
             let age = now.saturating_duration_since(t.born).as_secs_f32();
             let left = t.until.saturating_duration_since(now).as_secs_f32();
-            let enter = if motion::enabled() { (age / 0.5).clamp(0.0, 1.0) } else { 1.0 };
-            let leave = if motion::enabled() { (1.0 - left / 0.32).clamp(0.0, 1.0) } else { 0.0 };
+            let enter = if motion::enabled() { (age / motion::ENTER).clamp(0.0, 1.0) } else { 1.0 };
+            let leave = if motion::enabled() { (1.0 - left / motion::BASE).clamp(0.0, 1.0) } else { 0.0 };
             if enter < 1.0 || left < 0.4 {
                 ctx.request_repaint();
             }
-            let e = motion::ease::spring(enter, 0.7);
+            let e = motion::firm(enter);
             let gone = motion::ease::in_cubic(leave);
             let entrance = motion::Entrance {
                 opacity: (enter * 2.5).min(1.0) * (1.0 - gone),
-                transform: motion::offset(vec2(0.0, 26.0 * (1.0 - e) + 12.0 * gone)) * motion::scale_about(ui.max_rect().center_bottom(), motion::lerp(0.9, 1.0, e) - 0.04 * gone),
+                transform: motion::offset(vec2(0.0, 16.0 * (1.0 - e) + 8.0 * gone)) * motion::scale_about(ui.max_rect().center_bottom(), motion::lerp(0.96, 1.0, e) - 0.02 * gone),
             };
             entrance.show(ui, |ui| {
                 Frame::new()
                     .fill(*bg)
-                    .corner_radius(CornerRadius::same(RADIUS_SM + 2))
+                    .corner_radius(CornerRadius::same(RADIUS))
                     .inner_margin(Margin::symmetric(16, 10))
-                    .shadow(egui::epaint::Shadow { offset: [0, 6], blur: 18, spread: 0, color: shadow(50) })
+                    .shadow(Elevation::Raised.shadow())
                     .show(ui, |ui| {
                         ui.set_max_width(520.0);
                         ui.add(egui::Label::new(RichText::new(&t.text).size(14.0).color(fg)).wrap());

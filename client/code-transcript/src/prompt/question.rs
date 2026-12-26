@@ -8,7 +8,7 @@
 use egui::text::{LayoutJob, TextFormat};
 use egui::{CornerRadius, CursorIcon, FontId, Frame, Id, Margin, Rect, RichText, Role, Sense, Stroke, StrokeKind, TextEdit, Ui, WidgetInfo, pos2, vec2};
 use hector_code_model::{Agent, Question, QuestionOption, RequestResponse};
-use hector_core::icons;
+use hector_core::{icons, motion, widgets};
 use hector_core::theme::*;
 
 use super::*;
@@ -132,14 +132,10 @@ fn option_row(ui: &mut Ui, id: Id, key: Option<usize>, label: &str, desc: &str, 
     let l = label.to_owned();
     resp.widget_info(|| WidgetInfo::selected(if multi { Role::CheckBox } else { Role::RadioButton }, enabled, on, &l));
     let resp = if enabled { resp.on_hover_cursor(CursorIcon::PointingHand) } else { resp };
-    let (fill, border) = if on {
-        (ACCENT.gamma_multiply(0.14), *ACCENT_HOVER)
-    } else if enabled && resp.hovered() {
-        (*BG, *ACCENT)
-    } else {
-        (*BG, *BORDER)
-    };
-    ui.painter().rect(rect, CornerRadius::same(RADIUS_SM), fill, Stroke::new(1.0, border), StrokeKind::Inside);
+    let hover = motion::hover(ui.ctx(), resp.id, enabled && resp.hovered());
+    let chosen = motion::toward(ui.ctx(), resp.id.with("on"), on, motion::FAST);
+    let border = motion::mix(BORDER, ACCENT, hover);
+    widgets::tile(ui.painter(), rect, RADIUS_SM, (*BG, border), (BG.blend(ACCENT.gamma_multiply(0.14)), *ACCENT_HOVER), chosen);
     paint_check(ui, pos2(rect.left() + 10.0 + 6.5, rect.top() + 7.0 + 9.0), multi, on, enabled);
     let mut x = rect.left() + 10.0 + 13.0 + 9.0;
     let line_c = rect.top() + 7.0 + label_g.size().y.max(17.0) / 2.0;
@@ -264,7 +260,7 @@ pub(crate) fn card(ui: &mut Ui, view: &mut PromptView, raw: &[Question], agent: 
 fn chip(ui: &mut Ui, text: &str) {
     let g = ui.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), strong(TINY), *TEXT_DIM));
     let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + 18.0, 20.0), Sense::hover());
-    ui.painter().rect(r, CornerRadius::same(255), BG_ELEV_2, Stroke::new(1.0, BORDER), StrokeKind::Inside);
+    ui.painter().rect(r, CornerRadius::same(RADIUS_XS), BG_ELEV_2, Stroke::new(1.0, BORDER), StrokeKind::Inside);
     ui.painter().galley(r.center() - g.size() / 2.0, g, *TEXT_DIM);
     let t = text.to_owned();
     resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, &t));
@@ -296,7 +292,7 @@ fn other_row(ui: &mut Ui, base: Id, qi: usize, q: &Question, state: &mut AnswerS
         }
         let g = ui.fonts_mut(|f| f.layout_no_wrap("Autre".into(), strong(13.5), *TEXT));
         ui.painter().galley(pos2(x, rect.center().y - g.size().y / 2.0), g, *TEXT);
-        focus_ring(ui, &resp, 4);
+        focus_ring(ui, &resp, RADIUS_XS);
         // Champ libre (aligné sur le libellé).
         ui.horizontal(|ui| {
             ui.add_space(22.0);

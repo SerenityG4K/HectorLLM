@@ -103,6 +103,19 @@ fn entrances_play_then_settle_exactly() {
     assert!(popped > 0, "la fenêtre des réglages éclot");
     play(&mut h, 20, None);
     assert_eq!(transformed(&h), 0, "fenêtre posée");
+
+    // Fermeture : elle s'efface en se retirant, sans plus rien recevoir, puis disparaît.
+    h.get_by_label("Annuler").click();
+    let mut leaving = 0;
+    for i in 0..12 {
+        h.step();
+        leaving = leaving.max(motion::leaving_count(&h.ctx));
+        capture_now(&mut h, &format!("motion-04-fermeture-{i:02}"));
+    }
+    assert!(leaving > 0, "la fenêtre se retire au lieu de disparaître d'un coup");
+    h.run();
+    assert_eq!(motion::leaving_count(&h.ctx), 0, "il n'en reste rien");
+    assert_eq!(transformed(&h), 0, "l'écran est posé");
     assert_no_panic(&h);
 }
 
@@ -128,6 +141,9 @@ fn reduced_motion_places_everything_at_once() {
     wait_reply(&mut h);
     h.get_by_label("Réglages").click();
     assert_eq!(play(&mut h, 6, None), 0, "la fenêtre des réglages s'ouvre sans éclore");
+    h.get_by_label("Annuler").click();
+    assert_eq!(play(&mut h, 4, None), 0, "elle se ferme d'un coup");
+    assert_eq!(motion::leaving_count(&h.ctx), 0, "aucune fermeture animée");
     assert_no_panic(&h);
 }
 

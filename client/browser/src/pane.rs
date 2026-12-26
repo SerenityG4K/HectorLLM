@@ -14,9 +14,9 @@
 use egui::text::{LayoutJob, TextFormat, TextWrapping};
 use egui::text_selection::CCursorRange;
 use egui::{Align, Align2, CornerRadius, CursorIcon, Frame, Id, Key, Layout, Margin, Rect, Role, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2};
-use hector_core::icons;
+use hector_core::{icons, motion};
 use hector_core::theme::*;
-use hector_core::widgets::{self, Btn, IconBtn, focus_ring};
+use hector_core::widgets::{self, Btn, IconBtn, focus_ring, raised_shape};
 
 use crate::address;
 use crate::{Browser, PaneOut};
@@ -120,10 +120,14 @@ fn tab(ui: &mut Ui, t: &crate::Tab, active: bool, busy: bool, width: f32) -> Tab
     let resp = resp.on_hover_text(if address::is_blank(&t.url) { title.clone() } else { format!("{title}\n{}", t.url) }).on_hover_cursor(CursorIcon::PointingHand);
     let hovered = resp.hovered();
     let p = ui.painter();
-    if active {
-        p.rect(rect, CornerRadius::same(RADIUS_SM), *SELECTED, Stroke::new(1.0, BORDER), StrokeKind::Inside);
-    } else if hovered {
-        p.rect_filled(rect, CornerRadius::same(RADIUS_SM), *BG_ELEV_2);
+    // L'onglet ouvert est posé sur la bande ; les autres s'éclairent au survol.
+    let h = motion::hover(ui.ctx(), resp.id, hovered && !active);
+    if h > 0.0 {
+        p.rect_filled(rect, CornerRadius::same(RADIUS_SM), BG_ELEV_2.gamma_multiply(h));
+    }
+    let on = motion::toward(ui.ctx(), resp.id.with("active"), active, motion::BASE);
+    if on > 0.0 {
+        p.add(raised_shape(rect, RADIUS_SM, *RAISED, Elevation::Resting, on));
     }
     let cy = rect.center().y;
     // Icône : chargement, activité du modèle, ou globe.
@@ -155,12 +159,13 @@ fn tab(ui: &mut Ui, t: &crate::Tab, active: bool, busy: bool, width: f32) -> Tab
     cr.widget_info(|| WidgetInfo::labeled(Role::Button, true, &label));
     let cr = cr.on_hover_text("Fermer l’onglet").on_hover_cursor(CursorIcon::PointingHand);
     if show_close || cr.has_focus() {
-        if cr.hovered() {
-            ui.painter().rect_filled(close_rect, CornerRadius::same(5), *BG_HOVER);
+        let h = motion::hover(ui.ctx(), cr.id, cr.hovered());
+        if h > 0.0 {
+            ui.painter().rect_filled(close_rect, CornerRadius::same(RADIUS_XS), BG_HOVER.gamma_multiply(h));
         }
-        icons::paint_centered(ui, close_rect.center(), 12.0, "x", hector_core::motion::mix(TEXT_DIM, TEXT, hector_core::motion::hover(ui.ctx(), cr.id, cr.hovered())));
+        icons::paint_centered(ui, close_rect.center(), 12.0, "x", motion::mix(TEXT_DIM, TEXT, h));
     }
-    focus_ring(ui, &cr, 5);
+    focus_ring(ui, &cr, RADIUS_XS);
     if cr.clicked() || resp.middle_clicked() {
         return TabAct::Close;
     }
@@ -294,7 +299,7 @@ fn activity_pill(b: &Browser, ui: &mut Ui, strip: Rect, tab: Option<&str>, label
     let w = g.size().x + 34.0;
     let rect = Rect::from_min_size(pos2(strip.right() - 6.0 - w, strip.center().y - 13.0), vec2(w, 26.0));
     let p = ui.painter();
-    p.rect(rect, CornerRadius::same(255), ACCENT.gamma_multiply(0.24), Stroke::new(1.0, ACCENT), StrokeKind::Inside);
+    p.rect(rect, CornerRadius::same(RADIUS_SM), ACCENT.gamma_multiply(0.24), Stroke::new(1.0, ACCENT), StrokeKind::Inside);
     let a = pulse(ui);
     p.circle_filled(pos2(rect.left() + 14.0, rect.center().y), 4.0, ACCENT_HOVER.gamma_multiply(a));
     ui.painter().galley(pos2(rect.left() + 24.0, rect.center().y - g.size().y / 2.0), g.clone(), *ON_ACCENT_SOFT);

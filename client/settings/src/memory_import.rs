@@ -371,7 +371,7 @@ impl MemoryImport {
             }
         }
         if let Some(r) = &self.result {
-            Frame::new().fill(*BG_ELEV).stroke(Stroke::new(1.0, BORDER)).corner_radius(10).inner_margin(Margin::symmetric(10, 8)).show(ui, |ui| {
+            Frame::new().fill(*BG_ELEV).stroke(Stroke::new(1.0, BORDER)).corner_radius(RADIUS).inner_margin(Margin::symmetric(10, 8)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ScrollArea::vertical().id_salt("memory-import-result").max_height(70.0).show(ui, |ui| {
                     ui.add(Label::new(RichText::new(r).size(12.5).color(TEXT)).wrap());

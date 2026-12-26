@@ -547,7 +547,7 @@ fn app_terminal_against_the_fixture_server() {
     let root = project("app");
     let t = support::test_theme();
     let mut h = app(&server, &root, vec2(1360.0, 860.0), t);
-    until(&mut h, "session ouverte", |h| exact(h, "Mode de permission") && exact(h, "Terminal"));
+    until(&mut h, "session ouverte", |h| exact(h, "Mode de permission : Normal") && exact(h, "Terminal"));
     until(&mut h, "flux du terminal", |h| terminal_of(h).available());
     assert!(!terminal_of(&h).is_open());
     // Bouton « Terminal » : panneau ouvert, premier onglet créé dans le dossier de la session.

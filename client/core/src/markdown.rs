@@ -408,8 +408,7 @@ fn span_format(span: &Span, style: &MdStyle, size: f32, base: Color32, heading: 
         fmt.strikethrough = Stroke::new(1.0, base);
     }
     if span.code {
-        fmt.font_id = FontId::new(style.code_size.min(size - 1.0).max(11.0), FontFamily::Monospace);
-        fmt.background = *BG_ELEV_2;
+        fmt = widgets::inline_code(fmt, style.code_size.min(size - 1.0).max(11.0));
         fmt.color = base;
     }
     if span.link.is_some() {
@@ -454,7 +453,7 @@ fn paragraph(ui: &mut Ui, spans: &[Span], style: &MdStyle, size: f32, color: Col
     let width = ui.available_width().max(40.0);
     let (job, links) = inline_job(spans, style, size, color, heading, width, out.code_link);
     let galley: Arc<Galley> = ui.fonts_mut(|f| f.layout_job(job));
-    let resp = ui.add(Label::new(galley.clone()).selectable(true).sense(Sense::click()));
+    let resp = widgets::text_with_code(ui, galley.clone(), |l| l.selectable(true).sense(Sense::click()));
     if links.is_empty() {
         return;
     }
@@ -575,7 +574,8 @@ fn code_block(ui: &mut Ui, lang: &str, code: &str, style: &MdStyle) {
         .corner_radius(RADIUS_SM)
         .inner_margin(Margin { left: 14, right: 8, top: 6, bottom: 12 })
         .show(ui, |ui| {
-            ui.set_width(width - 22.0);
+            // Marges et bord compris : le bloc s'arrête au bord de la colonne.
+            ui.set_width(width - 24.0);
             ui.horizontal(|ui| {
                 let label = if lang.trim().is_empty() { "code" } else { lang.trim() };
                 ui.label(RichText::new(label).size(12.0).color(MUTED));
@@ -600,13 +600,12 @@ fn table(ui: &mut Ui, aligns: &[Alignment], head: &[Vec<Span>], rows: &[Vec<Vec<
     let cell_max = ((avail - 2.0) / cols as f32 - 20.0).max(60.0);
     ScrollArea::horizontal().id_salt(("table", rows.len(), cols)).auto_shrink([false, true]).show(ui, |ui| {
         Frame::new().stroke(Stroke::new(1.0, BORDER)).corner_radius(RADIUS_SM).show(ui, |ui| {
-            // Fond de l'en-tête sur toute la ligne (et non sur le seul texte de chaque cellule).
-            let has_head = !head.is_empty();
-            let grid = egui::Grid::new(ui.next_auto_id())
-                .spacing(vec2(0.0, 0.0))
-                .min_col_width(40.0)
-                .with_row_color(move |row, _| (has_head && row == 0).then_some(*BG_ELEV_2));
-            grid.show(ui, |ui| {
+            // Fond de l'en-tête sur toute la ligne, dans l'arrondi du cadre : sa place est
+            // réservée sous le texte, sa hauteur connue une fois la ligne posée.
+            let ground = ui.painter().add(egui::Shape::Noop);
+            let mut head_bottom = None;
+            let grid = egui::Grid::new(ui.next_auto_id()).spacing(vec2(0.0, 0.0)).min_col_width(40.0);
+            let shown = grid.show(ui, |ui| {
                 let mut row_ui = |ui: &mut Ui, cells: &[Vec<Span>], header: bool| {
                     for c in 0..cols {
                         let spans = cells.get(c).map(Vec::as_slice).unwrap_or(&[]);
@@ -631,11 +630,18 @@ fn table(ui: &mut Ui, aligns: &[Alignment], head: &[Vec<Span>], rows: &[Vec<Vec<
                 };
                 if !head.is_empty() {
                     row_ui(ui, head, true);
+                    head_bottom = Some(ui.cursor().top());
                 }
                 for r in rows {
                     row_ui(ui, r, false);
                 }
             });
+            if let Some(bottom) = head_bottom {
+                let all = shown.response.rect;
+                let rect = egui::Rect::from_min_max(all.min, egui::pos2(all.right(), bottom.min(all.bottom())));
+                let r = RADIUS_SM - 1;
+                ui.painter().set(ground, egui::epaint::RectShape::filled(rect, egui::CornerRadius { nw: r, ne: r, sw: 0, se: 0 }, *BG_ELEV_2));
+            }
         });
     });
 }

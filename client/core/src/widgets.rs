@@ -10,8 +10,6 @@ use egui::{
 use crate::{icons, motion};
 use crate::theme::{self, *};
 
-/// Contour de focus clavier, identique partout.
-
 /// Les longues listes (fil d'une discussion, transcription d'Hector Code) peuvent-elles
 /// sauter les éléments loin de la zone visible ? Oui, sauf quand l'arbre d'accessibilité est
 /// construit (lecteur d'écran, client d'UI Automation, tests) : il doit alors contenir toute
@@ -28,6 +26,7 @@ pub fn cull_despite_accessibility(on: bool) {
     CULL_DESPITE_ACCESSIBILITY.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// Contour de focus clavier, identique partout.
 pub fn focus_ring(ui: &Ui, resp: &Response, radius: u8) {
     if resp.has_focus() {
         ui.painter().rect_stroke(resp.rect.expand(1.5), CornerRadius::same(radius), Stroke::new(2.0, ACCENT_HOVER), StrokeKind::Outside);
@@ -37,6 +36,116 @@ pub fn focus_ring(ui: &Ui, resp: &Response, radius: u8) {
 fn dim(c: impl Into<Color32>, enabled: bool) -> Color32 {
     let c: Color32 = c.into();
     if enabled { c } else { c.gamma_multiply(0.45) }
+}
+
+/// Course d'une touche, en points : l'épaisseur de sa tranche au repos.
+pub const KEY_TRAVEL: f32 = 2.0;
+
+/// Dessin d'un bouton en relief, comme une touche de clavier : une face posée sur une
+/// tranche nette. Enfoncée, la face descend jusqu'à couvrir la tranche ; rien ne s'étire.
+/// C'est le relief de tous les boutons de l'application (les raccourcis montrés dans les
+/// textes ont la même forme).
+#[derive(Clone, Copy, Debug)]
+pub struct Key {
+    /// Couleur de la face (opaque : la tranche passe dessous).
+    pub fill: Color32,
+    pub stroke: Stroke,
+    pub edge: Color32,
+    pub radius: u8,
+}
+
+impl Key {
+    /// Bouton principal (accent).
+    pub fn primary(hover: f32) -> Self {
+        Key { fill: motion::mix(ACCENT, ACCENT_HOVER, hover), stroke: Stroke::NONE, edge: *ACCENT_EDGE, radius: RADIUS_SM }
+    }
+
+    /// Bouton à contour, sur n'importe quelle surface.
+    pub fn outlined(hover: f32) -> Self {
+        Key { fill: motion::mix(SURFACE, BG_ELEV_2, hover), stroke: Stroke::new(1.0, BORDER), edge: *KEY_EDGE, radius: RADIUS_SM }
+    }
+
+    /// Bouton neutre plein.
+    pub fn neutral(hover: f32) -> Self {
+        Key { fill: motion::mix(BG_ELEV_2, BG_HOVER, hover), stroke: Stroke::NONE, edge: *KEY_EDGE, radius: RADIUS_SM }
+    }
+
+    /// Action destructrice : contour et tranche rouges.
+    pub fn danger(hover: f32) -> Self {
+        let over = SURFACE.blend(DANGER.gamma_multiply(0.12));
+        Key { fill: motion::mix(SURFACE, over, hover), stroke: Stroke::new(1.0, DANGER), edge: *DANGER, radius: RADIUS_SM }
+    }
+
+    pub fn radius(mut self, radius: u8) -> Self {
+        self.radius = radius;
+        self
+    }
+
+    /// Enfoncement de la touche `resp` : sous le doigt, ou tant qu'elle est inactive (elle
+    /// se relève quand elle devient utilisable).
+    pub fn press(ui: &Ui, resp: &Response, enabled: bool) -> f32 {
+        let down = motion::press(ui.ctx(), resp.id, enabled && resp.is_pointer_button_down_on());
+        let up = motion::toward(ui.ctx(), resp.id.with("key-up"), enabled, motion::FAST);
+        down.max(1.0 - up)
+    }
+
+    /// Dessine la touche dans `rect` et rend sa face, où se centre le contenu. `press`
+    /// ([`Key::press`]) : 0 au repos, 1 enfoncée ; inactive, elle est pâlie.
+    pub fn paint(&self, p: &egui::Painter, rect: Rect, press: f32, enabled: bool) -> Rect {
+        let press = press.clamp(0.0, 1.0);
+        let r = CornerRadius::same(self.radius);
+        let face = Rect::from_min_max(rect.min, rect.max - vec2(0.0, KEY_TRAVEL)).translate(vec2(0.0, KEY_TRAVEL * press));
+        if press < 1.0 {
+            // Seul le bas de la tranche dépasse : elle part sous la face, à mi-hauteur, pour
+            // ne pas border les coins du haut.
+            p.rect_filled(Rect::from_min_max(pos2(rect.left(), rect.center().y), rect.max), r, self.edge);
+        }
+        p.rect(face, r, dim(self.fill, enabled), Stroke::new(self.stroke.width, dim(self.stroke.color, enabled)), StrokeKind::Inside);
+        if enabled && self.stroke.width == 0.0 {
+            // Arête éclairée : un filet en haut de la face, entre les arrondis.
+            let inset = self.radius as f32 * 0.6;
+            p.hline(face.left() + inset..=face.right() - inset, face.top() + 0.5, Stroke::new(1.0, SHEEN));
+        }
+        face
+    }
+}
+
+/// Relief d'une carte ou d'un segment : l'ombre du niveau puis la surface, en une forme.
+pub fn raised_shape(rect: Rect, radius: u8, fill: Color32, level: Elevation, alpha: f32) -> egui::Shape {
+    let mut shadow = level.shadow();
+    shadow.color = shadow.color.gamma_multiply(alpha);
+    egui::Shape::Vec(vec![
+        shadow.as_shape(rect, CornerRadius::same(radius)).into(),
+        egui::epaint::RectShape::filled(rect, CornerRadius::same(radius), fill.gamma_multiply(alpha)).into(),
+    ])
+}
+
+/// Élément choisi d'une liste (barres latérales, menus, réglages) : un fond et un repère
+/// d'accent court, à gauche. `alpha` : opacité d'apparition.
+pub fn selection_shape(rect: Rect, radius: u8, alpha: f32) -> egui::Shape {
+    let h = (rect.height() - 16.0).clamp(8.0, 18.0);
+    let mark = Rect::from_center_size(pos2(rect.left() + 3.5, rect.center().y), vec2(3.0, h));
+    egui::Shape::Vec(vec![
+        egui::epaint::RectShape::filled(rect, CornerRadius::same(radius), SELECTED.gamma_multiply(alpha)).into(),
+        egui::epaint::RectShape::filled(mark, CornerRadius::same(2), ACCENT_HOVER.gamma_multiply(alpha)).into(),
+    ])
+}
+
+/// Fond d'un élément plat sous le pointeur (ligne de liste, bouton sans contour) : il
+/// arrive et part en fondu. `on` : survolé, ou tenu allumé. Renvoie l'éclairement (0 à 1),
+/// pour accorder la couleur du contenu.
+pub fn hover_wash(ui: &Ui, resp: &Response, rect: Rect, radius: u8, on: bool) -> f32 {
+    let h = motion::hover(ui.ctx(), resp.id, on);
+    if h > 0.0 && ui.is_rect_visible(rect) {
+        ui.painter().rect_filled(rect, CornerRadius::same(radius), BG_ELEV_2.gamma_multiply(h));
+    }
+    h
+}
+
+/// Case cliquable à contour (fichier, réponse, choix) : fond et bord passent en fondu de
+/// `rest` à `hot`, chacun donné par (fond, bord). `t` : 0 au repos, 1 allumée.
+pub fn tile(p: &egui::Painter, rect: Rect, radius: u8, rest: (Color32, Color32), hot: (Color32, Color32), t: f32) {
+    p.rect(rect, CornerRadius::same(radius), motion::mix(rest.0, hot.0, t), Stroke::new(1.0, motion::mix(rest.1, hot.1, t)), StrokeKind::Inside);
 }
 
 /// Style d'un bouton.
@@ -120,12 +229,11 @@ impl<'a> Btn<'a> {
             (body(14.0), 16.0, 14.0, 34.0)
         };
         let font = if self.kind == Kind::Primary { FontId::new(font.size, semibold()) } else { font };
-        let (fg, fill, hover_fill, stroke) = match self.kind {
-            Kind::Neutral => (*TEXT, *BG_ELEV_2, *BG_HOVER, Stroke::NONE),
-            Kind::Primary => (*ON_ACCENT, *ACCENT, *ACCENT_HOVER, Stroke::NONE),
-            Kind::Ghost => (*TEXT, Color32::TRANSPARENT, *BG_ELEV_2, Stroke::new(1.0, BORDER)),
-            Kind::Danger => (*DANGER, Color32::TRANSPARENT, DANGER.gamma_multiply(0.1), Stroke::new(1.0, DANGER)),
-            Kind::Subtle => (*TEXT_DIM, Color32::TRANSPARENT, *BG_ELEV_2, Stroke::NONE),
+        let fg = match self.kind {
+            Kind::Neutral | Kind::Ghost => *TEXT,
+            Kind::Primary => *ON_ACCENT,
+            Kind::Danger => *DANGER,
+            Kind::Subtle => *TEXT_DIM,
         };
         let galley = ui.fonts_mut(|f| f.layout_no_wrap(self.label.to_owned(), font, Color32::PLACEHOLDER));
         let gap = if self.icon.is_some() && !self.label.is_empty() { 6.0 } else { 0.0 };
@@ -145,27 +253,33 @@ impl<'a> Btn<'a> {
             resp = resp.on_hover_text(t);
         }
         if ui.is_rect_visible(rect) {
-            // Survol en fondu, appui qui enfonce légèrement le bouton.
+            // Survol en fondu, appui qui enfonce la touche.
             let h = motion::hover(ui.ctx(), resp.id, self.enabled && resp.hovered());
-            let pressed = motion::press(ui.ctx(), resp.id, self.enabled && resp.is_pointer_button_down_on());
-            let bg = motion::mix(fill, hover_fill, h);
-            let fg = if self.kind == Kind::Subtle { motion::mix(fg, TEXT, h) } else { fg };
-            let enabled = self.enabled;
-            let icon = self.icon;
-            let ((), painted) = motion::record(ui, 1.0, |ui| {
-                let p = ui.painter();
-                p.rect(rect, CornerRadius::same(RADIUS_SM), dim(bg, enabled), stroke, StrokeKind::Inside);
-                let mut x = rect.center().x - content_w / 2.0;
-                if let Some(icon) = icon {
-                    icons::paint(ui, Rect::from_min_size(pos2(x, rect.center().y - icon_size / 2.0), Vec2::splat(icon_size)), icon, dim(fg, enabled));
-                    x += icon_size + gap;
+            let pressed = Key::press(ui, &resp, enabled);
+            let key = match self.kind {
+                Kind::Neutral => Some(Key::neutral(h)),
+                Kind::Primary => Some(Key::primary(h)),
+                Kind::Ghost => Some(Key::outlined(h)),
+                Kind::Danger => Some(Key::danger(h)),
+                Kind::Subtle => None,
+            };
+            let face = match key {
+                Some(key) => key.paint(ui.painter(), rect, pressed, enabled),
+                None => {
+                    if h > 0.0 {
+                        ui.painter().rect_filled(rect, CornerRadius::same(RADIUS_SM), BG_ELEV_2.gamma_multiply(h));
+                    }
+                    rect.translate(vec2(0.0, if enabled { pressed } else { 0.0 }))
                 }
-                let y = rect.center().y - galley.size().y / 2.0;
-                ui.painter().galley(pos2(x, y), galley, dim(fg, enabled));
-            });
-            if pressed > 0.0 {
-                painted.transform(ui.ctx(), motion::scale_about(rect.center(), 1.0 - 0.04 * pressed));
+            };
+            let fg = if self.kind == Kind::Subtle { motion::mix(fg, TEXT, h) } else { fg };
+            let mut x = face.center().x - content_w / 2.0;
+            if let Some(icon) = self.icon {
+                icons::paint(ui, Rect::from_min_size(pos2(x, face.center().y - icon_size / 2.0), Vec2::splat(icon_size)), icon, dim(fg, enabled));
+                x += icon_size + gap;
             }
+            let y = face.center().y - galley.size().y / 2.0;
+            ui.painter().galley(pos2(x, y), galley, dim(fg, enabled));
         }
         focus_ring(ui, &resp, RADIUS_SM);
         resp
@@ -177,17 +291,19 @@ impl<'a> Btn<'a> {
 pub struct IconBtn<'a> {
     icon: &'a str,
     tip: &'a str,
+    label: Option<&'a str>,
     size: f32,
     icon_size: f32,
     active: bool,
     danger: bool,
     enabled: bool,
     color: Option<Color32>,
+    dot: Option<(Color32, Color32)>,
 }
 
 impl<'a> IconBtn<'a> {
     pub fn new(icon: &'a str, tip: &'a str) -> Self {
-        IconBtn { icon, tip, size: 30.0, icon_size: 16.0, active: false, danger: false, enabled: true, color: None }
+        IconBtn { icon, tip, label: None, size: 30.0, icon_size: 16.0, active: false, danger: false, enabled: true, color: None, dot: None }
     }
     pub fn size(mut self, size: f32, icon_size: f32) -> Self {
         self.size = size;
@@ -211,36 +327,88 @@ impl<'a> IconBtn<'a> {
         self.color = Some(color);
         self
     }
+    /// Nom du bouton quand son infobulle en dit plus (l'infobulle sinon).
+    pub fn label(mut self, label: &'a str) -> Self {
+        self.label = Some(label);
+        self
+    }
+    /// Pastille d'activité dans le coin, cernée de `ground` (la surface sous le bouton).
+    pub fn dot(mut self, color: Option<Color32>, ground: impl Into<Color32>) -> Self {
+        let ground: Color32 = ground.into();
+        self.dot = color.map(|c| (c, ground));
+        self
+    }
 
     pub fn show(self, ui: &mut Ui) -> Response {
         let sense = if self.enabled { Sense::click() } else { Sense::hover() };
         let (rect, resp) = ui.allocate_exact_size(Vec2::splat(self.size), sense);
-        let (tip, enabled, active) = (self.tip, self.enabled, self.active);
-        resp.widget_info(|| WidgetInfo::selected(Role::Button, enabled, active, tip));
+        let (label, enabled, active) = (self.label.unwrap_or(self.tip), self.enabled, self.active);
+        resp.widget_info(|| WidgetInfo::selected(Role::Button, enabled, active, label));
         let resp = resp.on_hover_text(self.tip);
         let resp = if self.enabled { resp.on_hover_cursor(CursorIcon::PointingHand) } else { resp };
         if ui.is_rect_visible(rect) {
             let hovered = self.enabled && resp.hovered();
             let h = motion::hover(ui.ctx(), resp.id, hovered);
-            let on = motion::toward(ui.ctx(), resp.id.with("active"), self.active, 0.16);
+            let on = motion::toward(ui.ctx(), resp.id.with("active"), self.active, motion::BASE);
             let pressed = motion::press(ui.ctx(), resp.id, self.enabled && resp.is_pointer_button_down_on());
             let lit = h.max(on);
-            let ((), painted) = motion::record(ui, 1.0, |ui| {
-                if lit > 0.0 {
-                    let fill = if self.danger { motion::mix(BG_ELEV_2, DANGER.gamma_multiply(0.12), h) } else { *BG_ELEV_2 };
-                    ui.painter().rect_filled(rect, CornerRadius::same(RADIUS_SM), fill.gamma_multiply(lit));
-                }
-                let base = self.color.unwrap_or(*TEXT_DIM);
-                let color = if self.danger { motion::mix(motion::mix(base, TEXT, on), DANGER, h) } else { motion::mix(base, TEXT, lit) };
-                icons::paint_centered(ui, rect.center(), self.icon_size, self.icon, dim(color, self.enabled));
-            });
-            if pressed > 0.0 {
-                painted.transform(ui.ctx(), motion::scale_about(rect.center(), 1.0 - 0.1 * pressed));
+            if lit > 0.0 {
+                let fill = if self.danger { motion::mix(BG_ELEV_2, DANGER.gamma_multiply(0.12), h) } else { *BG_ELEV_2 };
+                ui.painter().rect_filled(rect, CornerRadius::same(RADIUS_SM), fill.gamma_multiply(lit));
+            }
+            let base = self.color.unwrap_or(*TEXT_DIM);
+            let color = if self.danger { motion::mix(motion::mix(base, TEXT, on), DANGER, h) } else { motion::mix(base, TEXT, lit) };
+            // Sans tranche, l'appui se lit au pictogramme, qui descend d'un point.
+            icons::paint_centered(ui, rect.center() + vec2(0.0, pressed), self.icon_size, self.icon, dim(color, self.enabled));
+            if let Some((color, ground)) = self.dot {
+                let c = pos2(rect.right() - 6.0, rect.top() + 6.0);
+                ui.painter().circle_filled(c, 4.5, ground);
+                ui.painter().circle_filled(c, 3.5, color);
             }
         }
         focus_ring(ui, &resp, RADIUS_SM);
         resp
     }
+}
+
+/// Taille du bouton d'envoi d'une zone de saisie ; « Stop » a la même hauteur.
+pub const SEND_SIZE: Vec2 = vec2(36.0, 32.0);
+
+/// Bouton principal d'une zone de saisie : une touche d'accent avec son seul pictogramme.
+/// `label` : son nom (« Envoyer », « Mettre en file »).
+pub fn send_button(ui: &mut Ui, icon: &str, label: &str, tip: &str, enabled: bool) -> Response {
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let (rect, resp) = ui.allocate_exact_size(SEND_SIZE, sense);
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, label));
+    let resp = resp.on_hover_text(tip);
+    let resp = if enabled { resp.on_hover_cursor(CursorIcon::PointingHand) } else { resp };
+    let h = motion::hover(ui.ctx(), resp.id, enabled && resp.hovered());
+    let press = Key::press(ui, &resp, enabled);
+    let face = Key::primary(h).paint(ui.painter(), rect, press, enabled);
+    icons::paint_centered(ui, face.center(), 15.0, icon, dim(ON_ACCENT, enabled));
+    focus_ring(ui, &resp, RADIUS_SM);
+    resp
+}
+
+/// Largeur de [`stop_button`].
+pub fn stop_width(ui: &Ui) -> f32 {
+    ui.fonts_mut(|f| f.layout_no_wrap("Stop".into(), strong(13.0), *DANGER)).size().x + 14.0 + 6.0 + 22.0
+}
+
+/// « Stop », à gauche du bouton d'envoi pendant une réponse.
+pub fn stop_button(ui: &mut Ui, tip: &str) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(stop_width(ui), SEND_SIZE.y), Sense::click());
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Stop"));
+    let resp = resp.on_hover_text(tip).on_hover_cursor(CursorIcon::PointingHand);
+    let h = motion::hover(ui.ctx(), resp.id, resp.hovered());
+    let press = Key::press(ui, &resp, true);
+    let face = Key::danger(h).paint(ui.painter(), rect, press, true);
+    let g = ui.fonts_mut(|f| f.layout_no_wrap("Stop".into(), strong(13.0), *DANGER));
+    let x = face.center().x - (20.0 + g.size().x) / 2.0;
+    icons::paint_centered(ui, pos2(x + 7.0, face.center().y), 14.0, "stop", DANGER);
+    ui.painter().galley(pos2(x + 20.0, face.center().y - g.size().y / 2.0), g, *DANGER);
+    focus_ring(ui, &resp, RADIUS_SM);
+    resp
 }
 
 /// Raccourci : bouton-icône standard.
@@ -265,25 +433,24 @@ pub fn toggle_enabled(ui: &mut Ui, value: &mut bool, label: &str, enabled: bool)
     resp.widget_info(|| WidgetInfo::selected(Role::Switch, enabled, on, label));
     let resp = if enabled { resp.on_hover_cursor(CursorIcon::PointingHand) } else { resp };
     if ui.is_rect_visible(rect) {
-        // La couleur suit en douceur ; la poignée part sur un ressort et s'étire pendant
-        // sa course (et s'aplatit sous le doigt).
-        let t = motion::toward(ui.ctx(), resp.id, on, 0.2);
-        let k = motion::toward_eased(ui.ctx(), resp.id.with("knob"), on, 0.42, motion::bouncy);
+        // La couleur suit en douceur ; la poignée part sur un ressort raide et s'étire à
+        // peine pendant sa course (et sous le doigt).
+        let t = motion::toward(ui.ctx(), resp.id, on, motion::BASE);
+        let k = motion::toward_eased(ui.ctx(), resp.id.with("knob"), on, 0.24, motion::firm);
         let pressed = motion::press(ui.ctx(), resp.id, enabled && resp.is_pointer_button_down_on());
         let track = BORDER.lerp_to_gamma(*ACCENT, t);
         ui.painter().rect_filled(rect, CornerRadius::same(11), dim(track, enabled));
         let x = rect.left() + 11.0 + k.clamp(-0.05, 1.05) * 18.0;
         // Étirement vers l'arrière de la course (ou vers l'intérieur sous le doigt).
         let travel = (1.0 - (2.0 * t - 1.0).abs()).max(0.0);
-        let stretch = (5.0 * travel).max(4.0 * pressed);
+        let stretch = (3.0 * travel).max(3.0 * pressed);
         let (cy, half) = (rect.center().y, 8.0);
         let knob = if on {
             Rect::from_min_max(pos2(x - half - stretch, cy - half), pos2(x + half, cy + half))
         } else {
             Rect::from_min_max(pos2(x - half, cy - half), pos2(x + half + stretch, cy + half))
         };
-        ui.painter().rect_filled(knob.translate(vec2(0.0, 1.0)), CornerRadius::same(8), shadow(30));
-        ui.painter().rect_filled(knob, CornerRadius::same(8), dim(KNOB, enabled));
+        ui.painter().add(raised_shape(knob, 8, dim(KNOB, enabled), Elevation::Resting, 1.0));
     }
     focus_ring(ui, &resp, 11);
     resp
@@ -312,15 +479,15 @@ pub fn toggle_row_enabled(ui: &mut Ui, value: &mut bool, title: &str, descriptio
     out.expect("interrupteur dessiné")
 }
 
-/// Étiquette de champ (CSS `.field-label` : petites capitales discrètes).
+/// Étiquette de champ.
 pub fn field_label(ui: &mut Ui, text: &str) -> Response {
-    ui.label(RichText::new(text.to_uppercase()).font(strong(11.5)).color(TEXT_DIM).extra_letter_spacing(0.6))
+    ui.label(RichText::new(text).font(strong(13.0)).color(TEXT_DIM))
 }
 
-/// Titre de section dans une fenêtre (CSS `.modal-body h3`).
+/// Titre de section dans une fenêtre.
 pub fn section_title(ui: &mut Ui, text: &str) {
     ui.add_space(6.0);
-    ui.label(RichText::new(text.to_uppercase()).font(strong(12.5)).color(TEXT_DIM).extra_letter_spacing(0.5));
+    ui.label(RichText::new(text).font(strong(15.0)).color(TEXT));
     ui.add_space(4.0);
 }
 
@@ -427,14 +594,14 @@ impl<'a> Input<'a> {
 /// Contour d'un champ qui prend le focus : le bord s'allume en douceur et un halo
 /// d'accent s'étend autour (zones de saisie, recherche).
 pub fn focus_glow(ui: &Ui, rect: Rect, radius: u8, id: Id, focused: bool) {
-    let f = motion::toward(ui.ctx(), id.with("focus-glow"), focused, 0.22);
+    let f = motion::toward(ui.ctx(), id.with("focus-glow"), focused, motion::BASE);
     if f <= 0.0 {
         return;
     }
     let p = ui.painter();
     p.rect_stroke(rect, CornerRadius::same(radius), Stroke::new(1.5, ACCENT_HOVER.gamma_multiply(f)), StrokeKind::Inside);
-    let spread = 1.0 + 2.5 * motion::ease::out_back(f, 1.6);
-    p.rect_stroke(rect.expand(spread / 2.0), CornerRadius::same(radius.saturating_add(2)), Stroke::new(spread, ACCENT.gamma_multiply(0.22 * f)), StrokeKind::Outside);
+    let spread = 3.0 * f;
+    p.rect_stroke(rect, CornerRadius::same(radius), Stroke::new(spread, ACCENT.gamma_multiply(0.24 * f)), StrokeKind::Outside);
 }
 
 /// Liste déroulante : renvoie vrai si la valeur a changé.
@@ -459,7 +626,7 @@ pub fn select_enabled<T: PartialEq + Clone>(
     let resp = if enabled { resp.on_hover_cursor(CursorIcon::PointingHand) } else { resp };
     if ui.is_rect_visible(rect) {
         let h = motion::hover(ui.ctx(), id, enabled && resp.hovered());
-        let open = motion::toward(ui.ctx(), id.with("open"), egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp)), 0.22);
+        let open = motion::toward(ui.ctx(), id.with("open"), egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp)), motion::BASE);
         let fill = motion::mix(FIELD_BG, BG_HOVER, h);
         ui.painter().rect(rect, CornerRadius::same(RADIUS_SM), dim(fill, enabled), Stroke::new(1.0, motion::mix(BORDER, ACCENT_HOVER, open * 0.8)), StrokeKind::Inside);
         let text_rect = Rect::from_min_max(rect.min + vec2(10.0, 0.0), rect.max - vec2(30.0, 0.0));
@@ -498,14 +665,16 @@ pub fn popup_frame() -> Frame {
     Frame::new()
         .fill(*BG_ELEV)
         .stroke(Stroke::new(1.0, BORDER))
-        .corner_radius(RADIUS_SM + 2)
-        .inner_margin(Margin::same(6))
-        .shadow(egui::epaint::Shadow { offset: [0, 6], blur: 20, spread: 0, color: shadow(36) })
+        .corner_radius(RADIUS)
+        .inner_margin(Margin::same(5))
+        .shadow(Elevation::Floating.shadow())
 }
 
 /// Élément de menu (icône facultative ; rouge si destructeur).
 pub fn menu_item(ui: &mut Ui, icon: Option<&str>, label: &str, danger: bool) -> Response {
-    let width = ui.available_width().max(160.0);
+    // Un libellé plus long que le menu l'élargit : il n'en déborde jamais.
+    let text_w = ui.fonts_mut(|f| f.layout_no_wrap(label.to_owned(), body(14.0), Color32::PLACEHOLDER).size().x);
+    let width = ui.available_width().max(160.0).max(10.0 + if icon.is_some() { 26.0 } else { 0.0 } + text_w + 12.0);
     let (rect, resp) = ui.allocate_exact_size(vec2(width, 32.0), Sense::click());
     resp.widget_info(|| WidgetInfo::labeled(Role::MenuItem, true, label));
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
@@ -513,7 +682,7 @@ pub fn menu_item(ui: &mut Ui, icon: Option<&str>, label: &str, danger: bool) -> 
         let h = motion::hover(ui.ctx(), resp.id, resp.hovered() || resp.has_focus());
         if h > 0.0 {
             let fill = if danger { DANGER.gamma_multiply(0.1) } else { *BG_ELEV_2 };
-            ui.painter().rect_filled(rect, CornerRadius::same(6), fill.gamma_multiply(h));
+            ui.painter().rect_filled(rect, CornerRadius::same(RADIUS_XS), fill.gamma_multiply(h));
         }
         let color = if danger { DANGER } else { TEXT };
         let mut x = rect.left() + 10.0;
@@ -537,12 +706,12 @@ pub fn menu_item_checked(ui: &mut Ui, label: &str, checked: bool) -> Response {
     if ui.is_rect_visible(rect) {
         let h = motion::hover(ui.ctx(), resp.id, resp.hovered() || resp.has_focus());
         if h > 0.0 {
-            ui.painter().rect_filled(rect, CornerRadius::same(6), BG_ELEV_2.gamma_multiply(h));
+            ui.painter().rect_filled(rect, CornerRadius::same(RADIUS_XS), BG_ELEV_2.gamma_multiply(h));
         }
         ui.painter().galley(pos2(rect.left() + 10.0, rect.center().y - galley.size().y / 2.0), galley, *TEXT);
         if checked {
-            // La coche éclot à l'ouverture de la liste.
-            let k = motion::ease::spring(motion::appear(ui.ctx(), resp.id.with("check"), 0.06, 0.4), 0.6);
+            // La coche se pose à l'ouverture de la liste.
+            let k = motion::firm(motion::appear(ui.ctx(), resp.id.with("check"), 0.04, motion::BASE));
             icons::paint_centered(ui, pos2(rect.right() - 16.0, rect.center().y), 14.0 * k.max(0.0), "check", TEXT);
         }
     }
@@ -562,7 +731,7 @@ pub fn segmented<T: PartialEq + Clone>(ui: &mut Ui, current: &mut T, options: &[
         .collect();
     let total: f32 = widths.iter().sum::<f32>() + 6.0;
     let (outer, _) = ui.allocate_exact_size(vec2(total, 32.0), Sense::hover());
-    ui.painter().rect_filled(outer, CornerRadius::same(RADIUS_SM + 1), BG_ELEV_2);
+    ui.painter().rect_filled(outer, CornerRadius::same(RADIUS_SM + 2), BG_ELEV_2);
     // Pastille du segment choisi : elle glisse d'un segment à l'autre (sous les libellés).
     let glide_id = ui.scope_id().with(("segmented", options.iter().map(|o| o.1).collect::<Vec<_>>()));
     let mut glide = motion::Glide::begin(ui, glide_id).origin(outer.min);
@@ -583,9 +752,9 @@ pub fn segmented<T: PartialEq + Clone>(ui: &mut Ui, current: &mut T, options: &[
         }
         let h = motion::hover(ui.ctx(), resp.id, resp.hovered() && !selected);
         if h > 0.0 {
-            ui.painter().rect_filled(rect, CornerRadius::same(RADIUS_SM - 1), BG_HOVER.gamma_multiply(h));
+            ui.painter().rect_filled(rect, CornerRadius::same(RADIUS_SM), BG_HOVER.gamma_multiply(h));
         }
-        let s = motion::toward(ui.ctx(), resp.id.with("selected"), selected, 0.2);
+        let s = motion::toward(ui.ctx(), resp.id.with("selected"), selected, motion::BASE);
         let color = motion::mix(TEXT_DIM, TEXT, s);
         let f = if selected { FontId::new(font.size, semibold()) } else { font.clone() };
         let galley = ui.fonts_mut(|fo| fo.layout_no_wrap((*label).to_owned(), f, color));
@@ -598,12 +767,7 @@ pub fn segmented<T: PartialEq + Clone>(ui: &mut Ui, current: &mut T, options: &[
         ui.painter().galley(pos2(cx, rect.center().y - galley.size().y / 2.0), galley, color);
         focus_ring(ui, &resp, RADIUS_SM);
     }
-    glide.finish(ui, |r, a| {
-        egui::Shape::Vec(vec![
-            egui::epaint::RectShape::filled(r.translate(vec2(0.0, 1.0)), CornerRadius::same(RADIUS_SM - 1), shadow(14).gamma_multiply(a)).into(),
-            egui::epaint::RectShape::filled(r, CornerRadius::same(RADIUS_SM - 1), RAISED.gamma_multiply(a)).into(),
-        ])
-    });
+    glide.finish(ui, |r, a| raised_shape(r, RADIUS_SM, *RAISED, Elevation::Resting, a));
     changed
 }
 
@@ -632,7 +796,7 @@ pub fn banner(ui: &mut Ui, tone: Tone, text: &str, dismissible: bool) -> bool {
     let (bg, border, fg) = tone.colors();
     let mut closed = false;
     // Entrée : fondu et montée, à chaque apparition du bandeau.
-    let t = motion::appear(ui.ctx(), Id::unique(("banner", text)), 0.0, 0.32);
+    let t = motion::appear(ui.ctx(), Id::unique(("banner", text)), 0.0, motion::ENTER);
     let e = motion::ease::emphasized(t);
     motion::Entrance::rise(e, t * 1.6, 8.0).show(ui, |ui| banner_body(ui, tone, text, dismissible, (bg, border, fg), &mut closed));
     closed
@@ -670,15 +834,15 @@ fn banner_body(ui: &mut Ui, tone: Tone, text: &str, dismissible: bool, (bg, bord
         });
 }
 
-/// Pastille (badge) de texte.
+/// Étiquette courte (badge).
 pub fn badge(ui: &mut Ui, text: &str, fg: impl Into<Color32>, bg: impl Into<Color32>) -> Response {
     let fg: Color32 = fg.into();
     let bg: Color32 = bg.into();
     let font = body(11.5);
     let galley = ui.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), font, fg));
-    let size = galley.size() + vec2(14.0, 4.0);
+    let size = galley.size() + vec2(12.0, 4.0);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
-    ui.painter().rect_filled(rect, CornerRadius::same(255), bg);
+    ui.painter().rect_filled(rect, CornerRadius::same(RADIUS_XS), bg);
     ui.painter().galley(rect.center() - galley.size() / 2.0, galley, fg);
     resp
 }
@@ -688,20 +852,20 @@ pub fn spinner(ui: &mut Ui, size: f32) -> Response {
     motion::spinner(ui, size, ACCENT_HOVER)
 }
 
-/// Cadre de carte (CSS : fond blanc chaud, bordure, rayon 12).
+/// Cadre de carte, posée sur le fond.
 pub fn card() -> Frame {
-    Frame::new().fill(*BG_ELEV).stroke(Stroke::new(1.0, BORDER)).corner_radius(RADIUS).inner_margin(Margin::same(14))
+    Frame::new().fill(*BG_ELEV).stroke(Stroke::new(1.0, BORDER)).corner_radius(RADIUS).inner_margin(Margin::same(14)).shadow(Elevation::Resting.shadow())
 }
 
 /// Carte de choix exclusive (moteur, mode…). Renvoie la réponse du clic.
 pub fn choice_card(ui: &mut Ui, selected: bool, icon: Option<&str>, title: &str, description: &str) -> Response {
     let width = ui.available_width();
     let id = ui.next_auto_id();
-    let s = motion::toward(ui.ctx(), id.with("selected"), selected, 0.2);
-    let dot = motion::toward_eased(ui.ctx(), id.with("dot"), selected, 0.4, motion::bouncy);
+    let s = motion::toward(ui.ctx(), id.with("selected"), selected, motion::BASE);
+    let dot = motion::toward_eased(ui.ctx(), id.with("dot"), selected, motion::BASE, motion::firm);
     let stroke = if selected { Stroke::new(1.5, motion::mix(BORDER, ACCENT_HOVER, s)) } else { Stroke::new(1.0, motion::mix(BORDER, ACCENT_HOVER, s)) };
     let fill = motion::mix(BG_ELEV, ACCENT.gamma_multiply(0.14), s);
-    let inner = Frame::new().fill(fill).stroke(stroke).corner_radius(RADIUS_SM + 2).inner_margin(Margin::symmetric(12, 10)).show(ui, |ui| {
+    let inner = Frame::new().fill(fill).stroke(stroke).corner_radius(RADIUS).inner_margin(Margin::symmetric(12, 10)).show(ui, |ui| {
         // Le cadre compte aussi l'épaisseur de son contour : sans elle, la carte
         // déborderait de 2 à 3 px (et la carte choisie serait plus large).
         ui.set_width(width - 24.0 - 2.0 * stroke.width);
@@ -725,7 +889,7 @@ pub fn choice_card(ui: &mut Ui, selected: bool, icon: Option<&str>, title: &str,
     });
     let resp = ui.interact(inner.response.rect, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
     resp.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, selected, title));
-    focus_ring(ui, &resp, RADIUS_SM + 2);
+    focus_ring(ui, &resp, RADIUS);
     resp
 }
 
@@ -743,7 +907,7 @@ pub fn checkbox(ui: &mut Ui, value: &mut bool, label: &str) -> Response {
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
     let bx = Rect::from_min_size(pos2(rect.left(), rect.top() + (galley.size().y.max(20.0) - 16.0) / 2.0), Vec2::splat(16.0));
     let h = motion::hover(ui.ctx(), resp.id, resp.hovered());
-    let k = motion::toward_eased(ui.ctx(), resp.id.with("check"), on, 0.38, motion::bouncy);
+    let k = motion::toward_eased(ui.ctx(), resp.id.with("check"), on, motion::BASE, motion::firm);
     if k < 1.0 {
         ui.painter().rect(bx, CornerRadius::same(4), SURFACE, Stroke::new(1.0, motion::mix(BORDER, MUTED, h)), StrokeKind::Inside);
     }
@@ -765,8 +929,8 @@ pub fn copy_button(ui: &mut Ui, text: &str, tip: &str) -> Response {
     let copied = copied_at.is_some_and(|t| now - t < 1.5);
     let (resp, painted) = motion::record(ui, 1.0, |ui| IconBtn::new(if copied { "check" } else { "copy" }, if copied { "Copié" } else { tip }).size(28.0, 15.0).show(ui));
     if let Some(at) = copied_at.filter(|_| copied) {
-        let k = motion::ease::spring(motion::progress(ui.ctx(), at, 0.0, 0.45), 0.55);
-        painted.transform(ui.ctx(), motion::scale_about(resp.rect.center(), motion::lerp(0.6, 1.0, k)));
+        let k = motion::firm(motion::progress(ui.ctx(), at, 0.0, motion::BASE));
+        painted.transform(ui.ctx(), motion::scale_about(resp.rect.center(), motion::lerp(0.7, 1.0, k)));
     }
     if resp.clicked() {
         ui.ctx().copy_text(text.to_owned());
@@ -879,7 +1043,7 @@ impl<'a> Dialog<'a> {
             .fill(*BG_ELEV)
             .stroke(Stroke::new(1.0, BORDER))
             .corner_radius(RADIUS)
-            .shadow(egui::epaint::Shadow { offset: [0, 16], blur: 44, spread: 0, color: shadow(50) });
+            .shadow(Elevation::Modal.shadow());
         let title = self.title;
         let closable = self.closable;
         let mut close = false;
@@ -950,6 +1114,81 @@ pub fn truncated_label(ui: &mut Ui, text: &str, font: FontId, color: impl Into<C
     let (rect, resp) = ui.allocate_exact_size(galley.size(), Sense::hover());
     ui.painter().galley(rect.min, galley, color);
     if truncated { resp.on_hover_text(text) } else { resp }
+}
+
+/// Rectangles (relatifs au texte) couverts par une plage de caractères.
+pub fn range_rects(galley: &egui::Galley, range: &std::ops::Range<usize>) -> Vec<Rect> {
+    use egui::text::CharIndex;
+    let mut out = Vec::new();
+    let mut start = 0usize;
+    for row in &galley.rows {
+        let n = row.char_count_excluding_newline().0;
+        let (a, b) = (range.start.max(start), range.end.min(start + n));
+        if a < b {
+            let x0 = row.pos.x + row.x_offset(CharIndex(a - start));
+            let x1 = row.pos.x + row.x_offset(CharIndex(b - start));
+            out.push(Rect::from_x_y_ranges(x0..=x1, row.min_y()..=row.max_y()));
+        }
+        start += row.char_count_including_newline().0;
+    }
+    out
+}
+
+/// Marque d'un passage de code en ligne dans un `LayoutJob` (voir [`inline_code`]).
+const CODE_MARK: f32 = 2.5;
+
+/// Style d'un passage de code en ligne : chasse fixe, sur un fond arrondi que dessine
+/// [`text_with_code`]. (Le `background` d'egui part du haut des lettres et non de la
+/// ligne : avec une hauteur de ligne imposée, il pendait sous le texte.)
+pub fn inline_code(mut format: egui::TextFormat, size: f32) -> egui::TextFormat {
+    format.font_id = mono(size);
+    format.background = Color32::TRANSPARENT;
+    format.expand_bg = CODE_MARK;
+    format
+}
+
+/// Affiche un texte mis en page, avec le fond de ses passages de code ([`inline_code`]).
+pub fn text_with_code(ui: &mut Ui, galley: std::sync::Arc<egui::Galley>, label: impl FnOnce(egui::Label) -> egui::Label) -> Response {
+    let sections = &galley.job.sections;
+    if sections.iter().all(|s| s.format.expand_bg != CODE_MARK) {
+        return ui.add(label(egui::Label::new(galley)));
+    }
+    let slot = ui.painter().add(egui::Shape::Noop);
+    let resp = ui.add(label(egui::Label::new(galley.clone())));
+    let mut chips = Vec::new();
+    let text = &galley.job.text;
+    let (mut byte, mut chars) = (0usize, 0usize);
+    for s in sections.iter().filter(|s| s.format.expand_bg == CODE_MARK) {
+        let (from, to) = (s.byte_range.start.0, s.byte_range.end.0);
+        chars += text[byte..from].chars().count();
+        let end = chars + text[from..to].chars().count();
+        let height = s.format.font_id.size * 1.16 + 3.0;
+        for r in range_rects(&galley, &(chars..end)) {
+            // Moins d'une lettre : l'espace fine du bord, restée seule en fin de ligne.
+            if r.width() < s.format.font_id.size * 0.5 {
+                continue;
+            }
+            let chip = Rect::from_center_size(r.center(), vec2(r.width() + 2.0, height)).translate(resp.rect.min.to_vec2());
+            chips.push(egui::Shape::rect_filled(chip, CornerRadius::same(RADIUS_XS - 1), BG_ELEV_2));
+        }
+        (byte, chars) = (to, end);
+    }
+    ui.painter().set(slot, egui::Shape::Vec(chips));
+    resp
+}
+
+/// Touche d'un raccourci clavier montré dans un texte, dessinée dans `rect` : la même forme
+/// que les boutons, en petit. `accent` : le choix par défaut d'une liste d'options.
+pub fn kbd(ui: &Ui, rect: Rect, text: &str, size: f32, color: impl Into<Color32>, accent: bool) {
+    let color: Color32 = color.into();
+    let (stroke, edge) = if accent { (ACCENT, ACCENT_EDGE) } else { (BORDER, KEY_EDGE) };
+    let p = ui.painter();
+    let r = CornerRadius::same(RADIUS_XS);
+    p.rect_filled(Rect::from_min_max(pos2(rect.left(), rect.center().y), rect.max), r, edge);
+    let face = Rect::from_min_max(rect.min, rect.max - vec2(0.0, 1.0));
+    p.rect(face, r, SURFACE, Stroke::new(1.0, stroke), StrokeKind::Inside);
+    let g = ui.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), mono(size), color));
+    p.galley(face.center() - g.size() / 2.0, g, color);
 }
 
 /// Séparateur horizontal fin.

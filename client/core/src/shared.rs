@@ -326,7 +326,7 @@ pub fn mode_switch(ui: &mut egui::Ui, shared: &mut Shared) {
         .collect();
     let total = widths.iter().sum::<f32>() + 2.0 * 2.0 + 2.0;
     let (outer, _) = ui.allocate_exact_size(vec2(total, 26.0), Sense::hover());
-    ui.painter().rect(outer, CornerRadius::same(255), BG_ELEV_2, Stroke::new(1.0, BORDER), StrokeKind::Inside);
+    ui.painter().rect(outer, CornerRadius::same(RADIUS_SM), BG_ELEV_2, Stroke::new(1.0, BORDER), StrokeKind::Inside);
     // Pastille du mode actif : la même dans les deux barres latérales, elle glisse vers
     // le mode choisi quand l'interface bascule.
     let mut glide = crate::motion::Glide::begin(ui, egui::Id::unique("mode-switch-glide")).origin(outer.min);
@@ -350,18 +350,13 @@ pub fn mode_switch(ui: &mut egui::Ui, shared: &mut Shared) {
         if active {
             glide.set_target(rect);
         }
-        let on = crate::motion::toward(ui.ctx(), egui::Id::unique(("mode-switch-on", *label)), active, 0.24);
+        let on = crate::motion::toward(ui.ctx(), egui::Id::unique(("mode-switch-on", *label)), active, crate::motion::BASE);
         let h = crate::motion::hover(ui.ctx(), resp.id, resp.hovered());
         let color = crate::motion::mix(TEXT_DIM, TEXT, on.max(h));
         let icon_color = crate::motion::mix(color, ACCENT_HOVER, on);
         crate::icons::paint_centered(ui, pos2(rect.left() + 9.0 + 6.5, rect.center().y), 13.0, icon, icon_color);
         ui.painter().text(pos2(rect.left() + 9.0 + 13.0 + 4.0, rect.center().y), egui::Align2::LEFT_CENTER, *label, font.clone(), color);
-        crate::widgets::focus_ring(ui, &resp, 255);
+        crate::widgets::focus_ring(ui, &resp, RADIUS_XS);
     }
-    glide.finish(ui, |r, a| {
-        egui::Shape::Vec(vec![
-            egui::epaint::RectShape::filled(r.translate(vec2(0.0, 1.0)), CornerRadius::same(255), text_shadow(0.12).gamma_multiply(a)).into(),
-            egui::epaint::RectShape::filled(r, CornerRadius::same(255), BG_ELEV.gamma_multiply(a)).into(),
-        ])
-    });
+    glide.finish(ui, |r, a| crate::widgets::raised_shape(r, RADIUS_XS, *RAISED, Elevation::Resting, a));
 }

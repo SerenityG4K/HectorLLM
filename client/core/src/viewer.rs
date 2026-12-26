@@ -356,7 +356,7 @@ impl Viewer {
         let frame = if s.fullscreen {
             Frame::new().fill(*MEDIA_STAGE)
         } else {
-            Frame::new().fill(*BG_ELEV).stroke(Stroke::new(1.0, BORDER)).corner_radius(RADIUS).shadow(egui::epaint::Shadow { offset: [0, 16], blur: 44, spread: 0, color: shadow(70) })
+            Frame::new().fill(*BG_ELEV).stroke(Stroke::new(1.0, BORDER)).corner_radius(RADIUS).shadow(crate::theme::Elevation::Modal.shadow())
         };
         let checker = self.checker.get_or_insert_with(|| checker_texture(ctx)).clone();
         let resp = egui::Modal::new(Id::unique("hector-viewer")).frame(frame).backdrop_color(*SCRIM).show(ctx, |ui| {
@@ -552,7 +552,7 @@ impl Session {
         let overlay = self.fullscreen && matches!(self.stage, Stage::Video(_));
         let playing = matches!(&self.stage, Stage::Video(v) if v.status.playing && v.scrub.is_none());
         let awake = !overlay || !playing || now - self.active < IDLE_HIDE;
-        let vis = motion::toward(ui.ctx(), Id::unique("hector-viewer-bars"), awake, 0.25);
+        let vis = motion::toward(ui.ctx(), Id::unique("hector-viewer-bars"), awake, motion::BASE);
         if overlay && awake && playing {
             ui.ctx().request_repaint_after(Duration::from_secs_f64((IDLE_HIDE - (now - self.active)).max(0.05)));
         }
@@ -590,7 +590,7 @@ impl Session {
         let resp = ui.interact(stage, id, Sense::click_and_drag());
         ui.painter().rect_filled(stage, CornerRadius::ZERO, MEDIA_STAGE);
         let painter = ui.painter().with_clip_rect(stage);
-        let t = motion::ease::out_cubic(motion::appear(ui.ctx(), id.with(("média", self.index, matches!(self.stage, Stage::Image(_) | Stage::Video(_)))), 0.0, 0.25));
+        let t = motion::ease::out_cubic(motion::appear(ui.ctx(), id.with(("média", self.index, matches!(self.stage, Stage::Image(_) | Stage::Video(_)))), 0.0, motion::BASE));
         let ppp = ui.ctx().pixels_per_point();
         match &mut self.stage {
             Stage::Decoding(_) | Stage::Fetching(_) => {
@@ -678,11 +678,11 @@ impl Session {
                     motion::ambient(ui.ctx());
                 } else {
                     let idle = !v.status.playing && v.scrub.is_none();
-                    let p = motion::toward(ui.ctx(), id.with("pause"), idle, 0.18);
+                    let p = motion::toward(ui.ctx(), id.with("pause"), idle, motion::BASE);
                     if p > 0.0 {
                         let mut over = ui.new_child(UiBuilder::new().max_rect(stage));
                         over.set_opacity(p);
-                        media::play_badge(&over, stage.center(), 34.0 * motion::lerp(0.8, 1.0, p), 0.0);
+                        media::play_badge(&over, stage.center(), 34.0 * motion::lerp(0.92, 1.0, p), 0.0);
                     }
                 }
                 if resp.clicked() {
@@ -712,7 +712,7 @@ impl Session {
             r.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
             let r = r.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(label);
             let h = motion::hover(ui.ctx(), r.id, r.hovered());
-            ui.painter().circle_filled(rect.center(), 22.0 + h, motion::mix(MEDIA_BADGE, ACCENT, h).gamma_multiply(vis));
+            ui.painter().circle_filled(rect.center(), 22.0, motion::mix(MEDIA_BADGE, ACCENT, h).gamma_multiply(vis));
             icons::paint_centered(ui, rect.center(), 20.0, icon, motion::mix(ON_COLOR, ON_ACCENT, h).gamma_multiply(vis));
             focus_ring(ui, &r, 22);
             if r.clicked() {
@@ -984,7 +984,7 @@ fn slider(ui: &mut Ui, label: &str, value: f64, max: f64, width: f32, overlay: b
     let at = |x: f32| ((x - line.left()) / line.width().max(1.0)).clamp(0.0, 1.0) as f64 * max;
     let held = resp.dragged() || resp.is_pointer_button_down_on();
     let to = held.then(|| resp.interact_pointer_pos()).flatten().map(|p| at(p.x));
-    let lit = motion::toward(ui.ctx(), resp.id.with("curseur"), held || resp.hovered(), 0.14);
+    let lit = motion::toward(ui.ctx(), resp.id.with("curseur"), held || resp.hovered(), motion::FAST);
     let line = Rect::from_center_size(line.center(), vec2(line.width(), 4.0 + 2.0 * lit));
     let k = (to.unwrap_or(value) / max).clamp(0.0, 1.0) as f32;
     let x = line.left() + line.width() * k;

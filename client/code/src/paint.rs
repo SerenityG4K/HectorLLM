@@ -7,7 +7,7 @@ use egui::text::{LayoutJob, TextFormat, TextWrapping};
 use egui::{Color32, CornerRadius, CursorIcon, FontId, Galley, Pos2, Rect, Response, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2};
 use hector_core::theme::*;
 use hector_core::{icons, motion};
-use hector_core::widgets::focus_ring;
+use hector_core::widgets::{focus_ring, hover_wash};
 
 /// Mise en page d'une ligne tronquée à `max_width` (avec « … »).
 pub fn one_line(ui: &Ui, text: &str, font: FontId, color: impl Into<Color32>, max_width: f32) -> Arc<Galley> {
@@ -69,7 +69,7 @@ impl<'a> Ghost<'a> {
             color: *MUTED,
             hover_color: *ACCENT,
             hover_fill: Some(*BG_ELEV_2),
-            radius: 6,
+            radius: RADIUS_XS,
         }
     }
 
@@ -81,7 +81,7 @@ impl<'a> Ghost<'a> {
         let resp = if self.visible || resp.has_focus() { resp.on_hover_text(self.tip.unwrap_or(self.label)) } else { resp };
         let resp = if self.enabled { resp.on_hover_cursor(CursorIcon::PointingHand) } else { resp };
         // Apparition et survol en fondu ; l'icône s'enfonce un peu sous le doigt.
-        let shown = motion::toward(ui.ctx(), id.with("ghost-visible"), self.visible || resp.has_focus(), 0.16);
+        let shown = motion::toward(ui.ctx(), id.with("ghost-visible"), self.visible || resp.has_focus(), motion::FAST);
         if shown > 0.0 && ui.is_rect_visible(rect) {
             let hovered = self.enabled && resp.hovered();
             let h = motion::hover(ui.ctx(), id, hovered);
@@ -96,7 +96,7 @@ impl<'a> Ghost<'a> {
                 }
                 icons::paint_centered(ui, rect.center(), self.icon_size, self.icon, color);
             });
-            painted.transform(ui.ctx(), motion::scale_about(rect.center(), motion::lerp(0.86, 1.0, shown) - 0.1 * pressed));
+            painted.transform(ui.ctx(), motion::offset(vec2(0.0, pressed)));
         }
         focus_ring(ui, &resp, self.radius);
         resp
@@ -152,7 +152,7 @@ pub fn status_dot(ui: &Ui, center: Pos2, status: Status, id: egui::Id) {
             p.circle_filled(center, 4.0, STATUS_WAIT);
         }
         Status::Finished => {
-            let e = motion::ease::spring(motion::appear(ui.ctx(), id, 0.0, 0.5), 0.55);
+            let e = motion::firm(motion::appear(ui.ctx(), id, 0.0, motion::BASE));
             p.circle_filled(center, 4.0 * e.max(0.0), STATUS_DONE);
         }
     }
@@ -167,14 +167,9 @@ pub fn pulse(ui: &Ui) -> f32 {
 
 /// Touche de clavier (CSS `kbd`) : renvoie sa largeur.
 pub fn kbd(ui: &mut Ui, text: &str) -> Response {
-    let font = mono(11.5);
-    let g = ui.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), font, *TEXT));
-    let w = (g.size().x + 10.0).max(18.0);
+    let w = (text_width(ui, text, mono(11.5)) + 10.0).max(20.0);
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 20.0), Sense::hover());
-    let r = Rect::from_min_max(rect.min + vec2(0.0, 0.5), rect.max - vec2(0.0, 0.5));
-    ui.painter().rect(r, CornerRadius::same(5), BG, Stroke::new(1.0, BORDER), StrokeKind::Inside);
-    ui.painter().hline(r.x_range(), r.bottom() - 0.5, Stroke::new(1.0, BORDER));
-    ui.painter().galley(pos2(r.center().x - g.size().x / 2.0, r.center().y - g.size().y / 2.0 - 0.5), g, *TEXT);
+    hector_core::widgets::kbd(ui, rect, text, 11.5, TEXT, false);
     resp
 }
 
@@ -215,6 +210,16 @@ pub fn rich_line(ui: &mut Ui, parts: &[Part<'_>], size: f32, color: impl Into<Co
 }
 
 /// Texte cliquable souligné (CSS `.code-linklike`).
+/// Fond d'une ligne à choisir (dossier récent, fichier de mémoire) : éclairée au survol,
+/// cernée d'accent une fois choisie, en fondu.
+pub fn pick_ground(ui: &Ui, resp: &Response, rect: Rect, selected: bool, enabled: bool) {
+    hover_wash(ui, resp, rect, RADIUS_SM, selected || (enabled && resp.hovered()));
+    let on = motion::toward(ui.ctx(), resp.id.with("picked"), selected, motion::BASE);
+    if on > 0.0 {
+        ui.painter().rect_stroke(rect, CornerRadius::same(RADIUS_SM), Stroke::new(1.0, ACCENT.gamma_multiply(on)), StrokeKind::Inside);
+    }
+}
+
 pub fn link_like(ui: &mut Ui, text: &str, size: f32, color: impl Into<Color32>) -> Response {
     let color: Color32 = color.into();
     let galley = ui.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), body(size), color));
@@ -222,10 +227,10 @@ pub fn link_like(ui: &mut Ui, text: &str, size: f32, color: impl Into<Color32>) 
     let label = text.to_owned();
     resp.widget_info(|| WidgetInfo::labeled(Role::Link, true, &label));
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
-    let c = if resp.hovered() { *TEXT } else { color };
+    let c = motion::mix(color, TEXT, motion::hover(ui.ctx(), resp.id, resp.hovered()));
     ui.painter().hline(rect.x_range(), rect.bottom() - 1.0, Stroke::new(1.0, c.gamma_multiply(0.7)));
     ui.painter().galley(rect.min, galley, c);
-    focus_ring(ui, &resp, 4);
+    focus_ring(ui, &resp, RADIUS_XS);
     resp
 }
 

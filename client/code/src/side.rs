@@ -95,7 +95,7 @@ impl SidePanel {
             let enter = focused && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
             let can_send = !running && !self.draft.trim().is_empty();
             let w_full = ui.available_width();
-            Frame::new().fill(*INPUT_BG).stroke(Stroke::new(1.0, if focused { *ACCENT_HOVER } else { *BORDER })).corner_radius(12).inner_margin(Margin { left: 10, right: 6, top: 6, bottom: 6 }).show(ui, |ui| {
+            Frame::new().fill(*INPUT_BG).stroke(Stroke::new(1.0, if focused { *ACCENT_HOVER } else { *BORDER })).corner_radius(RADIUS).inner_margin(Margin { left: 10, right: 6, top: 6, bottom: 6 }).show(ui, |ui| {
                 ui.set_width(w_full - 18.0);
                 ui.horizontal_top(|ui| {
                     let edit = egui::TextEdit::multiline(&mut self.draft)
@@ -205,7 +205,7 @@ impl SidePanel {
 
 /// Bulle de la question.
 fn question(ui: &mut Ui, text: &str) {
-    Frame::new().fill(*USER_BUBBLE).corner_radius(CornerRadius::same(12)).inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
+    Frame::new().fill(*USER_BUBBLE).corner_radius(CornerRadius::same(RADIUS)).inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.add(egui::Label::new(RichText::new(text).font(body(13.5)).color(ON_USER_BUBBLE)).wrap());
     });

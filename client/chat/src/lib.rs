@@ -222,7 +222,7 @@ impl ChatMode {
                     header::show(ui, name);
                 });
             }
-            egui::Panel::bottom("chat-composer").resizable(false).frame(Frame::new().fill(*BG_ELEV)).show(ui, |ui| {
+            egui::Panel::bottom("chat-composer").resizable(false).show_separator_line(false).frame(Frame::NONE).show(ui, |ui| {
                 let tools_menu = &mut self.tools_menu;
                 let api = shared.api.clone();
                 let info = bar::model_info(shared);

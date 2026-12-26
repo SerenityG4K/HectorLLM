@@ -24,11 +24,11 @@ use egui::{
     Align, Align2, Color32, CornerRadius, CursorIcon, Event, EventFilter, FocusDirection, Frame, Id, Key, KeyboardShortcut, Layout, Margin, Modifiers, Order, Rect, Response, RichText, Role,
     ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui, WidgetInfo, pos2, vec2,
 };
-use hector_code_model::{Agent, Attachment, Draft, FileSearch, PermissionMode, QueuedPrompt, SlashCommand};
+use hector_code_model::{Agent, Attachment, CODE_MODES, Draft, FileSearch, PermissionMode, QueuedPrompt, SlashCommand};
 use hector_core::mentions::{self, Mention, MentionKind, MentionSearch};
 use hector_core::theme::*;
-use hector_core::widgets::focus_ring;
-use hector_core::{Task, icons, native, task};
+use hector_core::widgets::{self, IconBtn, SEND_SIZE, focus_ring, hover_wash, menu_item_checked, popup_frame, selection_shape};
+use hector_core::{Task, icons, motion, native, task};
 
 use crate::bar::{self, BarOut, BarView};
 use crate::complete::{self, Accepted, Prefix, Trigger};
@@ -46,10 +46,8 @@ const MAX_HEIGHT: f32 = 280.0;
 const MENTION_DELAY: f64 = 0.12;
 /// Deux Échap à moins de 0,6 s : « Échap Échap ».
 const DOUBLE_ESC: f64 = 0.6;
-/// Bouton d'envoi (CSS `.code-send`).
-const SEND_SIZE: egui::Vec2 = egui::vec2(34.0, 32.0);
-/// Bouton « joindre » (icône 17 + 6 de marge).
-const ATTACH_SIZE: f32 = 29.0;
+/// Bouton « joindre ».
+const ATTACH_SIZE: f32 = 30.0;
 /// Hauteur d'une ligne de la saisie (alignée sur les boutons).
 const ROW_H: f32 = 34.0;
 
@@ -84,6 +82,8 @@ pub struct ComposerOut {
     pub mentions: Vec<Mention>,
     pub interrupt: bool,
     pub cycle_mode: bool,
+    /// Mode choisi dans la liste.
+    pub mode: Option<PermissionMode>,
     /// Échap Échap sur une saisie vide : dialogue de retour en arrière.
     pub rewind_menu: bool,
     pub remove_queued: Option<String>,
@@ -688,11 +688,11 @@ impl Composer {
                 if let Some(path) = &img.path {
                     thumb.on_hover_text(path);
                 }
-                ui.painter().rect_filled(rect, CornerRadius::same(8), BG);
+                ui.painter().rect_filled(rect, CornerRadius::same(RADIUS_SM), BG);
                 if let Some((uri, bytes)) = self.thumbs.source(&img.data_url) {
-                    egui::Image::from_bytes(uri, bytes).fit_to_exact_size(rect.size()).maintain_aspect_ratio(false).corner_radius(8).paint_at(ui, rect);
+                    egui::Image::from_bytes(uri, bytes).fit_to_exact_size(rect.size()).maintain_aspect_ratio(false).corner_radius(RADIUS_SM).paint_at(ui, rect);
                 }
-                ui.painter().rect_stroke(rect, CornerRadius::same(8), Stroke::new(1.0, BORDER), StrokeKind::Inside);
+                ui.painter().rect_stroke(rect, CornerRadius::same(RADIUS_SM), Stroke::new(1.0, BORDER), StrokeKind::Inside);
                 let x_rect = Rect::from_center_size(pos2(rect.right() - 11.0, rect.top() + 11.0), vec2(18.0, 18.0));
                 let x = ui.interact(x_rect, Id::unique(("code-attach-remove", i)), Sense::click());
                 let label = format!("Retirer l’image {}", i + 1);
@@ -719,8 +719,8 @@ impl Composer {
         let id = input_id();
         let focused = ui.memory(|m| m.has_focus(id));
         let drag = !view.disabled && ui.input(|i| !i.raw.hovered_files.is_empty());
-        // Le bord s'allume en douceur au focus ; le halo s'étend autour.
-        let f = hector_core::motion::toward(ui.ctx(), id.with("focus"), focused, 0.24);
+        // Au focus, le bord s'allume et le cadre se soulève un peu.
+        let f = hector_core::motion::toward(ui.ctx(), id.with("focus"), focused, hector_core::motion::BASE);
         let (fill, border) = match prefix {
             Prefix::Bash => (*BG_ELEV_2, hector_core::motion::mix(TEXT_DIM, TEXT, f)),
             Prefix::Memory => (INPUT_BG.blend(ACCENT.gamma_multiply(0.1)), *ACCENT_HOVER),
@@ -728,7 +728,7 @@ impl Composer {
         };
         let dashed = prefix == Prefix::Bash || drag;
         let width = ui.available_width();
-        let stop_w = if view.running { stop_width(ui) + 6.0 } else { 0.0 };
+        let stop_w = if view.running { widgets::stop_width(ui) + 6.0 } else { 0.0 };
         let actions_w = ATTACH_SIZE + 6.0 + stop_w + SEND_SIZE.x;
         let inner_w = width - 12.0 - 8.0 - 2.0;
         let text_w = (inner_w - 16.0 - 8.0 - 8.0 - actions_w).max(60.0);
@@ -738,7 +738,7 @@ impl Composer {
             .stroke(if dashed { Stroke::NONE } else { Stroke::new(1.0, border) })
             .corner_radius(RADIUS)
             .inner_margin(Margin { left: 12, right: 8, top: 8, bottom: 8 })
-            .shadow(egui::epaint::Shadow { offset: [0, 1], blur: 3, spread: 0, color: warm_shadow(15) });
+            .shadow(Elevation::lifted(f));
         let mut text_changed = false;
         let mut clicked = false;
         let mut caret_now = None;
@@ -812,8 +812,7 @@ impl Composer {
         }
         if f > 0.0 && prefix != Prefix::Memory {
             let glow = if prefix == Prefix::Bash { TEXT.gamma_multiply(0.1 * f) } else { ACCENT.gamma_multiply(0.22 * f) };
-            let spread = 1.0 + 2.0 * hector_core::motion::ease::out_back(f, 1.4);
-            ui.painter().rect_stroke(rect.expand(spread / 3.0), CornerRadius::same(RADIUS + 1), Stroke::new(spread, glow), StrokeKind::Outside);
+            ui.painter().rect_stroke(rect, CornerRadius::same(RADIUS), Stroke::new(3.0 * f, glow), StrokeKind::Outside);
         }
         if text_changed || clicked {
             let caret = caret_now.unwrap_or_else(|| complete::char_len(&self.text));
@@ -829,12 +828,12 @@ impl Composer {
         if attach.clicked() {
             self.picking = Some(native::pick_files(ui.ctx(), "Joindre des fichiers", &[]));
         }
-        if view.running && stop_button(ui).clicked() {
+        if view.running && widgets::stop_button(ui, "Interrompre (Échap)").clicked() {
             out.interrupt = true;
         }
         let can_send = !view.disabled && (!self.text.trim().is_empty() || !self.images.is_empty());
         let (label, tip) = if view.running { ("Mettre en file", "Mettre en file (envoyé à la fin du tour)") } else { ("Envoyer", "Envoyer (Entrée)") };
-        if send_button(ui, label, tip, can_send).clicked() {
+        if widgets::send_button(ui, if view.running { "clock" } else { "send" }, label, tip, can_send).clicked() {
             self.submit(None, view, out);
         }
     }
@@ -851,14 +850,8 @@ impl Composer {
             .fixed_pos(pos2(anchor.left(), anchor.top() - 6.0))
             .pivot(Align2::LEFT_BOTTOM)
             .show(ui.ctx(), |ui| {
-                let frame = Frame::new()
-                    .fill(*BG_ELEV)
-                    .stroke(Stroke::new(1.0, BORDER))
-                    .corner_radius(RADIUS_SM)
-                    .inner_margin(Margin::same(4))
-                    .shadow(egui::epaint::Shadow { offset: [0, 8], blur: 24, spread: 0, color: warm_shadow(41) });
-                let r = frame.show(ui, |ui| {
-                    ui.set_width(anchor.width() - 10.0);
+                let r = popup_frame().show(ui, |ui| {
+                    ui.set_width(anchor.width() - 12.0);
                     ScrollArea::vertical().id_salt("code-composer-popup-scroll").max_height(300.0).auto_shrink([false, true]).show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;
                         match &p.items {
@@ -907,46 +900,24 @@ impl Composer {
         false
     }
 
-    /// Pied : ligne d'aide (mode de permission, raccourcis) et rangée du modèle. Une ligne
-    /// si l'aide la plus longue (au repos) et la rangée tiennent côte à côte, sinon la
-    /// rangée au-dessus de l'aide : la hauteur ne change pas quand un tour commence.
+    /// Pied : une seule rangée, mode de permission puis modèle, raisonnement, aide et
+    /// compteur. L'aide n'occupe que la place libre : la hauteur ne change jamais.
     fn foot(&mut self, ui: &mut Ui, view: &ComposerView<'_>, prefix: Prefix, out: &mut ComposerOut) {
         let hint = complete::foot_hint(view.running, view.has_pending, prefix, &view.agent);
-        let Some(bar) = view.bar else {
-            ui.horizontal(|ui| self.help(ui, view, &hint, out));
-            return;
-        };
-        let avail = ui.available_width();
-        let idle = complete::foot_hint(false, false, Prefix::None, &view.agent);
-        let help_w = 4.0 + mode_pill_width(ui, view.mode) + 10.0 + paint::text_width(ui, &idle, body(12.0));
-        let bar_w = bar::natural_width(ui, bar);
-        if help_w + 24.0 + bar_w + 4.0 <= avail {
-            ui.horizontal(|ui| {
-                self.help(ui, view, &hint, out);
-                ui.add_space((ui.available_width() - bar_w - 4.0).max(0.0));
-                out.bar = bar::show(ui, bar, bar_w, false);
-            });
-        } else {
-            ui.horizontal(|ui| {
-                ui.add_space(4.0);
-                out.bar = bar::show(ui, bar, avail - 8.0, true);
-            });
-            ui.horizontal(|ui| self.help(ui, view, &hint, out));
-        }
-    }
-
-    /// Ligne d'aide : mode de permission (clic = mode suivant) et raccourcis.
-    fn help(&mut self, ui: &mut Ui, view: &ComposerView<'_>, hint: &str, out: &mut ComposerOut) {
-        ui.add_space(4.0);
-        ui.spacing_mut().item_spacing.x = 10.0;
-        if mode_pill(ui, view.mode, !view.disabled).clicked() {
-            out.cycle_mode = true;
-        }
-        let w = ui.available_width() - 4.0;
-        let g = paint::one_line(ui, hint, body(12.0), MUTED, w);
-        let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x, 20.0), Sense::hover());
-        resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, hint));
-        paint::galley_left_center(ui, rect.left(), rect.center().y, g, MUTED);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            // Colonne étroite (navigateur ouvert) : l'icône et la couleur du mode suffisent.
+            let compact = ui.available_width() < COMPACT_FOOT;
+            if let Some(m) = mode_select(ui, view.mode, !view.disabled, compact) {
+                out.mode = Some(m);
+            }
+            ui.add_space(bar::GAP);
+            let room = ui.available_width();
+            match view.bar {
+                Some(b) => out.bar = bar::show(ui, b, room, &hint),
+                None => bar::hint_line(ui, &hint, room),
+            }
+        });
     }
 }
 
@@ -968,8 +939,7 @@ fn option_rect(ui: &mut Ui, h: f32, active: bool, label: &str) -> (Rect, Respons
     resp.widget_info(|| WidgetInfo::selected(Role::ListBoxOption, true, active, label));
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
     if active {
-        ui.painter().rect_filled(rect, CornerRadius::same(6), BG_ELEV_2);
-        ui.painter().rect_filled(Rect::from_min_size(rect.min, vec2(2.0, rect.height())), CornerRadius { nw: 6, sw: 6, ne: 0, se: 0 }, ACCENT);
+        ui.painter().add(selection_shape(rect, RADIUS_XS, 1.0));
     }
     (rect, resp)
 }
@@ -991,19 +961,19 @@ fn command_item(ui: &mut Ui, c: &SlashCommand, active: bool) -> Response {
     }
     let badge = match c.source.as_str() {
         "builtin" | "" => None,
-        "project" => Some("PROJET"),
-        _ => Some("PERSO"),
+        "project" => Some("projet"),
+        _ => Some("perso"),
     };
-    let badge_w = badge.map_or(0.0, |b| paint::text_width(ui, b, body(10.5)) + 12.0 + 8.0);
+    let badge_w = badge.map_or(0.0, |b| paint::text_width(ui, b, body(11.5)) + 12.0 + 8.0);
     let room = rect.right() - 9.0 - badge_w - x;
     if room > 20.0 && !c.description.is_empty() {
         let g = paint::one_line(ui, &c.description, body(13.0), TEXT_DIM, room);
         paint::galley_left_center(ui, x, cy, g, TEXT_DIM);
     }
     if let Some(b) = badge {
-        let g = paint::one_line(ui, b, body(10.5), TEXT_DIM, 80.0);
+        let g = paint::one_line(ui, b, body(11.5), TEXT_DIM, 80.0);
         let r = Rect::from_center_size(pos2(rect.right() - 9.0 - (g.size().x + 12.0) / 2.0, cy), vec2(g.size().x + 12.0, 16.0));
-        ui.painter().rect_filled(r, CornerRadius::same(255), BG_ELEV_2);
+        ui.painter().rect_filled(r, CornerRadius::same(RADIUS_XS), BG_ELEV_2);
         ui.painter().galley(r.center() - g.size() / 2.0, g, *TEXT_DIM);
     }
     resp
@@ -1084,54 +1054,8 @@ fn glyph(ui: &mut Ui, prefix: Prefix) {
     }
 }
 
-fn stop_width(ui: &Ui) -> f32 {
-    paint::text_width(ui, "Stop", strong(13.0)) + 14.0 + 6.0 + 20.0
-}
-
 fn attach_button(ui: &mut Ui, enabled: bool) -> Response {
-    let sense = if enabled { Sense::click() } else { Sense::hover() };
-    let (rect, resp) = ui.allocate_exact_size(vec2(ATTACH_SIZE, ATTACH_SIZE), sense);
-    resp.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, "Joindre un fichier"));
-    let resp = resp.on_hover_text("Joindre un fichier (ou collez une image)");
-    let resp = if enabled { resp.on_hover_cursor(CursorIcon::PointingHand) } else { resp };
-    let hovered = enabled && resp.hovered();
-    if hovered {
-        ui.painter().rect_filled(rect, CornerRadius::same(6), BG_ELEV_2);
-    }
-    let color = if hovered { ACCENT } else { MUTED };
-    icons::paint_centered(ui, rect.center(), 17.0, "paperclip", if enabled { *color } else { color.gamma_multiply(0.45) });
-    focus_ring(ui, &resp, 6);
-    resp
-}
-
-fn stop_button(ui: &mut Ui) -> Response {
-    let w = stop_width(ui);
-    let (rect, resp) = ui.allocate_exact_size(vec2(w, 32.0), Sense::click());
-    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Stop"));
-    let resp = resp.on_hover_text("Interrompre (Échap)").on_hover_cursor(CursorIcon::PointingHand);
-    let fill = if resp.hovered() { DANGER.gamma_multiply(0.1) } else { Color32::TRANSPARENT };
-    ui.painter().rect(rect, CornerRadius::same(RADIUS_SM), fill, Stroke::new(1.0, DANGER), StrokeKind::Inside);
-    let g = ui.fonts_mut(|f| f.layout_no_wrap("Stop".into(), strong(13.0), *DANGER));
-    let content = 14.0 + 6.0 + g.size().x;
-    let x = rect.center().x - content / 2.0;
-    icons::paint_centered(ui, pos2(x + 7.0, rect.center().y), 14.0, "stop", DANGER);
-    ui.painter().galley(pos2(x + 20.0, rect.center().y - g.size().y / 2.0), g, *DANGER);
-    focus_ring(ui, &resp, RADIUS_SM);
-    resp
-}
-
-fn send_button(ui: &mut Ui, label: &str, tip: &str, enabled: bool) -> Response {
-    let sense = if enabled { Sense::click() } else { Sense::hover() };
-    let (rect, resp) = ui.allocate_exact_size(SEND_SIZE, sense);
-    resp.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, label));
-    let resp = resp.on_hover_text(tip);
-    let resp = if enabled { resp.on_hover_cursor(CursorIcon::PointingHand) } else { resp };
-    let fill = if enabled && resp.hovered() { ACCENT_HOVER } else { ACCENT };
-    let alpha = if enabled { 1.0 } else { 0.45 };
-    ui.painter().rect_filled(rect, CornerRadius::same(RADIUS_SM), fill.gamma_multiply(alpha));
-    icons::paint_centered(ui, rect.center(), 14.0, "send", ON_ACCENT.gamma_multiply(alpha));
-    focus_ring(ui, &resp, RADIUS_SM);
-    resp
+    IconBtn::new("paperclip", "Joindre un fichier (ou collez une image)").label("Joindre un fichier").size(ATTACH_SIZE, 17.0).enabled(enabled).show(ui)
 }
 
 /// Couleurs d'un mode (CSS `.mode-*`) : (fond, bordure, texte).
@@ -1144,35 +1068,56 @@ pub fn mode_colors(mode: PermissionMode) -> (Color32, Color32, Color32) {
     }
 }
 
-/// Largeur de la pastille du mode de permission.
-fn mode_pill_width(ui: &Ui, mode: PermissionMode) -> f32 {
-    9.0 + 12.0 + 5.0 + paint::text_width(ui, mode.info().label, strong(12.0)) + 9.0
+/// En dessous de cette largeur, le sélecteur du mode ne montre plus son nom.
+const COMPACT_FOOT: f32 = 460.0;
+
+/// Largeur du sélecteur du mode de permission (`compact` : sans le nom du mode).
+fn mode_select_width(ui: &Ui, mode: PermissionMode, compact: bool) -> f32 {
+    let name = if compact { 0.0 } else { 5.0 + paint::text_width(ui, mode.info().label, strong(12.0)) };
+    8.0 + 13.0 + name + 4.0 + 12.0 + 6.0
 }
 
-/// Pastille du mode de permission (clic = mode suivant, comme Maj+Tab).
-fn mode_pill(ui: &mut Ui, mode: PermissionMode, enabled: bool) -> Response {
+/// Sélecteur du mode de permission : la liste des modes au clic (Maj+Tab passe au suivant).
+/// Le choix est seulement renvoyé : « Sans permissions » passe par une confirmation.
+fn mode_select(ui: &mut Ui, mode: PermissionMode, enabled: bool, compact: bool) -> Option<PermissionMode> {
     let info = mode.info();
-    let font = strong(12.0);
-    let g = ui.fonts_mut(|f| f.layout_no_wrap(info.label.to_owned(), font, *TEXT));
-    let size = vec2(9.0 + 12.0 + 5.0 + g.size().x + 9.0, 22.0);
     let sense = if enabled { Sense::click() } else { Sense::hover() };
-    let (rect, resp) = ui.allocate_exact_size(size, sense);
+    let (rect, resp) = ui.allocate_exact_size(vec2(mode_select_width(ui, mode, compact), hector_core::reasoning::BUTTON_HEIGHT), sense);
     let label = format!("Mode de permission : {}", info.label);
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, &label));
-    let resp = resp.on_hover_text(format!("{}\nMaj+Tab : mode suivant", info.hint));
+    let resp = resp.on_hover_text(format!("{} : {}\nMaj+Tab : mode suivant", info.label, info.hint));
     let resp = if enabled { resp.on_hover_cursor(CursorIcon::PointingHand) } else { resp };
-    let (fill, mut border, mut fg) = mode_colors(mode);
-    if mode == PermissionMode::Default && enabled && resp.hovered() {
-        border = *MUTED;
-        fg = *TEXT;
-    }
+    let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
+    let h = motion::hover(ui.ctx(), resp.id, enabled && (resp.hovered() || open));
+    let (fill, border, fg) = mode_colors(mode);
     let alpha = if enabled { 1.0 } else { 0.5 };
-    ui.painter().rect(rect, CornerRadius::same(255), fill, Stroke::new(1.0, border.gamma_multiply(alpha)), StrokeKind::Inside);
-    icons::paint_centered(ui, pos2(rect.left() + 9.0 + 6.0, rect.center().y), 12.0, info.icon, fg.gamma_multiply(alpha));
-    let galley = ui.fonts_mut(|f| f.layout_no_wrap(info.label.to_owned(), strong(12.0), fg));
-    ui.painter().galley(pos2(rect.left() + 9.0 + 12.0 + 5.0, rect.center().y - galley.size().y / 2.0), galley, fg.gamma_multiply(alpha));
-    focus_ring(ui, &resp, 255);
-    resp
+    let fg = fg.gamma_multiply(alpha);
+    if mode == PermissionMode::Default {
+        // Mode ordinaire : plat, comme le modèle à côté. Les autres gardent leur couleur.
+        hover_wash(ui, &resp, rect, RADIUS_SM, enabled && (resp.hovered() || open));
+    } else {
+        let lit = motion::mix(fill, fill.blend(border.gamma_multiply(0.12)), h);
+        ui.painter().rect(rect, CornerRadius::same(RADIUS_SM), lit, Stroke::new(1.0, border.gamma_multiply(alpha)), StrokeKind::Inside);
+    }
+    let cy = rect.center().y;
+    icons::paint_centered(ui, pos2(rect.left() + 8.0 + 6.5, cy), 13.0, info.icon, fg);
+    if !compact {
+        ui.painter().text(pos2(rect.left() + 8.0 + 13.0 + 5.0, cy), Align2::LEFT_CENTER, info.label, strong(12.0), fg);
+    }
+    icons::paint_centered(ui, pos2(rect.right() - 6.0 - 6.0, cy), 12.0, "chevron-down", fg.gamma_multiply(0.7));
+    focus_ring(ui, &resp, RADIUS_SM);
+    let mut chosen = None;
+    egui::Popup::menu(&resp).align(egui::RectAlign::TOP_START).gap(6.0).width(200.0).frame(popup_frame()).show(|ui| {
+        for m in CODE_MODES {
+            if menu_item_checked(ui, m.label, m.mode == mode).clicked() {
+                if m.mode != mode {
+                    chosen = Some(m.mode);
+                }
+                ui.close();
+            }
+        }
+    });
+    chosen
 }
 
 /// Saisies en file pendant un tour, chacune avec un bouton d'envoi immédiat (demandes
@@ -1197,8 +1142,8 @@ fn queue_row(ui: &mut Ui, queue: &[QueuedPrompt], agent: Agent, out: &mut Compos
             let (rect, resp) = ui.allocate_exact_size(vec2(w, 22.0), Sense::hover());
             resp.widget_info(|| WidgetInfo::labeled(Role::ListItem, true, &text));
             resp.on_hover_text(&q.text);
-            ui.painter().rect_filled(rect, CornerRadius::same(255), BG_ELEV);
-            paint::dashed_round_rect(ui, rect, 11.0, Stroke::new(1.0, MUTED));
+            ui.painter().rect_filled(rect, CornerRadius::same(RADIUS_XS), BG_ELEV);
+            paint::dashed_round_rect(ui, rect, RADIUS_XS as f32, Stroke::new(1.0, MUTED));
             let gw = g.size().x;
             paint::galley_left_center(ui, rect.left() + 9.0, rect.center().y, g, TEXT);
             let mut x = rect.left() + 9.0 + gw + 5.0;
@@ -1209,7 +1154,7 @@ fn queue_row(ui: &mut Ui, queue: &[QueuedPrompt], agent: Agent, out: &mut Compos
             if pushable {
                 let at = Rect::from_center_size(pos2(x + 8.0, rect.center().y), vec2(16.0, 16.0));
                 let tip = "Envoyer maintenant : Hector le reçoit sans attendre la fin de sa réponse";
-                let send = paint::Ghost { icon_size: 12.0, hover_color: *ACCENT, radius: 8, tip: Some(tip), ..paint::Ghost::new("send", "Envoyer maintenant") }
+                let send = paint::Ghost { icon_size: 12.0, hover_color: *ACCENT, radius: RADIUS_SM, tip: Some(tip), ..paint::Ghost::new("send", "Envoyer maintenant") }
                     .show_at(ui, at, Id::unique(("code-queue-push", &q.id)));
                 if send.clicked() {
                     out.push_queued = Some(q.id.clone());
@@ -1217,7 +1162,7 @@ fn queue_row(ui: &mut Ui, queue: &[QueuedPrompt], agent: Agent, out: &mut Compos
                 x += 18.0;
             }
             let b = Rect::from_center_size(pos2(x + 8.0, rect.center().y), vec2(16.0, 16.0));
-            let rm = paint::Ghost { icon_size: 12.0, hover_color: *DANGER, radius: 8, tip: Some("Retirer de la file"), ..paint::Ghost::new("x", "Retirer de la file") }
+            let rm = paint::Ghost { icon_size: 12.0, hover_color: *DANGER, radius: RADIUS_SM, tip: Some("Retirer de la file"), ..paint::Ghost::new("x", "Retirer de la file") }
                 .show_at(ui, b, Id::unique(("code-queue-remove", &q.id)));
             if rm.clicked() {
                 out.remove_queued = Some(q.id.clone());
