@@ -236,6 +236,7 @@ titre part au modèle **avant** le premier message, d'après ce seul message
   fois la demande enregistrée.
 - Sans titre à ce stade (image seule, modèle trop lent, sortie inutilisable), il est redemandé
   une fois la réponse finie, avec l'échange complet. Sinon le titre provisoire reste.
+- Un message bloqué par un hook `UserPromptSubmit` ne part jamais au modèle, titre compris.
 - Le raisonnement est coupé pour cette seule requête (niveau « Sans » de `utils/reasoning.js`,
   quel que soit celui de la conversation) ; aucun autre paramètre d'inférence n'est ajouté. Un
   serveur qui refuse ce réglage (400) reçoit la requête une seconde fois sans lui.

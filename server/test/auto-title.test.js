@@ -22,6 +22,8 @@ const sessions = require('../models/codeSession')
 const { LLMProvider } = require('../utils/AiProviders/base')
 const { deriveTitle, titleBefore, titleAfter } = require('../utils/autoTitle')
 
+const bashPath = (() => { try { return require('../utils/code/tools/shell').detectShells().bash || null } catch { return null } })()
+
 test.after(() => {
   getDb().close()
   fs.rmSync(dataDir, { recursive: true, force: true })
@@ -294,6 +296,22 @@ test('Code : arrêt pendant le titre — le message reste dans la session, rien 
   assert.equal(sessions.getSession(s.id).title, 'Relis le projet', 'titre provisoire')
   const users = sessions.listMessages(s.id).filter((m) => m.role === 'user')
   assert.deepEqual(users.map((m) => m.display ?? m.content), ['Relis le projet'])
+})
+
+test('Code : un message bloqué par un hook ne part pas au modèle, pas même pour le titre', { skip: !bashPath && 'Git Bash introuvable' }, async (t) => {
+  const { log } = await fakeModel(t, (res) => say(res, 'Titre du modèle'))
+  const code = settings.loadSettings().code
+  settings.saveSettings({ code: { ...code, hooks: { UserPromptSubmit: [{ hooks: [{ type: 'command', command: 'echo "mot interdit" >&2; exit 2' }] }] } } })
+  t.after(() => settings.saveSettings({ code: { ...settings.loadSettings().code, hooks: {} } }))
+  const base = await listen(t, createApp())
+  const root = fs.mkdtempSync(path.join(dataDir, 'projet-'))
+  const s = sessions.createSession({ root, providerId: 'lmstudio', model: 'test' })
+  const url = `${base}/api/code/sessions/${s.id}`
+  assert.equal((await postJson(`${url}/turn`, { text: 'Voici un secret' })).status, 202)
+  await waitFor('fin du tour', async () => !(await (await fetch(url)).json()).busy)
+  assert.ok(sessions.listMessages(s.id).some((m) => m.kind === 'notice' && /mot interdit/.test(m.content)), 'bloqué par le hook')
+  await sleep(150)
+  assert.deepEqual(log, [], 'aucune requête')
 })
 
 test('Code : un titre choisi pendant la requête est gardé', async (t) => {

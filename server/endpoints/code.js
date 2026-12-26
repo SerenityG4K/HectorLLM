@@ -777,6 +777,9 @@ function startPromptTurn({ session, resolved, images, ids, appSettings, target }
   // l'utilisateur est gardé.
   const titleInput = { provider, text, settings: appSettings }
   let titled = !provisional
+  // Le moteur a laissé partir le message : un hook UserPromptSubmit qui le bloque termine le
+  // tour avant, et son texte ne doit alors pas partir au modèle pour être titré.
+  let sent = false
   const applyTitle = (title) => {
     if (!title) return
     titled = true
@@ -810,14 +813,17 @@ function startPromptTurn({ session, resolved, images, ids, appSettings, target }
         interact,
         takeMessages: () => run.takeMessages(),
         // Le titre d'abord, le premier message ensuite (utils/autoTitle.js).
-        ...(provisional ? { beforeModel: async () => applyTitle(await titleBefore({ ...titleInput, signal: run.signal })) } : {}),
+        beforeModel: async () => {
+          sent = true
+          if (!titled) applyTitle(await titleBefore({ ...titleInput, signal: run.signal }))
+        },
       })
       return { status: r?.status || 'completed', ...(r?.error ? { error: r.error } : {}) }
     },
     after: async (result) => {
       // Secours : pas de titre avant la réponse (image seule, modèle trop lent…), on le
       // redemande avec l'échange complet. Sans succès, le titre provisoire reste.
-      if (titled || result.status !== 'completed') return
+      if (titled || !sent || result.status !== 'completed') return
       const reply = dao.getMessage(session.id, assistantMessageId)
       const answer = stripThink(
         (Array.isArray(reply?.blocks) ? reply.blocks.filter((b) => b?.type === 'text').map((b) => b.text).join('\n') : '') || reply?.content || '',
