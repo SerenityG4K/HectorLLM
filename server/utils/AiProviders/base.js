@@ -21,6 +21,8 @@
 // une instance par configuration, interface commune, fabriquée par getLLMProvider
 // (voir ./index.js).
 
+const { stripThink } = require('./messages')
+
 class LLMProvider {
   /**
    * @param {{ baseUrl?: string, model?: string|null, apiKey?: string|null, options?: object|null,
@@ -146,42 +148,78 @@ class LLMProvider {
 
   /**
    * Génère un titre court pour une conversation, en réutilisant streamChat
-   * (donc l'implémentation réseau spécifique au provider). Renvoie '' en cas
-   * d'échec ou de sortie vide — l'appelant gère le repli (troncature).
-   * @param {Array<{role:string,content:string}>} messages  premiers échanges
+   * (donc l'implémentation réseau spécifique au provider). Renvoie '' pour une
+   * sortie vide ou inutilisable — l'appelant gère le repli (utils/autoTitle.js).
+   * @param {Array<{role:string,content:string}>} messages  premier message seul (titre demandé
+   *        avant la réponse), ou premier échange
    * @param {object} [options]  options d'inférence de l'utilisateur (utils/inference.js) ;
    *        aucune valeur propre au titre n'est ajoutée (le serveur du modèle décide)
+   * @param {{ signal?: AbortSignal, onToken?: Function }} [control]  annulation, et suivi des
+   *        jetons reçus (raisonnement compris)
    */
-  async generateTitle(messages, options = {}) {
+  async generateTitle(messages, options = {}, { signal, onToken } = {}) {
     // On construit UN SEUL message user contenant l'échange : si on rejoue les
     // rôles en terminant par un message assistant, beaucoup de modèles croient le
     // tour terminé et renvoient un contenu vide.
     const exchange = messages
       .map((m) => `${m.role === 'user' ? 'Utilisateur' : 'Assistant'} : ${m.content}`)
       .join('\n')
+    // Sans réponse à résumer, un petit modèle est tenté de répondre au message lui-même.
+    const alone = !messages.some((m) => m.role === 'assistant')
     const prompt = {
       role: 'user',
       content:
-        'Donne un titre très court (3 à 6 mots) résumant cet échange, en français, ' +
-        'sans guillemets ni ponctuation finale. Réponds uniquement par le titre.\n\n' +
+        (alone
+          ? 'Donne un titre très court (3 à 6 mots) à la conversation qui commence par le message ci-dessous, en français, ' +
+            'sans guillemets ni ponctuation finale. Ne réponds pas au message et ne fais pas ce qu’il demande : ' +
+            'réponds uniquement par le titre.\n\n'
+          : 'Donne un titre très court (3 à 6 mots) résumant cet échange, en français, ' +
+            'sans guillemets ni ponctuation finale. Réponds uniquement par le titre.\n\n') +
         exchange +
         '\n\nTitre :',
     }
-    let title = ''
-    await this.streamChat({
-      messages: [prompt],
-      options: { ...options, purpose: 'title' },
-      onToken: (t) => {
-        title += t
-      },
-    })
-    return title
-      .replace(/<think>[\s\S]*?<\/think>/gi, '') // retire un éventuel raisonnement inline
-      .replace(/[\r\n]+/g, ' ')
-      .replace(/^["'«»\s]+|["'«»\s.]+$/g, '')
-      .trim()
-      .slice(0, 80)
+    // Un modèle qui répond au message au lieu de le titrer peut écrire longtemps : au-delà de
+    // TITLE_MAX_OUTPUT caractères visibles, la génération est coupée et rien n'est gardé.
+    const own = new AbortController()
+    const stop = () => own.abort()
+    if (signal?.aborted) stop()
+    signal?.addEventListener('abort', stop, { once: true })
+    let raw = ''
+    let tooLong = false
+    try {
+      await this.streamChat({
+        messages: [prompt],
+        options: { ...options, purpose: 'title' },
+        signal: own.signal,
+        onToken: (t) => {
+          raw += t
+          onToken?.(t)
+          if (!tooLong && raw.length > TITLE_MAX_OUTPUT && stripThink(raw).length > TITLE_MAX_OUTPUT) {
+            tooLong = true
+            stop()
+          }
+        },
+      })
+    } catch (err) {
+      if (!tooLong) throw err
+    } finally {
+      signal?.removeEventListener('abort', stop)
+    }
+    return tooLong ? '' : cleanTitle(raw)
   }
+}
+
+const TITLE_MAX_OUTPUT = 300
+
+/** Titre tiré d'une réponse : première ligne visible, sans mise en forme ni « Titre : ». */
+function cleanTitle(raw) {
+  const line = stripThink(raw).split(/[\r\n]+/).map((l) => l.trim()).find(Boolean) || ''
+  return line
+    .replace(/^[#*_\s]+|[*_\s]+$/g, '')
+    .replace(/^(?:titre|title)\s*:\s*/i, '')
+    .replace(/^["'«»“”*_\s]+|["'«»“”*_\s.]+$/g, '')
+    .trim()
+    .slice(0, 80)
 }
 
 module.exports = { LLMProvider }

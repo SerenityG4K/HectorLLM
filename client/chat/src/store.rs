@@ -787,7 +787,7 @@ impl ChatStore {
                     None => m.tool_events.push(event),
                 }
             }),
-            // Le titre arrive après `done` : on l'applique toujours.
+            // Le titre arrive avant la réponse, ou après `done` en secours : on l'applique toujours.
             StreamEvent::Title(t) => {
                 if let Some(c) = self.conv_mut(conv) {
                     c.title = t;
@@ -899,7 +899,7 @@ mod tests {
         assert!(!s.is_streaming("b"));
         assert!(!s.messages["b"][1].pending);
         assert_eq!(s.conversation("b").unwrap().token_count, Some(160));
-        // Le titre suit `done` et s'applique encore ; la fin de connexion n'est plus une erreur.
+        // Un titre de secours suit `done` et s'applique encore ; la fin de connexion n'est plus une erreur.
         s.apply(ev(StreamEvent::Title("Salutations".into())));
         s.apply(ev(StreamEvent::Closed));
         assert_eq!(s.conversation("b").unwrap().title, "Salutations");

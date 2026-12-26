@@ -208,10 +208,11 @@ class AnthropicProvider extends LLMProvider {
     // « on » (propre à LM Studio, reste d'un changement de fournisseur) : comportement par défaut.
     const level = normalizeLevel(options.reasoning) === 'on' ? 'default' : normalizeLevel(options.reasoning)
     if (level === 'none') {
-      // Réflexion désactivée explicitement (elle l'est déjà sans paramètre, sauf sur les
-      // modèles où l'adaptative est le comportement par défaut).
       state.effort = null
-      if (!refused.has('thinking') && byDefault) state.thinking = 'disabled'
+      state.thinking = refused.has('thinking') || refused.has('thinking-off') ? null : thinkingOff(types, byDefault)
+      // Modèle qui réfléchit toujours : pour un titre, l'effort le plus bas en tient lieu.
+      const always = refused.has('thinking-off') || types?.disabled?.supported === false
+      if (!state.thinking && always && options.purpose === 'title' && !refused.has('effort')) state.effort = effortFor(caps, 'low')
     } else if (level !== 'default') {
       if (!refused.has('effort')) state.effort = effortFor(caps, level, options.purpose)
       if (!refused.has('thinking')) {
@@ -250,7 +251,7 @@ class AnthropicProvider extends LLMProvider {
     const betas = []
     if (state.thinking === 'adaptive') params.thinking = { type: 'adaptive', ...(state.display ? { display: 'summarized' } : {}) }
     else if (state.thinking === 'enabled') params.thinking = { type: 'enabled', budget_tokens: state.budget }
-    else if (state.thinking === 'disabled') params.thinking = { type: 'disabled' }
+    else if (state.thinking) params.thinking = { type: state.thinking } // disabled, between_tools
     if (params.thinking && state.binding) {
       params.thinking.block_binding = { prefix_mismatch_behavior: 'drop_block' }
       betas.push(BETA_BINDING)
@@ -615,9 +616,11 @@ class AnthropicProvider extends LLMProvider {
       return true
     }
     if (state.thinking && /thinking/i.test(text)) {
+      // Un modèle qui refuse de couper sa réflexion l'accepte toujours : les deux refus sont
+      // retenus à part, sinon elle ne serait plus demandée (ni affichée) aux messages suivants.
+      remember(state.thinking === 'disabled' || state.thinking === 'between_tools' ? 'thinking-off' : 'thinking')
       state.thinking = null
       state.binding = false
-      remember('thinking')
       return true
     }
     return false
@@ -661,6 +664,17 @@ function effortFor(caps, requested, purpose) {
 // la protection de l'historique). Ailleurs (Opus 4.x, Sonnet 4.6, Haiku…), la réflexion
 // n'est activée que si l'utilisateur l'a demandée dans les options de l'instance.
 const ADAPTIVE_BY_DEFAULT = /^claude-(opus-5|fable-5|mythos-5|sonnet-5)/
+
+/**
+ * Valeur de thinking.type qui coupe la réflexion, d'après la fiche du modèle : `disabled`,
+ * `between_tools` (Sonnet 5.5), ou null quand il n'y a rien à envoyer (réflexion déjà absente
+ * sans paramètre, ou modèle qui réfléchit toujours). Fiche muette : `disabled` si `guess`.
+ */
+function thinkingOff(types, guess) {
+  if (types?.disabled?.supported) return 'disabled'
+  if (types?.between_tools?.supported) return 'between_tools'
+  return !types?.disabled && guess ? 'disabled' : null
+}
 
 /** Budget de réflexion « enabled » : au moins 1024 et strictement sous max_tokens. */
 function fitBudget(state) {

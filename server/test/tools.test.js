@@ -312,6 +312,8 @@ test('chat HTTP : exécution réelle, SSE, persistance, fork et régénération 
       return res.end()
     }
     const request = await body(req)
+    // Titre de la discussion, demandé avant le premier message (utils/autoTitle.js).
+    if (String(request.messages[0]?.content).startsWith('Donne un titre')) return sse(res, { choices: [{ delta: { content: 'Projet Hector' }, finish_reason: 'stop' }] })
     requests.push(request)
     const toolResult = request.messages.findLast((m) => m.role === 'tool')
     if (!toolResult && !request.messages.some((m) => m.role === 'system' && m.content.includes('read-only'))) {

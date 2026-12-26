@@ -145,7 +145,8 @@ HectorLLM/
         • api.streamChat(POST /api/chat)  ──────────────┐
                                                          ▼
 [server/endpoints/chat.js]  (réponse text/event-stream)
-  • persiste le message user, fixe provider/modèle, titre si 1er message
+  • persiste le message user, fixe provider/modèle, titre provisoire si 1er message
+  • 1er message : demande d'abord un titre au modèle (SSE  event: title)
   • charge l'historique (models/conversation.getHistory)
   • getLLMProvider(...).streamChat({ onToken })
         └─> SSE  event: token  data: {"token": "..."}
@@ -221,10 +222,29 @@ et renvoie `tokenCount` dans l'événement SSE `done`. Le client combine ce
 compteur avec la taille de contexte (`GET /api/providers/:id/context`) pour
 afficher l'anneau d'occupation (`client/chat/src/meter.rs`) au-dessus de la saisie.
 
-**Titre automatique** : au 1er échange, le serveur appelle `provider.generateTitle`
-(réutilise `streamChat` avec un prompt unique demandant un titre court) après le
-`done`, persiste le titre et émet un événement SSE **`title`**. Repli silencieux
-sur la troncature du 1er message (`deriveTitle`) si la génération échoue.
+**Titre automatique** (`server/utils/autoTitle.js`, Chat et Hector Code) : une requête de
+titre part au modèle **avant** le premier message, d'après ce seul message
+(`provider.generateTitle`, qui réutilise `streamChat`) ; le titre est enregistré et diffusé
+(événement **`title`**) avant le début de la réponse.
+- En attendant, le titre provisoire est le début du message (`deriveTitle`). Un titre que
+  l'utilisateur choisit entre-temps est gardé.
+- Le premier message attend cette requête, qui est donc bornée : 120 s jusqu'au premier jeton
+  (chargement du modèle), puis 30 s d'écriture, raisonnement compris. Au-delà de 300 caractères
+  visibles, le modèle répond au message au lieu de le titrer : il est coupé.
+- Stop (ou l'interruption du tour) annule la requête, et le message ne part pas ; il reste dans
+  la conversation. Dans Hector Code, la requête part par `beforeModel` (`engine.runTurn`), une
+  fois la demande enregistrée.
+- Sans titre à ce stade (image seule, modèle trop lent, sortie inutilisable), il est redemandé
+  une fois la réponse finie, avec l'échange complet. Sinon le titre provisoire reste.
+- Le raisonnement est coupé pour cette seule requête (niveau « Sans » de `utils/reasoning.js`,
+  quel que soit celui de la conversation) ; aucun autre paramètre d'inférence n'est ajouté. Un
+  serveur qui refuse ce réglage (400) reçoit la requête une seconde fois sans lui.
+- Chez Anthropic, la fiche du modèle dit comment couper la réflexion (`disabled`, ou
+  `between_tools` pour Sonnet 5.5). Un modèle qui réfléchit toujours (Opus 5.6, Sonnet 5.6…)
+  reçoit l'effort le plus bas, pour le titre seulement. Un refus est retenu à part
+  (`thinking-off`) : les messages suivants gardent leur réflexion.
+- Pas de requête pour une session Claude Code (titre tiré du message) ni pour une discussion
+  de tâche planifiée (son titre est gardé).
 
 **Projets (dossiers à contexte partagé)** — façon Claude Desktop, une seule
 interface :

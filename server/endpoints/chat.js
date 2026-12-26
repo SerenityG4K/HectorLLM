@@ -4,6 +4,7 @@
 //
 // POST /api/chat  (corps JSON) répond en `text/event-stream` avec :
 //   event: attachments data: {"messageId": "...", "attachments": [...]}  (fichiers joints rattachés)
+//   event: title  data: {"title": "..."}  (premier message : avant la réponse, sinon après `done`)
 //   event: token  data: {"token": "..."}
 //   event: done   data: {}
 //   event: error  data: {"message": "..."}
@@ -25,6 +26,7 @@ const { providerFromConfig, isLocalType } = require('../utils/AiProviders')
 const modelSize = require('../utils/modelSize')
 const { normalizeProvider } = require('../utils/code/prompt')
 const { inferenceOptions } = require('../utils/inference')
+const { deriveTitle, titleBefore, titleAfter } = require('../utils/autoTitle')
 const runtime = require('../utils/runtimeState')
 const { getTools, TOOL_PROMPT, DISCOVERY_PROMPT } = require('../utils/tools')
 const { runChat } = require('../utils/tools/run')
@@ -69,11 +71,6 @@ async function chatPromptProfile(cfg, model, isLocal, appSettings) {
   } catch {
     return modelSize.profileSetting(appSettings) === 'auto' && !isLocal ? 'large' : modelSize.profileSetting(appSettings) === 'large' ? 'large' : 'small'
   }
-}
-
-function deriveTitle(text) {
-  const t = text.replace(/\s+/g, ' ').trim()
-  return t.length > 48 ? t.slice(0, 48) + '…' : t
 }
 
 /**
@@ -173,10 +170,11 @@ async function runChatTurn(body, sink) {
 
   sink.start()
 
+  // Titre provisoire du premier message ('' : rien à titrer).
+  let provisional = ''
+  let projectId = null
   // Persiste le message utilisateur + met à jour les métadonnées (sauf en
   // régénération, où le message utilisateur existe déjà).
-  let isFirst = false
-  let projectId = null
   try {
     const conv = convo.getConversation(conversationId)
     projectId = conv?.projectId || null
@@ -203,11 +201,12 @@ async function runChatTurn(body, sink) {
       convo.deleteMessagesFrom(conversationId, editMessageId, { inclusive: false })
       convo.setConversationModel(conversationId, providerId, model)
     } else {
-      isFirst = !conv || conv.messages.length === 0
+      const isFirst = !conv || conv.messages.length === 0
       convo.addMessage({ id: userMessageId, conversationId, role: 'user', content: userContent, attachments: allAttachments.length ? allAttachments : null, mentions: mentioned.mentions, context: messageContext })
       convo.setConversationModel(conversationId, providerId, model)
       if (isFirst && !keepTitle) {
-        convo.renameConversation(conversationId, deriveTitle(userContent) || (files[0] ? deriveTitle(files[0].attachment.name) : images.length ? 'Image' : 'Nouvelle conversation'))
+        provisional = deriveTitle(userContent) || (files[0] ? deriveTitle(files[0].attachment.name) : images.length ? 'Image' : 'Nouvelle conversation')
+        convo.renameConversation(conversationId, provisional)
       }
       // Pièces jointes telles qu'enregistrées (chemin des fichiers dans la discussion, pages
       // d'un PDF scanné) : le client met à jour la bulle du message.
@@ -350,12 +349,28 @@ async function runChatTurn(body, sink) {
     convo.updateMessageTools(conversationId, targetMessageId, toolEvents, toolHistory)
   }
 
+  // Titre donné par le modèle au premier message ; un titre choisi entre-temps par
+  // l'utilisateur est gardé. Un message fait d'un fichier seul est titré d'après son nom.
+  const named = files.length ? `${userContent ? '\n' : ''}(Fichiers joints : ${files.map((f) => f.attachment.name).join(', ')})` : ''
+  const titleInput = { provider, text: `${userContent || ''}${named}`, settings: appSettings }
+  let titled = !provisional
+  const applyTitle = (title) => {
+    if (!title) return
+    titled = true
+    if (convo.getConversation(conversationId)?.title !== provisional) return
+    convo.renameConversation(conversationId, title)
+    sink.send('title', { title })
+  }
+
   // Signale qu'un chat occupe le modèle : la passe mémoire automatique ne se
   // lancera pas tant que ce drapeau est levé (évite la contention GPU local).
   runtime.beginChat()
   try {
     persistAssistant('')
     if (sink.destroyed) controller.abort()
+    // Le titre d'abord, le premier message ensuite (utils/autoTitle.js).
+    if (!titled) applyTitle(await titleBefore({ ...titleInput, signal: controller.signal }))
+    controller.signal.throwIfAborted()
     await runChat({
       provider,
       messages: history,
@@ -388,24 +403,9 @@ async function runChatTurn(body, sink) {
     finished = true
     sink.send('done', { tokenCount: usage?.totalTokens ?? null, closedAt: convo.getConversation(conversationId)?.closedAt })
 
-    // Titre auto par le LLM au 1er échange (après la réponse, pour ne pas la
-    // retarder). Repli silencieux sur le titre par troncature déjà persisté.
-    if (isFirst && acc && !keepTitle) {
-      try {
-        // Un message fait d'un fichier seul est titré d'après le nom du fichier.
-        const named = files.length ? `${userContent ? '\n' : ''}(Fichiers joints : ${files.map((f) => f.attachment.name).join(', ')})` : ''
-        const title = await provider.generateTitle([
-          { role: 'user', content: `${userContent}${named}` },
-          { role: 'assistant', content: acc },
-        ], inferenceOptions(appSettings))
-        if (title) {
-          convo.renameConversation(conversationId, title)
-          sink.send('title', { title })
-        }
-      } catch {
-        /* on garde le titre par troncature */
-      }
-    }
+    // Secours : pas de titre avant la réponse (image seule, modèle trop lent…), on le
+    // redemande avec l'échange complet. Sans succès, le titre provisoire reste.
+    if (!titled && acc) applyTitle(await titleAfter({ ...titleInput, answer: acc }))
 
     // Les écritures mémoire du chat sont journalisées par les outils, au moment
     // de leur exécution. L'agent mémoire dédié reste disponible séparément.

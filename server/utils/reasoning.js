@@ -141,7 +141,7 @@ function capabilities(type, model, { scope = 'code' } = {}) {
   let preserveNote = null
   switch (type) {
     case 'anthropic':
-      levels.push(level('none', 'Réflexion désactivée.'))
+      levels.push(level('none', 'Réflexion désactivée si le modèle le permet.'))
       for (const id of ['low', 'medium', 'high', 'xhigh', 'max']) levels.push(level(id, 'Effort de Claude, ramené au plus proche que ce modèle accepte.'))
       preserveNote = 'Claude gère lui-même la conservation de sa réflexion : ce réglage est sans effet.'
       break

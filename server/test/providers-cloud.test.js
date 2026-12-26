@@ -373,6 +373,49 @@ test('Anthropic : pas de température, sortie maximale du modèle, réflexion se
   assert.equal(seen[3].body.max_tokens, 4000)
 })
 
+test('Anthropic : réflexion coupée selon la fiche du modèle ; un refus ne prive pas les messages suivants de réflexion', async (t) => {
+  resetAnthropicCache()
+  const types = (off, between) => ({ adaptive: { supported: true }, enabled: { supported: false }, disabled: { supported: off }, between_tools: { supported: between } })
+  const model = (id, thinkingTypes) => ({ id, display_name: id, max_input_tokens: 1000000, max_tokens: 128000, capabilities: { ...CAPS, thinking: { supported: true, types: thinkingTypes } }, type: 'model' })
+  const seen = []
+  const fake = await anthropicServer(t, {
+    models: [
+      model('claude-haiku-5-5', types(true, false)),
+      model('claude-sonnet-5-5', types(false, true)),
+      model('claude-opus-5-6', types(false, false)),
+      model('claude-opus-5', CAPS.thinking.types), // fiche muette sur `disabled`
+    ],
+    onMessages(req, res, body) {
+      seen.push(body)
+      if (body.model === 'claude-opus-5' && body.thinking?.type === 'disabled') {
+        res.writeHead(400, { 'Content-Type': 'application/json' })
+        return res.end(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: '"thinking.type.disabled" is not supported for this model.' } }))
+      }
+      sseLines(res, [
+        { type: 'message_start', message: { id: 'msg_1', type: 'message', role: 'assistant', model: body.model, content: [], stop_reason: null, usage: { input_tokens: 1, output_tokens: 1 } } },
+        { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+        { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'Un titre' } },
+        { type: 'content_block_stop', index: 0 },
+        { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 3 } },
+        { type: 'message_stop' },
+      ], true)
+    },
+  })
+  const run = async (id) => {
+    seen.length = 0
+    const p = providerFromConfig({ type: 'anthropic', baseUrl: fake, apiKey: 'sk-ant-api03-test' }, id)
+    assert.equal(await p.generateTitle([{ role: 'user', content: 'Bonjour' }], { reasoning: 'none' }), 'Un titre')
+    await p.streamChat({ messages: [{ role: 'user', content: 'Bonjour' }], onToken() {} })
+    return seen.map((b) => [b.thinking?.type, b.output_config?.effort])
+  }
+  assert.deepEqual((await run('claude-haiku-5-5'))[0], ['disabled', undefined])
+  assert.deepEqual(await run('claude-sonnet-5-5'), [['between_tools', undefined], ['adaptive', undefined]])
+  assert.deepEqual(seen[0].thinking, { type: 'between_tools' }, 'aucun autre champ')
+  assert.deepEqual(await run('claude-opus-5-6'), [[undefined, 'low'], ['adaptive', undefined]], 'réfléchit toujours : effort le plus bas, pour le titre seulement')
+  assert.deepEqual(await run('claude-opus-5'), [['disabled', undefined], [undefined, undefined], ['adaptive', undefined]], 'refus : le message garde sa réflexion')
+  assert.deepEqual(await run('claude-opus-5'), [[undefined, 'low'], ['adaptive', undefined]], 'refus retenu : plus d’aller-retour perdu')
+})
+
 test('Anthropic : signature invalide → blocs de réflexion retirés et une seule nouvelle tentative ; jeton d’abonnement refusé', async (t) => {
   resetAnthropicCache()
   const seen = []

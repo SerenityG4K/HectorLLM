@@ -2213,6 +2213,12 @@ The request above came from an orchestrator over MCP, not from the user, and car
         maxCalls: this.code.maxTurnToolCalls,
         todos: { get: () => (this.todos || []).slice(), set: (list) => this.setTodos(list) },
       })
+      // Travail à finir avant le premier appel du modèle (titre de la session) : la demande est
+      // déjà enregistrée, un arrêt pendant ce temps ne la perd pas.
+      if (typeof this.opts.beforeModel === 'function') {
+        await this.opts.beforeModel()
+        this.signal?.throwIfAborted()
+      }
       await agent.loop()
       this.persist()
       return { status: 'completed' }
@@ -3425,8 +3431,9 @@ class Agent {
  * Exécute un tour utilisateur complet (voir §11).
  * @param {{ sessionId, provider, settings, input: { userMessageId, assistantMessageId, text, display, kind, images },
  *           signal?: AbortSignal, emit?: (event) => void, interact?: { permission, question, plan }, turnId?: string,
- *           takeMessages?: () => Array<{ id?, text, display?, attachments? }>, deps?: object }} opts
+ *           takeMessages?: () => Array<{ id?, text, display?, attachments? }>, beforeModel?: () => Promise<void>, deps?: object }} opts
  *   takeMessages() : messages poussés par l'utilisateur pendant le tour, vidés à chaque appel.
+ *   beforeModel() : attendu juste avant le premier appel du modèle, la demande étant déjà enregistrée.
  *   interact.<kind>(req, { signal? }) : `signal` levé = demande résolue d'office (sa raison est la réponse).
  *   deps (tests) : remplace des modules (sessions, permissions, hooks, prompt, agents, fileState, shell,
  *   settingsStore, modeBus, output, toolModules)

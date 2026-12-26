@@ -26,6 +26,7 @@ const runtimeState = require('../utils/runtimeState')
 const runtime = require('../utils/code/runtime')
 const modeBus = require('../utils/code/modeBus')
 const { inferenceOptions } = require('../utils/inference')
+const { deriveTitle, titleBefore, titleAfter } = require('../utils/autoTitle')
 const { MODES, codeDefaults } = require('../utils/code/settings')
 const { isWin, normalizeInputPath, isInside, isInsideAny, displayPath, samePath } = require('../utils/code/paths')
 const scratch = require('../utils/code/scratch')
@@ -126,11 +127,6 @@ function withTimeout(promise, ms, fallback = null) {
     Promise.resolve(promise).catch(() => fallback),
     new Promise((resolve) => { timer = setTimeout(() => resolve(fallback), ms); timer.unref?.() }),
   ]).finally(() => clearTimeout(timer))
-}
-
-function deriveTitle(text) {
-  const t = String(text || '').replace(/\s+/g, ' ').trim()
-  return t.length > 48 ? t.slice(0, 48) + '…' : t
 }
 
 function stripThink(text) {
@@ -777,6 +773,17 @@ function startPromptTurn({ session, resolved, images, ids, appSettings, target }
     if (!event || event.type === 'turn_start' || event.type === 'turn_end') return
     run.emit(event)
   }
+  // Titre donné par le modèle au premier message ; un titre choisi entre-temps par
+  // l'utilisateur est gardé.
+  const titleInput = { provider, text, settings: appSettings }
+  let titled = !provisional
+  const applyTitle = (title) => {
+    if (!title) return
+    titled = true
+    if (dao.getSession(session.id)?.title !== provisional) return
+    dao.updateSession(session.id, { title })
+    runtime.emit(session.id, { type: 'title', title })
+  }
   // `opts.signal` (spec §25) : le moteur clôt lui-même une demande devenue sans objet
   // (ex. mode passé à « Sans permissions » pendant l'attente).
   const interact = {
@@ -802,22 +809,20 @@ function startPromptTurn({ session, resolved, images, ids, appSettings, target }
         emit,
         interact,
         takeMessages: () => run.takeMessages(),
+        // Le titre d'abord, le premier message ensuite (utils/autoTitle.js).
+        ...(provisional ? { beforeModel: async () => applyTitle(await titleBefore({ ...titleInput, signal: run.signal })) } : {}),
       })
       return { status: r?.status || 'completed', ...(r?.error ? { error: r.error } : {}) }
     },
     after: async (result) => {
-      if (!provisional || result.status !== 'completed' || typeof provider.generateTitle !== 'function') return
+      // Secours : pas de titre avant la réponse (image seule, modèle trop lent…), on le
+      // redemande avec l'échange complet. Sans succès, le titre provisoire reste.
+      if (titled || result.status !== 'completed') return
       const reply = dao.getMessage(session.id, assistantMessageId)
       const answer = stripThink(
         (Array.isArray(reply?.blocks) ? reply.blocks.filter((b) => b?.type === 'text').map((b) => b.text).join('\n') : '') || reply?.content || '',
       )
-      const exchange = [{ role: 'user', content: text.slice(0, 3000) }]
-      if (answer) exchange.push({ role: 'assistant', content: answer.slice(0, 3000) })
-      const title = await withTimeout(provider.generateTitle(exchange, inferenceOptions(settings.loadSettings())), 60000, '')
-      const current = dao.getSession(session.id)
-      if (!title || !current || current.title !== provisional) return
-      dao.updateSession(session.id, { title })
-      runtime.emit(session.id, { type: 'title', title })
+      applyTitle(await titleAfter({ ...titleInput, answer }))
     },
   })
   return run
