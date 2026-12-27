@@ -178,9 +178,9 @@ pub struct FileSearch {
 // Commandes
 
 /// Commandes traitées par l'interface (le serveur les classe « client »).
-pub const CLIENT_COMMANDS: [&str; 10] = ["new", "model", "effort", "mode", "resume", "rewind", "export", "add-dir", "config", "btw"];
+pub const CLIENT_COMMANDS: [&str; 11] = ["new", "model", "effort", "mode", "resume", "rewind", "export", "add-dir", "config", "btw", "git"];
 
-const FALLBACK_COMMANDS: [(&str, &str, &str); 24] = [
+const FALLBACK_COMMANDS: [(&str, &str, &str); 25] = [
     ("help", "Afficher l’aide et la liste des commandes", ""),
     ("init", "Analyser le projet et créer HECTOR.md", ""),
     ("review", "Relire les modifications en cours", ""),
@@ -201,6 +201,7 @@ const FALLBACK_COMMANDS: [(&str, &str, &str); 24] = [
     ("bashes", "Commandes en arrière-plan", ""),
     ("agents", "Sous-agents disponibles", ""),
     ("add-dir", "Ajouter un dossier de travail", "[chemin]"),
+    ("git", "Ouvrir le panneau Git : modifications, commits, branches", ""),
     ("rewind", "Revenir à un message précédent (code et/ou conversation)", ""),
     ("resume", "Reprendre une autre session", ""),
     ("export", "Exporter la transcription en Markdown", ""),
@@ -638,6 +639,12 @@ impl CodeStore {
     /// Un tour est en cours.
     pub fn running(&self) -> bool {
         self.state.running
+    }
+
+    /// Appels d'outils finis dans la réponse en cours (chacun a pu changer des fichiers).
+    pub fn finished_tools(&self) -> usize {
+        let blocks = self.state.messages.last().map(|m| m.blocks.as_slice()).unwrap_or_default();
+        blocks.iter().filter(|b| matches!(b, Block::Tool(t) if !matches!(t.status, ToolStatus::Running | ToolStatus::Waiting))).count()
     }
 
     /// Un envoi est en vol.

@@ -118,6 +118,7 @@ const BUILTINS = [
   { name: 'tasks', type: 'info', description: 'Lister les tâches en arrière-plan (commandes, agents, moniteurs)', aliases: ['bashes'] },
   { name: 'agents', type: 'info', description: 'Lister les sous-agents disponibles' },
   { name: 'add-dir', type: 'client', description: 'Ajouter un dossier de travail à la session', argumentHint: '[chemin]' },
+  { name: 'git', type: 'client', description: 'Ouvrir le panneau Git : modifications, commits, branches' },
   { name: 'rewind', type: 'client', description: 'Revenir à un message précédent (code et/ou conversation)' },
   { name: 'resume', type: 'client', description: 'Reprendre une autre session', aliases: ['continue'] },
   { name: 'export', type: 'client', description: 'Exporter la transcription en Markdown' },

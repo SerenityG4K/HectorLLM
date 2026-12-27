@@ -142,7 +142,11 @@ pub fn settle(h: &mut Harness<'_, HectorApp>, what: &str, ok: impl Fn(&Harness<'
             }
             return;
         }
-        assert!(Instant::now() < deadline, "délai dépassé : {what}");
+        if Instant::now() >= deadline {
+            // L'écran au moment de l'échec dit souvent pourquoi.
+            capture_now(h, &format!("echec-{}", what.replace([' ', '/', '’'], "-")));
+            panic!("délai dépassé : {what}");
+        }
         std::thread::sleep(Duration::from_millis(15));
     }
 }

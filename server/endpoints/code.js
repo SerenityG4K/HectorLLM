@@ -586,7 +586,9 @@ function removeSessionFiles(sessionId) {
   try { if (sessionId.length <= 80) dirs.push([mods.output().outputRoot(), sessionId]) } catch { /* output.js indisponible */ }
   for (const [root, name] of dirs) {
     const dir = path.join(root, name)
-    if (isInside(dir, root) && !samePath(dir, root)) fs.rm(dir, { recursive: true, force: true }, () => {})
+    // Nouvel essai si un programme y travaille encore (git, un shell qui se ferme) : Windows
+    // refuse alors l'effacement.
+    if (isInside(dir, root) && !samePath(dir, root)) fs.rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }, () => {})
   }
 }
 
@@ -1977,7 +1979,7 @@ router.put('/sessions/:id/memory', ah(async (req, res) => {
 
 module.exports = router
 // Fonctions partagées avec l'orchestrateur (endpoints/codeOrchestrator.js).
-module.exports.orchestration = { createSessionFrom, startTurnFrom, updateSessionFrom, requireSession, withBusy, targetOf, sessionContextLength, validateResponse, taskList }
+module.exports.orchestration = { createSessionFrom, startTurnFrom, updateSessionFrom, requireSession, withBusy, targetOf, requireProvider, sessionContextLength, validateResponse, taskList }
 module.exports._internal = {
   appendMemoryNote, fuzzyScore, bestMatches, indexFiles, deriveTitle, truncateOutput, listWithWalk, listWithRipgrep, ripgrepPath,
   memoryConfined, decodeMemory, encodeMemory, liveOutput,

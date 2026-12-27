@@ -6,7 +6,7 @@
 //! en attente, tâches, saisie), le panneau des tâches en arrière-plan et les dialogues,
 //! relaie les notifications de bureau (PushNotification), exécute les commandes gérées par
 //! l'interface (`/new`, `/model`, `/effort`, `/mode`, `/resume`, `/rewind`, `/export`,
-//! `/add-dir`, `/config`) et les actions remontées par la transcription
+//! `/add-dir`, `/config`, `/btw`, `/git`) et les actions remontées par la transcription
 //! (crate `hector-code-transcript`). Le panneau du navigateur intégré (crate
 //! `hector-browser`, possédé par la coquille) occupe la colonne de droite ; celui du
 //! terminal intégré (crate `hector-terminal`, possédé ici) le bas de la zone principale.
@@ -17,6 +17,7 @@ mod complete;
 mod composer;
 mod dialogs;
 mod export;
+mod git;
 mod header;
 mod images;
 mod meter;
@@ -35,7 +36,7 @@ use egui::{Event, FocusDirection, Frame, Key, Margin, Rect, Ui};
 use hector_browser::Browser;
 use hector_code_model::{
     Attachment,
-    CODE_MODES, ClaudeModel, CodeStore, Engine, NewSession, NoticeLevel, Outcome, PendingKind, PermissionMode, RequestResponse, SendResult, SessionInfo, SideQuestions, Ticket, claude_code_models,
+    CODE_MODES, ClaudeModel, CodeStore, Engine, NewSession, NoticeLevel, Outcome, PendingKind, PermissionMode, RequestResponse, SendResult, SessionInfo, SideQuestions, GitStore, Ticket, claude_code_models,
     claude_model_label, parse_client_command,
 };
 use hector_code_transcript::{PromptView, TranscriptAction, TranscriptCtx, TranscriptView};
@@ -51,6 +52,7 @@ use agents_dialog::{AgentsDialog, AgentsOut};
 use bar::{BarReasoning, BarView};
 use composer::{Composer, ComposerOut, ComposerView};
 use dialogs::{BypassConfirm, ChangesDialog, ChangesOut, MemoryDialog, MemoryOut, RewindDialog, RewindOut};
+use git::{GitOut, GitPanel, GitView};
 use header::{HeaderAction, HeaderView};
 use tasks::{DialogOut as TaskDialogOut, PanelOut, PanelView, TaskDialog, TasksPanel};
 use model_menu::{EffectiveModel, MenuOut, MenuView, ModelMenu, ReasoningView};
@@ -143,7 +145,24 @@ pub struct CodeMode {
     /// Questions à côté (« /btw ») : panneau et état par session.
     side: SidePanel,
     btw: SideQuestions,
+    /// Git : panneau et dépôt de chaque session.
+    git_panel: GitPanel,
+    git: GitStore,
+    /// Ce qui peut avoir changé les fichiers depuis la dernière lecture du dépôt.
+    git_seen: GitSeen,
     ctx: egui::Context,
+}
+
+/// Dernier état vu de ce qui fait relire le dépôt : aucune surveillance continue.
+#[derive(Default)]
+struct GitSeen {
+    session: Option<String>,
+    open: bool,
+    running: bool,
+    /// Outils terminés du tour en cours.
+    tools: usize,
+    focused: bool,
+    terminal: bool,
 }
 
 /// Envoi qui attend la capture des fenêtres mentionnées.
@@ -186,6 +205,9 @@ impl CodeMode {
             terminal_edge: false,
             side: SidePanel::default(),
             btw: SideQuestions::new(shared.api.clone(), &shared.ctx),
+            git_panel: GitPanel::default(),
+            git: GitStore::new(shared.api.clone(), &shared.ctx),
+            git_seen: GitSeen::default(),
             ctx: shared.ctx.clone(),
         }
     }
@@ -204,6 +226,10 @@ impl CodeMode {
     pub fn ui(&mut self, ui: &mut Ui, shared: &mut Shared, browser: &mut Browser) {
         self.store.poll(&mut shared.prefs);
         self.btw.poll();
+        self.git.poll();
+        for text in self.git.take_done() {
+            shared.toast(text);
+        }
         for o in self.store.take_outcomes() {
             self.outcome(o, shared);
         }
@@ -241,6 +267,7 @@ impl CodeMode {
         }
         self.load_fonts(shared);
         let ctx = ui.ctx().clone();
+        self.watch_git(&ctx);
         // Terminal : dossier et session d'un onglet ouvert par l'utilisateur ; Ctrl+` et
         // Ctrl+Maj+` partout, avant les raccourcis du mode Code (inactifs quand la vue du
         // terminal a le focus).
@@ -278,6 +305,15 @@ impl CodeMode {
                 let view = SideView { thread: self.btw.thread(&s.id), claude: s.is_claude_code(), root: &s.root, agent: &agent };
                 side_out = side_column(ui, &mut self.side, &view);
             }
+        }
+
+        // --- Git : même colonne (l'un ou l'autre) ---
+        let mut git_out = Vec::new();
+        if self.git_panel.open
+            && let Some(s) = self.store.session().cloned()
+        {
+            let view = GitView { session: &s.id, agent: &agent, claude: s.is_claude_code(), running: self.store.running() };
+            git_out = git_column(ui, &mut self.git_panel, &mut self.git, &view);
         }
 
         // --- Zone principale ---
@@ -322,6 +358,8 @@ impl CodeMode {
                     hv.terminal_busy = self.terminal.busy();
                     hv.side_open = self.side.open;
                     hv.side_busy = self.btw.running(&s.id);
+                    hv.git = self.git.repo(&s.id).and_then(|r| r.status.as_ref()).filter(|g| g.is_repo);
+                    hv.git_open = self.git_panel.open;
                     let out = header::show(ui, &hv);
                     header_acts = out.actions;
                     self.tasks_anchor = out.tasks_rect;
@@ -357,7 +395,7 @@ impl CodeMode {
                             file_search: &self.store.file_search,
                             mentions: &self.mention_search,
                             agent,
-                            blocked: self.dialog.is_some() || self.confirm.is_some() || self.menu.is_some() || self.tasks_panel.is_some() || egui::Popup::is_any_open(ui.ctx()),
+                            blocked: self.dialog.is_some() || self.confirm.is_some() || self.git_panel.open && self.git_panel.modal() || self.menu.is_some() || self.tasks_panel.is_some() || egui::Popup::is_any_open(ui.ctx()),
                             bar: bar_view.as_ref(),
                         };
                         composer_out = self.composer.show(ui, &view);
@@ -505,10 +543,18 @@ impl CodeMode {
                         self.open_side(None);
                     }
                 }
+                HeaderAction::ToggleGit => self.toggle_git(),
             }
         }
         transcript_acts.extend(std::mem::take(&mut side_out.actions));
         self.side_actions(side_out);
+        for a in git_out {
+            match a {
+                GitOut::Close => self.git_panel.open = false,
+                GitOut::Ask(text) => self.composer.inject(hector_code_model::Draft { text, images: Vec::new(), mentions: Vec::new(), nonce: 0 }),
+                GitOut::OpenPath(path) => self.path_job(path, false),
+            }
+        }
         for a in transcript_acts {
             match a {
                 TranscriptAction::Rewind { message_id } => self.dialog = Some(Dlg::Rewind(RewindDialog::new(Some(message_id)))),
@@ -535,6 +581,54 @@ impl CodeMode {
         self.terminal.store_prefs(&mut shared.prefs);
     }
 
+    // --- Git ------------------------------------------------------------------------------
+
+    /// Relit le dépôt quand il a pu changer : session ou panneau ouvert, outil terminé, fin
+    /// d'un tour, retour à la fenêtre, sortie du terminal. Panneau fermé, la branche et le
+    /// nombre de fichiers suffisent.
+    fn watch_git(&mut self, ctx: &egui::Context) {
+        let Some(id) = self.store.active_id().map(str::to_owned) else {
+            self.git_seen = GitSeen::default();
+            return;
+        };
+        let open = self.git_panel.open;
+        let running = self.store.running();
+        let now = GitSeen {
+            open,
+            running,
+            tools: if open && running { self.store.finished_tools() } else { 0 },
+            focused: ctx.input(|i| i.focused),
+            terminal: self.terminal.has_focus(ctx),
+            session: Some(id.clone()),
+        };
+        let old = &self.git_seen;
+        let same = old.session == now.session;
+        let reread = !same || (open && !old.open) || (old.running && !running) || now.tools > old.tools || (now.focused && !old.focused) || (old.terminal && !now.terminal);
+        self.git_seen = now;
+        if reread {
+            self.git.refresh(&id, open);
+        }
+    }
+
+    fn toggle_git(&mut self) {
+        if self.git_panel.open {
+            self.git_panel.open = false;
+        } else {
+            self.open_git();
+        }
+    }
+
+    /// Ouvre le panneau Git, à la place des questions à côté.
+    fn open_git(&mut self) {
+        if self.store.session().is_none() {
+            self.notify(NoticeLevel::Warn, "Ouvrez une session pour voir son dépôt Git.", false);
+            return;
+        }
+        self.side.open = false;
+        self.git_panel.open = true;
+        self.ctx.request_repaint();
+    }
+
     // --- Questions à côté ----------------------------------------------------------------
 
     /// Ouvre le panneau des questions à côté (liste relue) ; avec une question, la pose.
@@ -543,6 +637,7 @@ impl CodeMode {
             self.notify(NoticeLevel::Warn, "Ouvrez une session pour poser une question à côté.", false);
             return;
         };
+        self.git_panel.open = false;
         self.side.open_focused();
         if s.is_claude_code() {
             return;
@@ -609,6 +704,8 @@ impl CodeMode {
             terminal_busy: false,
             side_open: false,
             side_busy: false,
+            git: None,
+            git_open: false,
         }
     }
 
@@ -691,10 +788,13 @@ impl CodeMode {
     // --- Clavier global ---------------------------------------------------------------------
 
     fn global_keys(&mut self, ctx: &egui::Context) {
-        let modal = self.dialog.is_some() || self.confirm.is_some();
+        let modal = self.dialog.is_some() || self.confirm.is_some() || self.git_panel.open && self.git_panel.modal();
         // La vue du terminal reçoit toutes les touches (Maj+Tab, Échap compris).
         if self.store.active_id().is_none() || modal || self.menu.is_some() || self.tasks_panel.is_some() || self.terminal.has_focus(ctx) {
             return;
+        }
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, Key::G)) {
+            self.toggle_git();
         }
         // Maj+Tab quand le focus est sur une demande ou nulle part (la saisie gère
         // elle-même la touche) : mode de permission suivant.
@@ -1063,6 +1163,8 @@ impl CodeMode {
         match action {
             // /btw <question> : question à côté (panneau ouvert) ; /btw seul : panneau ouvert.
             "btw" => self.open_side((!args.trim().is_empty()).then_some(args.trim())),
+            // /git : panneau Git.
+            "git" => self.open_git(),
             // /new : nouvelle session dans le même dossier (/clear, lui, vide la session côté serveur).
             "new" => match session {
                 None => self.open_new(shared),
@@ -1498,6 +1600,20 @@ fn side_column(ui: &mut Ui, side: &mut SidePanel, view: &SideView<'_>) -> SideOu
         .size_range(side::MIN_WIDTH.min(max)..=max)
         .frame(Frame::new().fill(*BG_ELEV))
         .show(ui, |ui| side.show(ui, view))
+        .inner
+}
+
+/// Colonne du panneau Git (« /git »), à la même place.
+fn git_column(ui: &mut Ui, panel: &mut GitPanel, git: &mut GitStore, view: &GitView<'_>) -> Vec<GitOut> {
+    let avail = ui.available_width();
+    let max = (avail - TRANSCRIPT_MIN).max(git::MIN_WIDTH);
+    egui::Panel::right("code-git")
+        .resizable(true)
+        // Fenêtre étroite : la conversation garde la plus grande part.
+        .default_size(git::DEFAULT_WIDTH.min(avail * 0.45).clamp(git::MIN_WIDTH, max))
+        .size_range(git::MIN_WIDTH..=max)
+        .frame(Frame::new().fill(*BG_ELEV))
+        .show(ui, |ui| panel.show(ui, git, view))
         .inner
 }
 

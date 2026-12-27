@@ -1,16 +1,18 @@
 //! En-tête d'une session (`CodeHeader.jsx`) : titre, dossier (révélable dans
-//! l'explorateur), dossiers additionnels, branche git, worktree isolé et dossier
+//! l'explorateur), dossiers additionnels, branche git et fichiers modifiés (ouvre le
+//! panneau Git), worktree isolé et dossier
 //! courant du shell si connus ; état de la connexion, tâches en
 //! arrière-plan, fichiers modifiés, mémoire du projet, navigateur et terminal intégrés.
 //! Le mode de permission, le modèle, le raisonnement et la jauge de contexte sont sous la zone de saisie
 //! (`bar.rs`).
 
 use egui::{Align, CornerRadius, Layout, Rect, Response, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2};
+use hector_code_model::git::GitStatus;
 use hector_code_model::{Connection, SessionInfo, WorktreeInfo, path_key};
 use hector_core::theme::*;
-use hector_core::widgets::IconBtn;
-use hector_core::icons;
-use serde_json::Value;
+use hector_core::util::plural;
+use hector_core::widgets::{IconBtn, focus_ring};
+use hector_core::{icons, motion};
 
 use crate::paint;
 use crate::tasks;
@@ -30,6 +32,8 @@ pub enum HeaderAction {
     ToggleTerminal,
     /// Ouvre ou ferme le panneau des questions à côté (« /btw »).
     ToggleSide,
+    /// Ouvre ou ferme le panneau Git (« /git »).
+    ToggleGit,
     Reveal(String),
 }
 
@@ -56,6 +60,10 @@ pub struct HeaderView<'a> {
     pub side_open: bool,
     /// Une question à côté attend sa réponse (pastille sur le bouton).
     pub side_busy: bool,
+    /// Dépôt git du dossier de la session, s'il y en a un.
+    pub git: Option<&'a GitStatus>,
+    /// Panneau Git ouvert.
+    pub git_open: bool,
 }
 
 /// Résultat du dessin de l'en-tête.
@@ -95,9 +103,22 @@ pub fn relative_to(p: &str, root: &str) -> String {
     p.to_owned()
 }
 
-/// Branche git de la session, si le serveur la donne.
-pub fn git_branch(s: &SessionInfo) -> Option<String> {
-    ["gitBranch", "branch"].iter().find_map(|k| s.extra.get(*k).and_then(Value::as_str).filter(|b| !b.is_empty()).map(str::to_owned))
+/// Pastille de la branche : son texte (avec le nombre de fichiers modifiés) et son infobulle.
+pub fn git_chip(s: &GitStatus) -> (String, String) {
+    let place = s.place();
+    let text = if s.total > 0 { format!("{place} · {}", s.total) } else { place.clone() };
+    let mut lines = vec![match s.branch {
+        Some(_) => format!("Branche {place}"),
+        None => format!("Aucune branche ouverte ({place})"),
+    }];
+    lines.push(if s.total > 0 { format!("{} depuis le dernier commit", plural(s.total as i64, "fichier modifié", "fichiers modifiés")) } else { "Rien à commiter".into() });
+    if s.ahead > 0 {
+        lines.push(format!("{} à pousser", plural(s.ahead as i64, "commit", "commits")));
+    }
+    if s.behind > 0 {
+        lines.push(format!("{} à récupérer", plural(s.behind as i64, "commit", "commits")));
+    }
+    (text, lines.join("\n"))
 }
 
 /// Dessine l'en-tête ; renvoie les actions et les rectangles des boutons à menu.
@@ -141,10 +162,10 @@ fn main_column(ui: &mut Ui, v: &HeaderView<'_>, width: f32, actions: &mut Vec<He
         }
         let dirs: Vec<&String> = s.dirs.iter().filter(|d| path_key(d) != path_key(&s.root)).collect();
         let dirs_text = (!dirs.is_empty()).then(|| format!("+{} dossier{}", dirs.len(), if dirs.len() > 1 { "s" } else { "" }));
-        let branch = git_branch(s);
+        let branch = v.git.map(git_chip);
         let cwd = (!s.cwd.is_empty() && path_key(&s.cwd) != path_key(&s.root)).then(|| relative_to(&s.cwd, &s.root));
         // Place des autres pastilles : le dossier se tronque pour leur laisser la leur.
-        let others: f32 = [(dirs_text.as_deref(), 200.0), (branch.as_deref(), 180.0), (v.worktree.map(WorktreeInfo::name), WORKTREE_CHIP_MAX), (cwd.as_deref(), 220.0)]
+        let others: f32 = [(dirs_text.as_deref(), 200.0), (branch.as_ref().map(|(t, _)| t.as_str()), 200.0), (v.worktree.map(WorktreeInfo::name), WORKTREE_CHIP_MAX), (cwd.as_deref(), 220.0)]
             .iter()
             .filter_map(|(t, max)| t.map(|t| chip_width(ui, t, *max) + 6.0))
             .sum();
@@ -171,8 +192,10 @@ fn main_column(ui: &mut Ui, v: &HeaderView<'_>, width: f32, actions: &mut Vec<He
                 let tip = format!("Dossiers de travail additionnels :\n{}", dirs.iter().map(|d| d.as_str()).collect::<Vec<_>>().join("\n"));
                 chip(ui, "folder-open", text, 200.0, &tip);
             }
-            if let Some(b) = &branch {
-                chip(ui, "git-branch", b, 180.0, "Branche git");
+            if let Some((text, tip)) = &branch
+                && branch_chip(ui, text, tip, v.git_open).clicked()
+            {
+                actions.push(HeaderAction::ToggleGit);
             }
             if let Some(w) = v.worktree {
                 worktree_chip(ui, w);
@@ -209,6 +232,23 @@ fn chip_in(ui: &mut Ui, icon: &str, text: &str, font: egui::FontId, max_w: f32, 
     resp.on_hover_text(tip)
 }
 
+/// Pastille de la branche : un clic ouvre ou ferme le panneau Git.
+fn branch_chip(ui: &mut Ui, text: &str, tip: &str, open: bool) -> Response {
+    let g = paint::one_line(ui, text, mono(11.5), TEXT_DIM, 200.0 - 34.0);
+    let size = vec2(8.0 + 13.0 + 5.0 + g.size().x + 8.0, 20.0);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let label = format!("Panneau Git, branche {text}");
+    resp.widget_info(|| WidgetInfo::selected(Role::Button, true, open, &label));
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let h = motion::hover(ui.ctx(), resp.id, open || resp.hovered());
+    ui.painter().rect(rect, CornerRadius::same(RADIUS_XS), motion::mix(BG, BG_ELEV_2, h), Stroke::new(1.0, motion::mix(BORDER, MUTED, h)), StrokeKind::Inside);
+    let color = motion::mix(TEXT_DIM, TEXT, h);
+    icons::paint_centered(ui, pos2(rect.left() + 8.0 + 6.5, rect.center().y), 13.0, "git-branch", color);
+    paint::galley_left_center(ui, rect.left() + 8.0 + 13.0 + 5.0, rect.center().y, g, color);
+    focus_ring(ui, &resp, RADIUS_XS);
+    resp.on_hover_text(tip)
+}
+
 /// Pastille du worktree (teinte d'accent : la session ne travaille pas dans le dossier du projet).
 fn worktree_chip(ui: &mut Ui, w: &WorktreeInfo) -> Response {
     let name = w.name();
@@ -229,7 +269,7 @@ const HEAD_BTN: f32 = 28.0;
 fn side_width(ui: &Ui, v: &HeaderView<'_>) -> f32 {
     let conn = if v.connection == Connection::Retrying { paint::text_width(ui, "Reconnexion…", body(12.0)) + 10.0 } else { 0.0 };
     let tasks_w = tasks::button_width(ui, v.tasks_running) + 6.0;
-    conn + tasks_w + 6.0 * (HEAD_BTN + 6.0)
+    conn + tasks_w + 7.0 * (HEAD_BTN + 6.0)
 }
 
 /// Contrôles de droite (dessinés de droite à gauche) ; renvoie le rectangle du bouton
@@ -244,6 +284,9 @@ fn side(ui: &mut Ui, v: &HeaderView<'_>, actions: &mut Vec<HeaderAction>) -> Rec
     let tip = if v.terminal_busy { "Terminal intégré (Ctrl+², touche sous Échap)\nHector Code exécute une commande" } else { "Terminal intégré (Ctrl+², touche sous Échap)" };
     if panel_button(ui, "square-terminal", "Terminal", tip, v.terminal_open, v.terminal_busy).clicked() {
         actions.push(HeaderAction::ToggleTerminal);
+    }
+    if panel_button(ui, "git-commit", "Git", "Git (Ctrl+Maj+G) : modifications, commits, branches", v.git_open, false).clicked() {
+        actions.push(HeaderAction::ToggleGit);
     }
     let tip = if v.side_busy { "Questions à côté (/btw)\nUne réponse s’écrit" } else { "Questions à côté (/btw) : sans interrompre le tour ni l’ajouter à la conversation" };
     if panel_button(ui, "message-circle-question", "Questions à côté", tip, v.side_open, v.side_busy).clicked() {
@@ -284,7 +327,6 @@ fn panel_button(ui: &mut Ui, icon: &str, name: &str, tip: &str, open: bool, busy
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
     fn relative_paths() {
@@ -296,10 +338,10 @@ mod tests {
 
     #[test]
     fn branch_and_worktree() {
-        let mut s = SessionInfo { id: "s".into(), ..Default::default() };
-        assert_eq!(git_branch(&s), None);
-        s.extra.insert("gitBranch".into(), json!("main"));
-        assert_eq!(git_branch(&s).as_deref(), Some("main"));
+        let mut s = GitStatus { branch: Some("main".into()), ..Default::default() };
+        assert_eq!(git_chip(&s), ("main".into(), "Branche main\nRien à commiter".into()));
+        (s.total, s.ahead) = (3, 1);
+        assert_eq!(git_chip(&s), ("main · 3".into(), "Branche main\n3 fichiers modifiés depuis le dernier commit\n1 commit à pousser".into()));
         let w = WorktreeInfo {
             path: "C:/p/.hector/worktrees/essai/src".into(),
             worktree_path: Some("C:/p/.hector/worktrees/essai".into()),

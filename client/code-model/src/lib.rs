@@ -116,6 +116,7 @@ pub mod btw;
 pub mod catalog;
 pub mod event;
 pub mod format;
+pub mod git;
 pub mod reducer;
 pub mod store;
 pub mod stream;
@@ -131,6 +132,7 @@ pub use api::{
 pub use btw::{Exchange, Live, SideQuestions, Thread as SideThread};
 pub use catalog::{ModelCatalog, ModelsEntry, ModelsStatus, claude_code_models, claude_model_label, is_remote_provider};
 pub use event::{CodeEvent, EventKind};
+pub use git::GitStore;
 pub use reducer::{Action, CodeState, SessionPatch, SessionSnapshot, SnapshotOptions, UI_OUTPUT_MAX, clip_output, merge_transient, rebuild_state};
 pub use store::{
     ACTIVE_KEY, CLIENT_COMMANDS, CodeStore, Draft, FileSearch, HISTORY_PREFIX, Loadable, Outcome, QueuedPrompt, SendResult, Ticket, fallback_commands, history_from_messages,

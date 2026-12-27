@@ -248,6 +248,20 @@ In both cases:
 - **Rewind** (`Esc Esc` or `/rewind`): code and/or conversation.
 - Claude Code–style **hooks** (Réglages › Hector Code).
 
+### Git panel
+
+The branch in a session's header (or the **Git** button, `/git`, `Ctrl+Shift+G`) opens a
+panel on the right of the conversation. It works with the git installed on your computer,
+your configuration and your credentials; HectorLLM stores none of them.
+
+- **Changes**: every modified file with its diff. Tick the files to commit, or commit
+  everything. The ✦ button has the session's model write the message.
+- **Push and pull**, with a choice between merge and rebase when both sides have new
+  commits. HectorLLM never force-pushes.
+- **Branches**: search, switch, create. **History**: every commit with its files and diffs.
+- **Conflicts**: the files to fix are listed first, and the model can be asked to fix them.
+- Discarding changes, and committing a file that looks like a secret, ask for confirmation.
+
 ### Integrated terminal
 
 The **Terminal** button in a session's header (or `Ctrl+²` on an AZERTY keyboard,

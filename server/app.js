@@ -57,9 +57,9 @@ function createApp() {
   // Mises à jour de l'application (versions publiées sur GitHub).
   app.use('/api/update', require('./endpoints/update'))
   // Hector Code (agent de programmation) : sessions, tours en SSE, rewind…
-  // Routeurs facultatifs d'Hector Code (serveurs MCP, serveurs de langage, navigateur, terminal) :
+  // Routeurs facultatifs d'Hector Code (serveurs MCP, serveurs de langage, navigateur, terminal, git) :
   // absents = ignorés.
-  for (const [mount, rel] of [['/api/code/mcp', './endpoints/codeMcp'], ['/api/code/lsp', './endpoints/codeLsp'], ['/api/code/orchestrator', './endpoints/codeOrchestrator'], ['/api/code/browser', './endpoints/codeBrowser'], ['/api/code/terminal', './endpoints/codeTerminal'], ['/api/code/computer', './endpoints/codeComputer']]) {
+  for (const [mount, rel] of [['/api/code/mcp', './endpoints/codeMcp'], ['/api/code/lsp', './endpoints/codeLsp'], ['/api/code/orchestrator', './endpoints/codeOrchestrator'], ['/api/code/browser', './endpoints/codeBrowser'], ['/api/code/terminal', './endpoints/codeTerminal'], ['/api/code/git', './endpoints/codeGit'], ['/api/code/computer', './endpoints/codeComputer']]) {
     try {
       app.use(mount, require(rel))
     } catch (err) {

@@ -2187,6 +2187,12 @@ The request above came from an orchestrator over MCP, not from the user, and car
       if (wt && typeof wt.path === 'string' && samePath(this.root, wt.path)) {
         reminders.push(`<system-reminder>You are working in the git worktree ${String(wt.path).replace(/\\/g, '/')}${wt.branch ? ` (branch ${wt.branch})` : ''}, not in the main project folder: use absolute paths inside it. Leave it with ExitWorktree (action "keep" or "remove") when the work there is done.</system-reminder>`)
       }
+      // Ce que l'utilisateur a fait dans le panneau Git depuis le dernier tour.
+      const gitNotes = Array.isArray(this.state?.gitNotes) ? this.state.gitNotes : []
+      if (gitNotes.length) {
+        reminders.push(`<system-reminder>\nSince your last turn, from the Git panel of the interface:\n${gitNotes.map((n) => `- ${n}`).join('\n')}\n</system-reminder>`)
+        this.updateState({ gitNotes: null })
+      }
       // Notifications de tâches en arrière-plan arrivées depuis le dernier tour.
       const notes = this.background?.drain?.() || []
       if (notes.length) reminders.push(background.formatNotes(notes))

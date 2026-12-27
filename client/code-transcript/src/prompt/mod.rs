@@ -488,17 +488,31 @@ pub(crate) enum FootPart {
     Warn(String),
 }
 
+/// Largeur d'une touche dessinée dans les aides du pied.
+fn key_width(ui: &Ui, key: &str) -> f32 {
+    (ui.fonts_mut(|f| f.layout_no_wrap(key.to_owned(), mono(10.5), *TEXT_DIM).size().x) + 10.0).max(18.0)
+}
+
 pub(crate) fn footer(ui: &mut Ui, groups: &[Vec<FootPart>]) {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(14.0, 4.0);
         for g in groups {
-            ui.horizontal(|ui| {
+            // Largeur connue d'avance : un groupe qui ne tient plus passe à la ligne entier (une
+            // rangée imbriquée élargirait la carte, et la saisie avec elle).
+            let width: f32 = g
+                .iter()
+                .map(|p| match p {
+                    FootPart::Key(k) => key_width(ui, k),
+                    FootPart::Text(t) | FootPart::Warn(t) => ui.fonts_mut(|f| f.layout_no_wrap(t.clone(), body(TINY), *MUTED).size().x),
+                })
+                .sum();
+            let size = vec2(width + 4.0 * g.len().saturating_sub(1) as f32, 18.0);
+            ui.allocate_ui_with_layout(size, egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing = vec2(4.0, 0.0);
                 for p in g {
                     match p {
                         FootPart::Key(k) => {
-                            let gw = ui.fonts_mut(|f| f.layout_no_wrap((*k).to_owned(), mono(10.5), *TEXT_DIM).size().x);
-                            let (r, _) = ui.allocate_exact_size(vec2((gw + 10.0).max(18.0), 18.0), Sense::hover());
+                            let (r, _) = ui.allocate_exact_size(vec2(key_width(ui, k), 18.0), Sense::hover());
                             paint_key(ui, r, k, 10.5, false);
                         }
                         FootPart::Text(t) => {

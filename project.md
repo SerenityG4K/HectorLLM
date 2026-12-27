@@ -99,6 +99,8 @@ HectorLLM/
 │           ├── permissions.js   # analyse des commandes, règles, décision par mode
 │           ├── commands.js      # commandes « / », « ! », « # »
 │           ├── btw.js           # questions à côté (« /btw ») : hors conversation, sans outils
+│           ├── git.js           # panneau Git : état, diffs, commits, branches, envoi
+│           ├── gitMessage.js    # message de commit rédigé par le modèle de la session
 │           ├── agents.js        # sous-agents (intégrés + .hector/agents)
 │           ├── hooks.js         # hooks façon Claude Code
 │           ├── fileState.js     # lectures connues, instantanés de retour arrière
@@ -809,6 +811,18 @@ un nouveau message assistant (`message_start`). Les commandes (`/`, `!`, `#`) so
 refusées (400) : elles ouvrent leur propre tour. Un tour qui s'achève avant de livrer le
 message le renvoie comme une demande ordinaire ; un tour interrompu le rappelle en notice.
 
+**Panneau Git** (27 déc. 2026, demande de l'utilisateur ; contrat `docs/contrat-git.md`) :
+modifications avec leurs diffs, fichiers à cocher, commit, envoi et récupération, branches,
+historique, conflits. Le serveur exécute le git installé sur la machine, avec la configuration
+et les identifiants de l'utilisateur ; HectorLLM n'en stocke aucun.
+- Le panneau agit pour l'utilisateur. Le modèle garde ses commandes git et ses permissions.
+- Récupérer, changer de branche et abandonner sont refusés pendant un tour. Ce que
+  l'utilisateur a fait est dit au modèle une fois, au message suivant (`state.gitNotes`).
+- Jamais d'envoi forcé. Abandonner des modifications et commiter un fichier qui ressemble à un
+  secret demandent une confirmation.
+- Message de commit rédigé à la demande par le modèle de la session (`gitMessage.js`), sans
+  paramètre d'inférence ajouté ni contenu de fichier à secrets.
+
 **Fichiers joints** (19 déc. 2026, demande de l'utilisateur : « Hector Code est un agent,
 joindre un fichier pointe sur sa destination ») : rien n'est recopié, le modèle reçoit
 l'emplacement.
@@ -959,6 +973,7 @@ section « Permission modes » du prompt de la session.
 | `POST /sessions/:id/turn` | message, `!commande`, `#note`, `/commande` |
 | `POST /sessions/:id/push` | demande glissée dans le tour en cours (« Envoyer maintenant ») |
 | `GET/POST/DELETE /sessions/:id/btw` | questions à côté (« /btw », `utils/code/btw.js`) : liste des 20 derniers échanges, question en flux SSE (`start`, `token`, `done` ou `error` ; battement toutes les 15 s ; fermer le flux l'arrête), effacement. Le modèle de la session voit son prompt système, son historique (tour en cours compris, sans la réponse qui s'écrit) et les échanges précédents ; aucun outil ; consigne de Claude Code pour `/btw`. Rien n'entre dans la conversation ; une question à la fois par session ; `/clear` les efface ; pas encore pour les sessions Claude Code |
+| `/api/code/git/:id/…` | panneau Git de la session (`endpoints/codeGit.js`) : `status`, `diff`, `log`, `commits/:hash`, `branches` en lecture ; `init`, `stage`, `unstage`, `discard`, `commit`, `identity`, `switch`, `fetch`, `pull`, `push`, `remote`, `abort`, `continue` en écriture (réponse `{ result, status }`) ; `message` en flux SSE. Client natif seulement (toute requête avec `Origin` est refusée). Contrat : `docs/contrat-git.md` |
 | `POST /sessions/:id/respond` | réponse à une demande (permission, question, plan) |
 | `POST /sessions/:id/interrupt` | interruption |
 | `POST /sessions/:id/rewind` | retour arrière (code et/ou conversation) |
