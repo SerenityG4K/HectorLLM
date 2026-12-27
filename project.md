@@ -1691,3 +1691,19 @@ dans l'application ; le plus léger est proposé par défaut (sa décision).
   tout est alors réputé installé.
 - `HECTOR_SPEECH_CATALOGUE=<fichier.json>` remplace les adresses, tailles et empreintes. Avec les
   deux, l'état vient du disque : l'installation puis la transcription se testent de bout en bout.
+
+---
+
+## 23. Hector Buddy
+
+Demande de l'utilisateur (27 déc. 2026) : « juste une petite créature animée, un peu comme le
+Claude Buddy ». Ses choix : posée sur la saisie, une mascotte unique, pas de bulle.
+
+- Une touche de clavier vivante, dessinée par le code avec les jetons du thème. La même dans le
+  Chat et dans Hector Code.
+- Ses gestes suivent l'état déjà connu du client : aucun appel au modèle, rien côté serveur.
+- Au repos, elle s'endort et ne demande plus aucune image : le GPU reste au modèle.
+- Clic : caresse. Glissement : déplacement. Clic droit ou Réglages › Apparence : la masquer
+  (préférence locale `buddy`).
+
+Le détail pour contribuer est dans `client/AGENTS.md`, « Hector Buddy ».

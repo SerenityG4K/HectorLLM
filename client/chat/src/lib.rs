@@ -36,6 +36,7 @@ use std::time::Instant;
 
 use egui::{Frame, Margin, RichText, Ui};
 use hector_browser::Browser;
+use hector_core::buddy;
 use hector_core::mentions::{self, Mention, Prepared};
 use hector_core::reasoning::{Cache as ReasoningCache, Pick, Scope, Setting};
 use hector_core::theme::*;
@@ -94,6 +95,8 @@ pub struct ChatMode {
     reasoning: ReasoningCache,
     /// Révision des fournisseurs pour laquelle ces niveaux ont été lus.
     reasoning_rev: Option<u64>,
+    /// La dernière réponse a été arrêtée par l'utilisateur.
+    stopped: bool,
 }
 
 /// Envoi qui attend la capture des fenêtres mentionnées.
@@ -132,6 +135,7 @@ impl ChatMode {
             captures: VecDeque::new(),
             reasoning: ReasoningCache::new(Scope::Chat),
             reasoning_rev: None,
+            stopped: false,
         }
     }
 
@@ -250,7 +254,8 @@ impl ChatMode {
                 };
                 let footer = |ui: &mut Ui| bar_out = bar::show(ui, &info, &r_bar, tokens, context_len);
                 let queue = self.store.queued(&active_conv);
-                composer_out = self.composer.show(ui, !can_send || closed, streaming, queue, tools, footer, &mut self.host.images, &api, &voice);
+                let scene = buddy_scene(&self.store, streaming, !can_send || closed, self.stopped);
+                composer_out = self.composer.show(ui, !can_send || closed, streaming, queue, tools, footer, &mut self.host.images, &api, &voice, &scene);
             });
             if self.store.error.is_some() || closed {
                 egui::Panel::bottom("chat-banners").resizable(false).show_separator_line(false).frame(Frame::NONE).show(ui, |ui| {
@@ -344,7 +349,15 @@ impl ChatMode {
         if composer_out.voice_settings {
             shared.request(Request::OpenSettings(SettingsTab::Voice));
         }
+        if streaming {
+            self.stopped = false;
+        }
+        if composer_out.hide_buddy {
+            shared.prefs.set(buddy::PREF_KEY, false);
+            shared.toast(buddy::HIDDEN_NOTE);
+        }
         if composer_out.stop {
+            self.stopped = true;
             // « Stop » n'envoie pas la suite : la file revient dans la saisie.
             let dropped = self.store.stop();
             if !dropped.is_empty() {
@@ -579,6 +592,29 @@ impl ChatMode {
             shared.fonts.ensure(&ctx, &c.title);
         }
     }
+}
+
+/// Ce que montre Hector Buddy dans la discussion ouverte. `off` : rien à qui écrire (aucun
+/// modèle, discussion close) ; `stopped` : l'utilisateur a arrêté la dernière réponse.
+fn buddy_scene(store: &ChatStore, streaming: bool, off: bool, stopped: bool) -> buddy::Scene<'_> {
+    use buddy::{End, Mood};
+    let last = store.active_messages().last();
+    let mood = if streaming {
+        let tool = last.is_some_and(|m| m.tool_events.iter().any(|e| e.str_of("status") == "running"));
+        if tool || last.is_some_and(|m| !buddy::thinks(&m.content)) { Mood::Working } else { Mood::Thinking }
+    } else if off {
+        Mood::Off
+    } else {
+        Mood::Idle
+    };
+    let end = if stopped {
+        End::Stopped
+    } else if last.is_some_and(|m| m.error.is_some()) {
+        End::Failed
+    } else {
+        End::Done
+    };
+    buddy::Scene { key: store.active_id.as_deref(), mood, end }
 }
 
 /// Identifiant du premier modèle d'une liste (`[…]` ou `{ models: […] }`).

@@ -36,11 +36,12 @@ use std::path::{Path, PathBuf};
 use egui::{Event, FocusDirection, Frame, Key, Margin, Rect, Ui};
 use hector_browser::Browser;
 use hector_code_model::{
-    Attachment,
+    Attachment, Block, ToolStatus, TurnStatus,
     CODE_MODES, ClaudeModel, CodeStore, Engine, NewSession, NoticeLevel, Outcome, PendingKind, PermissionMode, RequestResponse, SendResult, SessionInfo, SideQuestions, GitStore, Ticket, claude_code_models,
     claude_model_label, parse_client_command,
 };
 use hector_code_transcript::{PromptView, TranscriptAction, TranscriptCtx, TranscriptView};
+use hector_core::buddy;
 use hector_core::mentions::{self, Mention, MentionSearch, Prepared, SearchOpts};
 use hector_core::reasoning::{self, Pick, Scope, Setting};
 use hector_core::theme::*;
@@ -96,6 +97,34 @@ enum Follow {
     KillShell,
     StopTask,
     ClaudeLogin,
+}
+
+/// Ce que montre Hector Buddy : une demande passe avant tout, un outil en cours avant la
+/// réflexion du modèle.
+fn buddy_mood(store: &CodeStore, has_model: bool) -> buddy::Mood {
+    use buddy::Mood;
+    if store.pending().is_some() {
+        return Mood::Waiting;
+    }
+    if !store.busy() {
+        return if has_model { Mood::Idle } else { Mood::Off };
+    }
+    let blocks = store.messages().last().map(|m| m.blocks.as_slice()).unwrap_or_default();
+    let writes = match blocks.last() {
+        Some(Block::Text(text)) => !buddy::thinks(text),
+        Some(Block::Tool(_)) => blocks.iter().any(|b| b.as_tool().is_some_and(|t| t.status == ToolStatus::Running)),
+        _ => false,
+    };
+    if writes { Mood::Working } else { Mood::Thinking }
+}
+
+/// Comment le dernier tour s'est terminé.
+fn buddy_end(store: &CodeStore) -> buddy::End {
+    match store.state().last_turn.as_ref().map(|t| &t.status) {
+        Some(TurnStatus::Completed) => buddy::End::Done,
+        Some(TurnStatus::Error) => buddy::End::Failed,
+        _ => buddy::End::Stopped,
+    }
 }
 
 /// Ouverture d'un fichier, ou affichage dans l'explorateur, sur un fil de travail.
@@ -406,6 +435,8 @@ impl CodeMode {
                             blocked: self.dialog.is_some() || self.confirm.is_some() || self.git_panel.open && self.git_panel.modal() || self.menu.is_some() || self.tasks_panel.is_some() || egui::Popup::is_any_open(ui.ctx()),
                             bar: bar_view.as_ref(),
                             voice: Some(&shared.speech),
+                            mood: buddy_mood(&self.store, has_model),
+                            last_end: buddy_end(&self.store),
                         };
                         composer_out = self.composer.show(ui, &view);
                     });
@@ -1111,6 +1142,10 @@ impl CodeMode {
         }
         if out.voice_settings {
             shared.request(Request::OpenSettings(SettingsTab::Voice));
+        }
+        if out.hide_buddy {
+            shared.prefs.set(buddy::PREF_KEY, false);
+            shared.toast(buddy::HIDDEN_NOTE);
         }
         if out.interrupt {
             self.store.interrupt();

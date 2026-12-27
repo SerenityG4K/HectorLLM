@@ -14,7 +14,7 @@ plutôt que d'en inventer.
 
 | Crate | Rôle |
 |---|---|
-| `core` (`hector-core`) | API (`api.rs`, client HTTP maison annulable `http.rs`, SSE `sse.rs`), tâches de fond (`task.rs`), état partagé (`shared.rs`), préférences locales (`prefs.rs`, remplace `localStorage`), thème Parchment clair et sombre (`theme.rs`), mouvement (`motion.rs`), polices (`fonts.rs`), icônes Lucide (`icons.rs`), widgets (`widgets.rs`), Markdown (`markdown.rs`), coloration (`highlight.rs`), fournisseurs (`providers.rs`), ponts système (`native.rs`), saisie vocale (`speech.rs`), formats français (`util.rs`) |
+| `core` (`hector-core`) | API (`api.rs`, client HTTP maison annulable `http.rs`, SSE `sse.rs`), tâches de fond (`task.rs`), état partagé (`shared.rs`), préférences locales (`prefs.rs`, remplace `localStorage`), thème Parchment clair et sombre (`theme.rs`), mouvement (`motion.rs`), créature de la saisie (`buddy.rs`), polices (`fonts.rs`), icônes Lucide (`icons.rs`), widgets (`widgets.rs`), Markdown (`markdown.rs`), coloration (`highlight.rs`), fournisseurs (`providers.rs`), ponts système (`native.rs`), saisie vocale (`speech.rs`), formats français (`util.rs`) |
 | `chat` | Mode Chat (barre latérale, fil, saisie, widgets, mémoire automatique). Chaque discussion répond pour son compte : le magasin tient un flux par discussion (`live`, plusieurs à la fois) et une file par discussion (`queue`). Fichiers joints : `files.rs` envoie les octets au serveur (`POST /api/chat/uploads`, jamais un chemin : le serveur peut être sur une autre machine), `chips.rs` dessine leurs puces (saisie, bulle) ; voir `../project.md` §19 |
 | `settings` | Fenêtre des réglages (fournisseurs, confidentialité · mémoire, outils, connecteurs, voix, Code, apparence) et assistant de premier démarrage. Fenêtre Mémoire (`memory.rs`) : document, journal, agent mémoire ; « Importer une mémoire… » met à la place de l'agent l'import d'une autre mémoire (`memory_import.rs` : guide `GET /api/memory/import`, flux `POST /api/memory/import`, fichiers lus sur la machine du client, leur texte envoyé) |
 | `code-model` | Hector Code sans dessin : API `/api/code`, abonnement SSE avec reprise, réducteur des événements, formats |
@@ -347,6 +347,28 @@ fait, jamais « joli ».
   `tests/ui_motion.rs` vérifie que les entrées se jouent puis se posent exactement (plus
   aucune forme transformée au repos) et que « Réduites » ne transforme rien ; avec
   `HECTOR_CAPTURE`, il enregistre des pellicules (`motion-*-NN.png`).
+
+## Hector Buddy (`core/src/buddy.rs`)
+
+Petite créature posée sur la carte de saisie, dans le Chat et dans Hector Code. Muette, sans
+appel au modèle : ses gestes montrent ce que fait Hector.
+
+- Dans une saisie : `buddy::reserve(ui)` juste avant la carte (sa place, 23 points), puis
+  `Buddy::show(ui, carte, id, &Scene)` juste après. Vrai en retour : l'utilisateur la masque,
+  l'appelant enregistre `buddy::PREF_KEY` (`buddy`, vrai par défaut).
+- `Scene` : la discussion ouverte (`key`), l'humeur (`Mood`) et la fin du dernier tour (`End`).
+  Le Chat la calcule dans `buddy_scene`, Hector Code dans `buddy_mood` et `buddy_end`. Un tour
+  fini se fête, un échec l'attriste ; changer de discussion ne déclenche rien.
+- Un nouveau geste : une variante d'`Act`, sa durée, son effet dans `gesture` (il part du sol et
+  y revient, un test le vérifie). Une nouvelle humeur : une variante de `Mood` et son attitude
+  dans `posture`.
+- Au repos, des gestes courts séparés par des attentes, puis le sommeil au bout de 45 s : plus
+  aucune image demandée. Jamais de `request_repaint` sans délai.
+- Animations réduites : ses expressions, sans mouvement.
+- Fenêtre de moins de 520 points de haut : elle s'efface.
+- C'est un décor : pas de focus clavier, donc pas d'arrêt de la touche Tab. Rôle `Image`,
+  libellé `buddy::LABEL`.
+- Tests : `ui_buddy` ; avec `HECTOR_CAPTURE`, des planches agrandies de chaque humeur.
 
 ## Visionneuse (`core/src/media.rs`, `core/src/viewer.rs`)
 

@@ -27,6 +27,7 @@ use egui::{
     ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui, WidgetInfo, pos2, vec2,
 };
 use hector_code_model::{Agent, Attachment, CODE_MODES, Draft, FileSearch, PermissionMode, QueuedPrompt, SlashCommand};
+use hector_core::buddy::{self, Buddy};
 use hector_core::mentions::{self, Mention, MentionKind, MentionSearch};
 use hector_core::speech::{self, Dictation};
 use hector_core::theme::*;
@@ -76,6 +77,9 @@ pub struct ComposerView<'a> {
     pub bar: Option<&'a BarView>,
     /// Saisie vocale.
     pub voice: Option<&'a speech::Store>,
+    /// Ce que montre Hector Buddy, posé sur la saisie.
+    pub mood: buddy::Mood,
+    pub last_end: buddy::End,
 }
 
 /// Ce que l'utilisateur a demandé.
@@ -100,6 +104,8 @@ pub struct ComposerOut {
     pub bar: BarOut,
     /// Ouvrir les réglages de la voix.
     pub voice_settings: bool,
+    /// Hector Buddy vient d'être masqué par son menu.
+    pub hide_buddy: bool,
 }
 
 /// Fichiers du projet montrés au plus quand d'autres candidats suivent.
@@ -184,6 +190,8 @@ pub struct Composer {
     /// Extraits de messages joints comme contexte (« Joindre comme contexte ») : cartes
     /// au-dessus de la zone de texte, envoyés en citations en tête de la demande.
     pub quotes: Vec<String>,
+    /// La créature posée sur le cadre.
+    buddy: Buddy,
     /// Saisie vocale.
     pub dictation: Dictation,
 }
@@ -436,7 +444,10 @@ impl Composer {
             self.quote_cards(ui);
         }
         let prefix = complete::prefix(&self.text);
+        buddy::reserve(ui);
         let box_rect = self.input_box(ui, view, prefix, now, &mut out);
+        let mood = if self.dictation.active() && view.mood == buddy::Mood::Idle { buddy::Mood::Listening } else { view.mood };
+        out.hide_buddy = self.buddy.show(ui, box_rect, Id::unique("code-buddy"), &buddy::Scene { key: view.session_key, mood, end: view.last_end });
         if self.popup.as_ref().is_some_and(|p| p.len() > 0 || p.loading) && !view.blocked {
             if self.draw_popup(ui, box_rect, view, &mut out) {
                 ctx.memory_mut(|m| m.request_focus(id));
@@ -1279,6 +1290,8 @@ mod tests {
             blocked: false,
             bar: None,
             voice: None,
+            mood: buddy::Mood::Idle,
+            last_end: buddy::End::Stopped,
         };
         let mut out = ComposerOut::default();
         c.accept(0, true, false, &view, &mut out);
@@ -1309,6 +1322,8 @@ mod tests {
             blocked: false,
             bar: None,
             voice: None,
+            mood: buddy::Mood::Idle,
+            last_end: buddy::End::Stopped,
         }
     }
 

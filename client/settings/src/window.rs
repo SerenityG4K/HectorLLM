@@ -7,6 +7,7 @@
 //! (préférence locale du client, pas un réglage du serveur) s'applique aussitôt.
 
 use egui::{Align, CornerRadius, CursorIcon, Frame, Layout, Margin, Rect, Response, Role, ScrollArea, Sense, Stroke, Ui, UiBuilder, WidgetInfo, pos2, vec2};
+use hector_core::buddy;
 use hector_core::task::{self, Task};
 use hector_core::motion::{self, MotionPref};
 use hector_core::theme::{self, Appearance, *};
@@ -437,6 +438,16 @@ fn appearance(ui: &mut Ui, shared: &mut Shared) {
     if changed {
         shared.prefs.set(MotionPref::PREF_KEY, chosen.as_pref());
         motion::set_pref(&shared.ctx, chosen);
+    }
+    let mut on = buddy::shown();
+    if ui::switch_row(
+        ui,
+        &mut on,
+        "Hector Buddy",
+        "Une petite créature posée sur la zone de saisie : elle réfléchit et travaille avec Hector, fait signe quand il attend votre réponse, et s’endort quand rien ne se passe. Un clic la caresse, un glissement la déplace.",
+    ) {
+        shared.prefs.set(buddy::PREF_KEY, on);
+        buddy::set_shown(&shared.ctx, on);
     }
 }
 

@@ -2,6 +2,7 @@
 //! widgets et rendu Markdown, partagés par tous les domaines de l'interface.
 
 pub mod api;
+pub mod buddy;
 pub mod computer;
 pub mod desktop;
 pub mod fonts;

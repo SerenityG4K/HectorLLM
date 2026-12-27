@@ -20,6 +20,7 @@ use std::path::PathBuf;
 
 use egui::text::{CCursor, CCursorRange};
 use egui::{Align, CornerRadius, CursorIcon, Frame, Id, Key, KeyboardShortcut, Layout, Margin, Modifiers, Rect, Role, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui, Vec2, WidgetInfo, pos2, vec2};
+use hector_core::buddy::{self, Buddy};
 use hector_core::mention_picker::Picker;
 use hector_core::mentions::{self, Mention, SearchOpts};
 use hector_core::speech::{self, Dictation};
@@ -53,6 +54,8 @@ pub struct Out {
     pub push_queued: Option<String>,
     /// Ouvrir les réglages de la voix.
     pub voice_settings: bool,
+    /// Hector Buddy vient d'être masqué par son menu.
+    pub hide_buddy: bool,
 }
 
 #[derive(Default)]
@@ -77,6 +80,8 @@ pub struct Composer {
     focus: bool,
     /// Saisie vocale.
     pub dictation: Dictation,
+    /// La créature posée sur la carte.
+    buddy: Buddy,
 }
 
 struct Pending {
@@ -139,9 +144,10 @@ impl Composer {
     /// La saisie est une carte posée sur le fond, à la largeur des messages : pièces jointes
     /// et extraits, texte, puis ses boutons. Au-dessus, les messages en file ; dessous,
     /// `footer` (modèle, raisonnement et jauge). `tools` dessine le menu rapide des outils,
-    /// à côté du trombone ; `api` sert à la recherche des mentions « @ ».
+    /// à côté du trombone ; `api` sert à la recherche des mentions « @ » ; `scene` : ce que
+    /// montre Hector Buddy, posé sur la carte.
     #[allow(clippy::too_many_arguments)]
-    pub fn show(&mut self, ui: &mut Ui, disabled: bool, streaming: bool, queue: &[Queued], tools: impl FnOnce(&mut Ui), footer: impl FnOnce(&mut Ui), cache: &mut ImageCache, api: &Api, voice: &speech::Store) -> Out {
+    pub fn show(&mut self, ui: &mut Ui, disabled: bool, streaming: bool, queue: &[Queued], tools: impl FnOnce(&mut Ui), footer: impl FnOnce(&mut Ui), cache: &mut ImageCache, api: &Api, voice: &speech::Store, scene: &buddy::Scene<'_>) -> Out {
         let mut out = Out::default();
         let attach_enabled = !disabled && !streaming;
         self.poll(ui.ctx(), api);
@@ -160,7 +166,10 @@ impl Composer {
                     queue_row(ui, queue, &mut out);
                     ui.add_space(8.0);
                 }
-                self.card(ui, disabled, streaming, attach_enabled, tools, cache, api, voice, &mut out);
+                buddy::reserve(ui);
+                let card = self.card(ui, disabled, streaming, attach_enabled, tools, cache, api, voice, &mut out);
+                let mood = if self.dictation.active() && scene.mood == buddy::Mood::Idle { buddy::Mood::Listening } else { scene.mood };
+                out.hide_buddy = self.buddy.show(ui, card, Id::unique("chat-buddy"), &buddy::Scene { mood, ..*scene });
                 ui.add_space(8.0);
                 // Modèle, raisonnement et jauge de contexte.
                 footer(ui);
@@ -178,9 +187,9 @@ impl Composer {
         self.focus |= self.dictation.take_focus();
     }
 
-    /// La carte de saisie.
+    /// La carte de saisie ; renvoie sa place.
     #[allow(clippy::too_many_arguments)]
-    fn card(&mut self, ui: &mut Ui, disabled: bool, streaming: bool, attach_enabled: bool, tools: impl FnOnce(&mut Ui), cache: &mut ImageCache, api: &Api, voice: &speech::Store, out: &mut Out) {
+    fn card(&mut self, ui: &mut Ui, disabled: bool, streaming: bool, attach_enabled: bool, tools: impl FnOnce(&mut Ui), cache: &mut ImageCache, api: &Api, voice: &speech::Store, out: &mut Out) -> Rect {
         let id = input_id();
         let focused = self.take_focus(ui, disabled);
         let dragging = attach_enabled && ui.input(|i| !i.raw.hovered_files.is_empty());
@@ -255,6 +264,7 @@ impl Composer {
             // Les fichiers refusés ne partent pas : leurs puces s'en vont avec l'envoi.
             self.failed.clear();
         }
+        rect
     }
 
     /// Pièces jointes : miniatures des images, puces des fichiers (prêts, en cours, refusés).

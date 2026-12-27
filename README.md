@@ -521,6 +521,11 @@ is not local (protection against DNS rebinding).
   disclosure chevrons that turn, and unfolded content that slides in with a fade.
   « Système » follows Windows' animation setting; « Réduites » (Reduced) puts
   everything straight in place.
+- **Hector Buddy**: a small creature that sits on the message box, in the Chat and in
+  Hector Code. It looks up while the model thinks, taps while it works, hops when Hector
+  waits for your answer, celebrates a finished reply and falls asleep when nothing
+  happens. Click to pet it, drag it along the box, right-click to hide it (or Réglages ›
+  Apparence). It never speaks and never calls the model.
 - **A loaded screen stays smooth**: long conversations and long Hector Code sessions
   only draw what is near the visible area (when no screen reader is running), and at
   rest the interface no longer asks for any frame.

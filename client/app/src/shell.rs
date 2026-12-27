@@ -14,6 +14,7 @@ use hector_browser::Browser;
 use hector_chat::ChatMode;
 use hector_code::{CodeMode, MiniSession};
 use hector_computer::{ComputerHost, Corner, PillAction};
+use hector_core::buddy;
 use hector_core::computer::Rect;
 use hector_core::motion::{self, MotionPref};
 use hector_core::prefs::Prefs;
@@ -193,6 +194,8 @@ impl HectorApp {
         // Animations : préférence locale (« Système » par défaut : suit Windows).
         motion::set_system_reduced(crate::platform::reduced_motion());
         motion::set_pref(&cc.egui_ctx, MotionPref::from_pref(prefs.str(MotionPref::PREF_KEY)));
+        // Hector Buddy, la créature de la saisie : montrée par défaut.
+        buddy::set_shown(&cc.egui_ctx, prefs.bool(buddy::PREF_KEY).unwrap_or(true));
         let ctx = cc.egui_ctx.clone();
         let mut app = HectorApp {
             orch: Orchestration::new(&ctx, &prefs),
