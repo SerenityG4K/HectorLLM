@@ -1,6 +1,6 @@
 {
   "name": "hector-llm",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "Interface de chat desktop pour LLM locaux — client natif Rust (egui) + serveur Express local (archi inspirée d'AnythingLLM & Claude Desktop)",
   "author": "HectorLLM contributors",
   "license": "MIT",
