@@ -92,6 +92,24 @@ test('prompt Chat : section navigateur (textes d’Anthropic adaptés), seulemen
   assert.ok(!p.includes('Claude'))
 })
 
+test('prompt Chat : la vidéo ou l’audio d’une page s’écoute avec browser_listen, chargé par browser_navigate', () => {
+  const tools = ['web_search', 'web_fetch', 'browser_navigate', 'browser_page_text', 'browser_listen']
+  const p = chat.chatSystemPrompt('small', { tools })
+  for (const expected of [
+    'browser_form_input, browser_page_text, browser_listen, browser_tabs); browser_javascript is found with tool_search.',
+    'clicking through a flow, listening to a video or an audio recording, or reading a page web_fetch cannot render',
+    'To know what is said in a video or an audio recording on the web — a YouTube video, a podcast, a live stream, a video in an article — open its page with browser_navigate and listen to it with browser_listen, which returns what is said, each line with its time.',
+    'web_fetch only gets the page around it (the title, the description, the comments) and a screenshot only shows the picture',
+    "don't guess what the video says from them, and don't tell the person you cannot watch videos.",
+    'So a request like "summarize this YouTube video" goes to the browser, not to web_fetch.',
+    'reading it with browser_page_text is faster for a long video; to look closer at one part, pass time (e.g. "12:00-18:00").',
+  ]) assert.ok(p.includes(expected), `absent : ${expected.slice(0, 80)}`)
+  assert.ok(chat.chatSystemPrompt('large', { tools }).includes('listen to it with browser_listen'))
+  assert.ok(!/BrowserListen|BrowserPageText/.test(p))
+  // Liste de découverte des outils du Chat.
+  assert.match(require('../utils/tools').DISCOVERY_PROMPT, /browser_page_text, browser_listen, browser_tabs; browser_listen returns what is said\nin the video or audio of the page, which web_fetch cannot get;/)
+})
+
 test('prompt Chat : run_code, et la vérification de l’arithmétique qui suit l’outil', () => {
   const withCode = chat.chatSystemPrompt('small', { tools: ['run_code'] })
   assert.ok(withCode.includes('<run_code>'))

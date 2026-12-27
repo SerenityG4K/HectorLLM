@@ -175,6 +175,8 @@ urgent state of its sessions.
   - integrated browser (the globe button in the header, or headless Edge when the window
     is closed): `BrowserNavigate`, `BrowserReadPage`, `BrowserFind`, `BrowserAction`
     (clicks, typing, screenshots), `BrowserFormInput`, `BrowserPageText`,
+    `BrowserListen` (what is said in the page's video or audio, with times: YouTube,
+    podcasts, live streams; needs the voice model of Réglages › Voix),
     `BrowserJavascript`, `BrowserConsole`, `BrowserNetwork`, `BrowserResize`,
     `BrowserTabs`, `BrowserBatch`, and `PreviewStart`/`PreviewStop`/`PreviewList`/
     `PreviewLogs` for the project's development server. Hector uses it to check an

@@ -43,7 +43,7 @@ function loadModule(rel) {
 const ORDER = [
   'Agent', 'SendMessage', 'ListAgents', 'Bash', 'PowerShell', 'Monitor', 'TaskOutput', 'TaskStop',
   'Grep', 'Read', 'Edit', 'Write', 'NotebookEdit', 'LSP', 'WebFetch', 'WebSearch',
-  'BrowserNavigate', 'PreviewStart', 'PreviewList', 'BrowserReadPage', 'BrowserFind', 'BrowserAction', 'BrowserFormInput', 'BrowserPageText',
+  'BrowserNavigate', 'PreviewStart', 'PreviewList', 'BrowserReadPage', 'BrowserFind', 'BrowserAction', 'BrowserFormInput', 'BrowserPageText', 'BrowserListen',
   'BrowserJavascript', 'BrowserConsole', 'BrowserNetwork', 'BrowserResize', 'BrowserTabs', 'BrowserBatch', 'PreviewLogs', 'PreviewStop',
   'TerminalRead', 'TerminalRun', 'TerminalTabs',
   'ComputerAccess', 'ComputerApps', 'ComputerReadScreen', 'ComputerAction',
@@ -360,6 +360,7 @@ const NAME_ALIASES = {
   computer: 'BrowserAction', browseraction: 'BrowserAction', click: 'BrowserAction', screenshot: 'BrowserAction', takescreenshot: 'BrowserAction',
   forminput: 'BrowserFormInput', fillform: 'BrowserFormInput', fillfield: 'BrowserFormInput',
   getpagetext: 'BrowserPageText', pagetext: 'BrowserPageText',
+  browserlisten: 'BrowserListen', listen: 'BrowserListen', listentovideo: 'BrowserListen', watchvideo: 'BrowserListen', transcribevideo: 'BrowserListen', transcribe: 'BrowserListen', videotranscript: 'BrowserListen',
   javascripttool: 'BrowserJavascript', javascriptexec: 'BrowserJavascript', evaluatejavascript: 'BrowserJavascript', runjavascript: 'BrowserJavascript',
   readconsolemessages: 'BrowserConsole', consolemessages: 'BrowserConsole', browserconsole: 'BrowserConsole',
   readnetworkrequests: 'BrowserNetwork', networkrequests: 'BrowserNetwork',

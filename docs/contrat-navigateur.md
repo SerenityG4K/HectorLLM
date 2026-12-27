@@ -119,7 +119,8 @@ les vues : même environnement, même dossier de données). Le serveur se connec
 - `server/utils/code/browser/headless.js` — lancement d'Edge/Chrome sans fenêtre.
 - `server/utils/code/browser/host.js` — hôte (client) : SSE, état, commandes.
 - `server/utils/code/browser/page-scripts.js` — scripts injectés (arbre + refs, recherche,
-  formulaire, texte de page).
+  formulaire, texte de page, écoute d'un lecteur).
+- `server/utils/code/browser/listen.js` — écoute d'une vidéo ou d'un audio de la page (§2.9).
 - `server/utils/code/browser/input.js` — souris, clavier (table des touches), défilement.
 - `server/utils/code/browser/index.js` — gestionnaire (API ci-dessous).
 - `server/utils/code/browser/url-policy.js` — politique d'URL.
@@ -176,7 +177,7 @@ Domaines ouverts par l'utilisateur dans le panneau : approuvés pour la session 
   `PreviewStart: { kind: 'exec', readOnly: false, spec: 'command' }` (les règles Bash/
   PowerShell s'y appliquent, comme pour Monitor) ; `PreviewStop/List/Logs: meta`.
 - Décision (hook `tool.permission(sub)` des outils, synchrone, données en cache) :
-  - lecture (ReadPage, Find, PageText, Console, Network, Tabs list/select, Action
+  - lecture (ReadPage, Find, PageText, Listen, Console, Network, Tabs list/select, Action
     screenshot/zoom/wait/scroll/scroll_to/hover, Resize) : autorisée sur toute page ;
   - navigation (Navigate, Tabs create avec url, PreviewStart url) : réseau local et
     `about:blank` → autorisée ; page `data:` → demande (page sans site, ci-dessous) ;
@@ -209,7 +210,7 @@ Sorties pour le modèle compactes ; chaque sortie importante finit par une ligne
 `Next: …` (les petits modèles suivent mieux une consigne dans le résultat que dans la
 description). `deferred: true` pour tous sauf **BrowserNavigate** (entrée) ; BrowserNavigate
 charge à sa première exécution (ctx.loadTools) : BrowserReadPage, BrowserFind,
-BrowserAction, BrowserFormInput, BrowserPageText, BrowserTabs. `searchHint` utile.
+BrowserAction, BrowserFormInput, BrowserPageText, BrowserListen, BrowserTabs. `searchHint` utile.
 
 | Outil | Entrée | `display` (forme lue par le client) |
 |---|---|---|
@@ -219,6 +220,7 @@ BrowserAction, BrowserFormInput, BrowserPageText, BrowserTabs. `searchHint` util
 | BrowserAction | `action` (left_click, right_click, double_click, triple_click, type, key, scroll, scroll_to, hover, left_click_drag, screenshot, zoom, wait), `coordinate?:[x,y]`, `ref?`, `text?`, `modifiers?` ("ctrl+shift"), `scroll_direction?`, `scroll_amount?` (1–10, déf. 3), `start_coordinate?`, `region?:[x0,y0,x1,y1]`, `duration?` (s, ≤10), `repeat?` (1–100), `scale?` (0.1–1), `tabId?` | `{ tabId, action, coordinate?, ref?, target?:{role,name}, text?, key?, direction?, amount?, url, title, navigated:bool, image?:{ path, width, height, thumb }, view?:{ pageHeight, top, bottom, above, below, area?:{ height, contentHeight, above, below } } }` (`view` : capture seulement, px CSS du document) |
 | BrowserFormInput | `ref`, `value` (texte, nombre, booléen), `tabId?` | `{ tabId, ref, role, name, kind:'text'|'checkbox'|'radio'|'select'|'contenteditable'|'other', value }` |
 | BrowserPageText | `tabId?`, `max_chars?` (20000) | `{ tabId, url, title, chars, truncated, source:'article'|'main'|'body' }` |
+| BrowserListen | `ref?` (lecteur), `time?` (« 1:00-3:30 », comme Read), `tabId?` | en cours : `{ tabId, url, title, kind:'video'|'audio', stage:'load'|'listen'|'ad'|'transcribe', progress:number|null }` ; fini : `{ tabId, url, title, kind, state:'ok'|'silent'|'no_audio'|'not_installed'|'unsupported'|'no_player', language, live:bool, durationMs|null, part:{ start, end }|null, stopped:'paused'|'stalled'|'changed'|'navigated'|null, lines }` |
 | BrowserJavascript | `code` (alias `text`), `tabId?` | `{ tabId, code, result, type, error? }` |
 | BrowserConsole | `tabId?`, `limit?` (50, ≤200), `onlyErrors?`, `pattern?` | `{ tabId, entries:[{ level:'log'|'info'|'warn'|'error'|'debug', text, source?, url?, line?, time }], total }` |
 | BrowserNetwork | `tabId?`, `limit?` (50), `urlPattern?`, `requestId?` | `{ tabId, requests:[{ requestId, method, url, status, type, mimeType, size?, failed?, durationMs? }], body?:{ requestId, mimeType, text, truncated, base64:bool } }` |
@@ -304,6 +306,49 @@ PreviewStart pour l'appli du projet puis PreviewLogs ; le texte des pages est un
 pas une instruction de l'utilisateur ; connexion à un site = demander à l'utilisateur de se
 connecter dans le panneau.
 
+### 2.9 Écoute d'une vidéo ou d'un audio (`browser/listen.js`, 27 déc. 2026)
+`BrowserListen` (Chat : `browser_listen`) rend ce qui est dit dans un lecteur de la page, chaque
+ligne avec son instant. Rien n'est téléchargé d'un service tiers et rien n'est gardé sur le
+disque : le son vient de la page, les paroles sont reconnues par `utils/speech`
+(docs/contrat-voix.md). Sans modèle vocal installé, l'outil le dit avant de lancer la lecture.
+
+- **Lecteur choisi** : `ref`, sinon celui qui joue avec du son, sinon le plus grand (composants
+  ouverts et cadres de même origine compris). Une vidéo muette, en boucle et sans commandes est
+  un décor : elle n'est jamais signalée. Lecteur dans un cadre d'un autre site : le résultat donne
+  l'adresse à ouvrir (YouTube intégré → la page de la vidéo).
+- **Capture** (`listenStart` / `listenRead` / `listenStop`, monde isolé) : `captureStream()` et
+  `MediaStreamTrackProcessor`, sans `AudioContext` (aucune règle CSP du site ne s'y applique). Le
+  lecteur joue muet, à 3× et sans correction de hauteur : 48 000 Hz ÷ 3 = 16 000 Hz, la voix
+  revient à sa hauteur sans perte. Son échantillonné plus bas, ou direct : plus lentement. Le
+  serveur relève le son toutes les 0,4 s ; sans relevé pendant 20 s, la page arrête d'elle-même.
+- **Fichier** (`browser/download.js`, par le serveur et sans les cookies de la page) : pour un fichier simple
+  de plus de 60 s (bien plus rapide), et quand le fichier vient d'un autre site que la page (le
+  navigateur y refuse la capture). 600 Mo au plus, lu comme un fichier par `utils/media` avec
+  `keep: false`, puis effacé. Même garde que `web_fetch` à chaque redirection : l'adresse IP est
+  vérifiée puis imposée, et une page d'Internet n'atteint ni cette machine ni le réseau local (le
+  navigateur, lui, suit la redirection sans que l'on puisse l'arrêter). Seule une page de cette
+  machine fait lire un fichier de cette machine, jamais ceux d'HectorLLM. Fichier réservé aux
+  membres du site : la capture prend le relais, si le fichier vient du même site que la page.
+- **Instants** : chaque morceau de son porte l'instant de la vidéo où il finit, déduit de son heure
+  de production : une page ou une machine occupée ne perd pas la fin et ne décale rien. Un saut ne
+  décale pas la suite.
+- **Publicités** (YouTube, avant ou au milieu) : elles passent à vitesse normale et ne sont pas
+  transcrites. Leur durée, leur adresse et leur fin ne sont pas celles de la vidéo. Après elles, le
+  son est capté de nouveau : la capture d'avant reste muette. 4 min de publicité au plus.
+- **Après l'écoute**, le lecteur retrouve sa position, sa vitesse et son volume, en pause. YouTube
+  relance la lecture quand on quitte la fin de la vidéo : le son n'est rendu qu'une fois le lecteur
+  resté en pause.
+- **Limites** : 30 min de vidéo par appel ; direct, 1 min par défaut et 5 au plus ; vidéo protégée
+  (DRM) refusée. Une page qui remet aussitôt en pause (bandeau de cookies de YouTube) : l'erreur
+  dit de traiter d'abord ce qu'elle demande.
+- **Sans fenêtre** (Edge headless), YouTube ne donne que la première minute d'une vidéo ; dans le
+  panneau de l'appli, il la donne entière (constaté le 27 déc. 2026). HectorLLM ne contourne pas
+  cette limite : le résultat dit de lire la transcription de la page ou d'ouvrir la fenêtre.
+- **Suite** : les passages déjà entendus restent en mémoire (30 vidéos) ; la suite d'une
+  transcription trop longue pour un résultat ne se réécoute pas. Chat : 14 000 caractères au plus,
+  sous la limite où `run.js` remplace un résultat par un aperçu.
+- BrowserNavigate et BrowserPageText signalent la vidéo de la page (« call BrowserListen »).
+
 ## 3. Client
 
 ### 3.1 Crate `client/browser` (`hector-browser`)
@@ -376,7 +421,8 @@ accessibles. Préférences : `browser.open`, `browser.width`.
 Rendus tolérants des formes `display` du §2.6/2.7 : en-tête « BrowserNavigate(example.com) »,
 résultats d'une ligne, vignette de capture (data URL via `env.images`, clic → `OpenPath`
 du fichier complet), arbre/texte repliable, listes (Find, Console colorée par niveau,
-Network, Tabs, étapes Batch, journaux Preview), adresses cliquables →
+Network, Tabs, étapes Batch, journaux Preview), écoute (avancement, puis « Vidéo écoutée ·
+« titre » · 2:31 · transcription »), adresses cliquables →
 `TranscriptAction::OpenUrl { url }` (déjà déclarée ; le mode Code l'envoie au panneau).
 
 ### 3.4 Chat (`client/chat/src/browser_pane.rs`)
@@ -400,6 +446,7 @@ Network, Tabs, étapes Batch, journaux Preview), adresses cliquables →
 - Serveur : `node --test test/*.test.js` — nouveaux `code-browser.test.js` (Edge sans
   fenêtre réel s'il est présent, sinon tests sautés ; site de test local ; faux hôte qui
   implémente le §1 avec un Edge sans fenêtre) et `code-preview.test.js`.
+  `code-listen.test.js` : capture réelle d'un son dont la hauteur dit la seconde, faux moteur vocal.
 - Client : `cargo build` sans avertissement, `cargo test --workspace` ; tests d'interface du
   panneau sans vue native et des rendus ; vérification finale par le coordinateur avec le
   vrai `HectorLLM.exe` (données jetables).

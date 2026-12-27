@@ -127,6 +127,12 @@ test('parakeet : phrases, guillemets, abréviations, nombres', () => {
   ])
 })
 
+test('parakeet : signe inconnu du modèle (« <unk> »), absent du texte annoncé', () => {
+  const words = [['▁180', 0, 50, true], ['<unk>', 50, 55, false], ['C', 55, 70, false], ['.', 70, 70, false], ['▁Merci', 100, 130, true], ['▁<unk>', 130, 130, true], ['.', 130, 130, false]]
+  const stderr = `Segments (1):\nSegment 0: [0 -> 200] "180C. Merci."\nTokens [7]:\n${words.map(([t, a, b, s], i) => token(i, a, b, s, t)).join('\n')}\n`
+  assert.deepEqual(parse.parseParakeet({ stderr }).segments, [{ start: 0, end: 0.7, text: '180C.' }, { start: 1, end: 1.3, text: 'Merci.' }])
+})
+
 test('parakeet : caractère coupé entre deux jetons, jetons incohérents', () => {
   const e = Buffer.from('é')
   const line = (i, start, raw) => Buffer.concat([Buffer.from(`  [${i}] id=1 frame=1 dur_idx=1 dur_val=1 p=1.0 plog=-1.0 t0=${i * 10} t1=${i * 10 + 10} word_start=${start} "`), raw, Buffer.from('"\n')])

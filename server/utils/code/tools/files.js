@@ -471,18 +471,9 @@ async function readMediaFile(abs, st, input, ctx) {
   let cutAt = null
   if (t.state === 'ok') {
     lines.push(`\nTranscript${t.language ? ` (language: ${t.language})` : ''}, each line with its time in the file:`)
-    const budget = outputBudget(ctx)
-    const head = lines.length
-    let size = lines.join('\n').length
-    for (const s of t.segments) {
-      const line = `[${clock(s.start, { pad: true })}] ${s.text}`
-      if (size + line.length + 1 > budget && lines.length > head) {
-        cutAt = s.start
-        break
-      }
-      lines.push(line)
-      size += line.length + 1
-    }
+    const said = media.transcriptLines(t.segments, outputBudget(ctx) - lines.join('\n').length)
+    lines.push(...said.lines)
+    cutAt = said.cutAt
   } else if (t.state === 'silent') lines.push(`\nNo speech was recognized in ${r.whole ? 'it' : 'this part'} (silence, music or noise).`)
   else if (t.state === 'not_installed') lines.push('\nNo transcript: speech recognition is not installed in HectorLLM, so what is said is unknown.\nNext: if you need the words, tell the user to install it in Réglages › Voix, then Read this file again.')
   else if (t.state === 'unsupported') lines.push('\nNo transcript: HectorLLM has no speech recognition for this system, so what is said is unknown.')
@@ -2348,6 +2339,7 @@ Edit.descriptionLarge = `Performs exact string replacement in a file.
 
 module.exports = {
   tools: [Read, Write, Edit, NotebookEdit],
+  outputBudget,
   // Aides réutilisables (tests, autres modules).
   catN,
   applyEdit,

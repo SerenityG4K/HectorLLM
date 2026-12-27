@@ -34,6 +34,9 @@ const squash = (s) => String(s || '').replace(/[\s▁]+/g, '')
 const SEGMENT_RE = /^\s*Segment\s+\d+:\s*\[\s*(-?\d+)\s*->\s*(-?\d+)\s*\]\s*"(.*)"\s*$/
 const TOKEN_RE = /^\s*\[\s*\d+\]\s*id=.*?\bt0=\s*(-?\d+)\s+t1=\s*(-?\d+)(?:\s+word_start=(true|false|0|1))?\s+"(.*)"\s*$/
 
+/** Jetons qui ne sont pas du texte : un signe inconnu du modèle (« ° ») sort en « <unk> », absent du texte annoncé. */
+const SPECIAL = /^▁?<(?:unk|pad|blank|s|\/s|\|[^|>]*\|)>$/
+
 /** Lignes de journal qui peuvent se mêler au texte de la sortie standard. */
 const LOG_RE = new RegExp([
   /^(?:parakeet|whisper|ggml|gguf|llama|sentencepiece)\w*\s*:/,
@@ -104,6 +107,7 @@ function parseParakeet({ stdout, stderr } = {}) {
       const text = utf8(raw)
       if (text.endsWith('\ufffd') && t !== s.tokens.at(-1)) { pending = { ...first, raw }; continue }
       pending = null
+      if (SPECIAL.test(text)) continue
       const piece = text.replace(/▁/g, ' ')
       const word = first.wordStart || /^\s/.test(piece)
       tokens.push({ start: first.start, end: Math.max(first.end, t.end), word, text: word && !/^\s/.test(piece) ? ` ${piece}` : piece })

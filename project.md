@@ -644,7 +644,7 @@ restent dans les réglages locaux et ne sont pas injectées au modèle.
 
 Les outils Browser* d'Hector Code (`utils/code/tools/browser.js`) servent aussi au Chat, sous
 les noms `browser_navigate`, `browser_read_page`, `browser_find`, `browser_action`,
-`browser_form_input`, `browser_page_text`, `browser_javascript` et `browser_tabs`. Réglage
+`browser_form_input`, `browser_page_text`, `browser_listen`, `browser_javascript` et `browser_tabs`. Réglage
 `tools.browser` (actif par défaut). Seule la navigation est chargée d'office ; à la première
 page, elle charge les autres (sauf JavaScript) par `discoverTools`.
 
@@ -668,6 +668,11 @@ page, elle charge les autres (sauf JavaScript) par `discoverTools`.
   réécrit pour le Chat. Une capture arrive comme image (`imageData`).
 - **Ce que reçoit l'interface :** la forme `display` de Code par `ctx.update({ browser })`,
   miniature de capture comprise, sans chemin du serveur.
+- **Écoute d'une vidéo ou d'un audio** (`browser_listen`, `BrowserListen` dans Code, 27 déc. 2026) :
+  le son du lecteur est capté dans la page, muet et en accéléré, ou son fichier chargé par le
+  serveur, puis reconnu sur la machine par `utils/speech`. Le modèle reçoit les paroles
+  horodatées, l'interface l'avancement. Fonctionnement et limites : `docs/contrat-navigateur.md`
+  §2.9 ; tests : `test/code-listen.test.js`.
 - **Renvoi depuis `web_fetch`** (26 déc. 2026) : `web_fetch` n'exécute pas JavaScript. Une page
   HTML vide (erreur) ou de moins de 400 caractères (`next`) donne l'appel `browser_navigate` à
   faire, comme `WebFetch` dans Code. Seulement si l'outil est appelable dans ce tour

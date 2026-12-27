@@ -38,9 +38,9 @@ test('catalogue complet : schémas valides et tous les widgets produisent des do
   assert.equal(new Set(names).size, names.length)
   // 39 outils + 3 outils de tâches planifiées (schedule_create, schedule_list, schedule_delete)
   // + 5 outils de connecteurs (connector_list, connector_add, connector_update, connector_remove, connector_connect)
-  // + 8 outils du navigateur intégré (browser_navigate, browser_read_page, browser_find, browser_action,
-  // browser_form_input, browser_page_text, browser_javascript, browser_tabs) + run_code.
-  assert.equal(names.length, 56)
+  // + 9 outils du navigateur intégré (browser_navigate, browser_read_page, browser_find, browser_action,
+  // browser_form_input, browser_page_text, browser_listen, browser_javascript, browser_tabs) + run_code.
+  assert.equal(names.length, 57)
   for (const n of ['schedule_create', 'schedule_list', 'schedule_delete', 'connector_list', 'connector_add', 'connector_update', 'connector_remove', 'connector_connect']) assert.ok(names.includes(n), n)
   const Ajv = require('ajv'); const ajv = new Ajv({ strict: false })
   for (const t of registry) ajv.compile(definition(t).function.parameters)

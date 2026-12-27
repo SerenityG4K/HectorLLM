@@ -2,17 +2,17 @@
 
 // Scripts injectés dans les pages (contrat §2.1) : arbre d'accessibilité simplifié avec
 // références stables (ref_N), recherche d'éléments, remplissage de formulaires, texte de la
-// page, cible d'un clic. Ils s'exécutent dans un MONDE ISOLÉ (Page.createIsolatedWorld) :
-// la page partage le DOM mais ne voit ni ne modifie ces objets (une page hostile ne peut pas
-// fausser l'arbre lu par le modèle). Les références vivent dans ce monde, jusqu'au prochain
-// document.
+// page, cible d'un clic, écoute d'un lecteur audio ou vidéo. Ils s'exécutent dans un MONDE ISOLÉ
+// (Page.createIsolatedWorld) : la page partage le DOM mais ne voit ni ne modifie ces objets
+// (une page hostile ne peut pas fausser l'arbre lu par le modèle). Les références vivent dans
+// ce monde, jusqu'au prochain document.
 //
 // `install` est une vraie fonction (sa syntaxe est vérifiée au chargement par Node) ; elle
 // est sérialisée telle quelle : elle ne doit utiliser AUCUNE variable extérieure.
 
 /* eslint-disable no-var */
 function install() {
-  if (window.__hectorAgent && window.__hectorAgent.version === 4) return window.__hectorAgent
+  if (window.__hectorAgent && window.__hectorAgent.version === 5) return window.__hectorAgent
 
   var MAX_NODES = 40000
   var INTERACTIVE_ROLES = {
@@ -718,9 +718,403 @@ function install() {
     return { url: location.href, title: document.title || '', readyState: document.readyState, scrollY: Math.round(window.scrollY), dpr: window.devicePixelRatio || 1, width: window.innerWidth, height: window.innerHeight }
   }
 
+  // --- Lecteurs audio et vidéo (BrowserListen, utils/code/browser/listen.js) -------------------
+
+  var SPEECH_RATE = 16000
+  var MAX_SPEED = 3
+  var listening = null
+
+  function shown(el) {
+    var r = el.getBoundingClientRect()
+    if (r.width < 2 || r.height < 2) return 0
+    var st = getComputedStyle(el)
+    return st.visibility === 'hidden' || st.display === 'none' ? 0 : r.width * r.height
+  }
+
+  /** Lecteurs du document, de ses cadres de même origine et des composants ouverts. */
+  function mediaElements(root, out, depth) {
+    var all = root.querySelectorAll('*')
+    for (var i = 0; i < all.length && i < 60000; i++) {
+      var el = all[i]
+      if (el.tagName === 'VIDEO' || el.tagName === 'AUDIO') out.push(el)
+      if (depth > 5) continue
+      if (el.shadowRoot) mediaElements(el.shadowRoot, out, depth + 1)
+      if (el.tagName === 'IFRAME' || el.tagName === 'FRAME') {
+        var doc = null
+        try { doc = el.contentDocument } catch (e) { doc = null }
+        if (doc) mediaElements(doc, out, depth + 1)
+      }
+    }
+    return out
+  }
+
+  /** Vidéo d'ambiance : muette, en boucle et sans commandes, personne n'y parle. */
+  function isBackdrop(el) {
+    return el.tagName === 'VIDEO' && el.muted && el.loop && !el.controls
+  }
+
+  function player(el) {
+    var video = el.tagName === 'VIDEO'
+    // Pendant une publicité, la durée et l'adresse sont les siennes, pas celles de la vidéo.
+    var ad = inAd(el)
+    var d = ad ? NaN : el.duration
+    var src = String(el.currentSrc || el.src || '')
+    return {
+      ref: refOf(el), kind: video ? 'video' : 'audio', name: clean(el.getAttribute('aria-label') || el.getAttribute('title') || '', 80),
+      duration: isFinite(d) && d > 0 ? d : null, live: d === Infinity, time: el.currentTime || 0,
+      playing: !el.paused && !el.ended, backdrop: isBackdrop(el), loaded: Boolean(src || el.srcObject || el.querySelector('source')),
+      src: !ad && /^https?:/i.test(src) ? src : '', width: el.videoWidth || 0, height: el.videoHeight || 0,
+    }
+  }
+
+  function rank(el) {
+    var p = player(el)
+    return (p.loaded ? 1e9 : 0) - (p.backdrop ? 5e8 : 0) + (p.playing ? 2e8 : 0) + (p.playing && !el.muted ? 1e8 : 0) + Math.min(9e7, shown(el) + (el.controls ? 1000 : 0))
+  }
+
+  /**
+   * Lecteurs de la page, le plus probable d'abord (celui qui joue, sinon le plus grand), et les
+   * cadres d'un autre site assez grands pour en contenir un. `ref` : ce lecteur-là seulement.
+   */
+  function media(ref) {
+    var list
+    if (ref) {
+      var el = resolve(ref)
+      if (el.tagName !== 'VIDEO' && el.tagName !== 'AUDIO') el = mediaElements(el, [], 0)[0] || null
+      list = el ? [el] : []
+    } else {
+      list = mediaElements(document, [], 0).map(function (e) { return { el: e, rank: rank(e) } })
+        .sort(function (a, b) { return b.rank - a.rank }).map(function (e) { return e.el })
+    }
+    var frames = []
+    var all = document.querySelectorAll('iframe[src]')
+    for (var i = 0; i < all.length && frames.length < 5; i++) {
+      var r = all[i].getBoundingClientRect()
+      var doc = null
+      try { doc = all[i].contentDocument } catch (e) { doc = null }
+      if (!doc && r.width >= 200 && r.height >= 60 && /^https?:/i.test(all[i].src)) frames.push({ url: all[i].src, title: clean(all[i].title, 80), width: Math.round(r.width), height: Math.round(r.height) })
+    }
+    return { players: list.slice(0, 8).map(player), total: list.length, frames: frames, url: location.href, title: document.title || '' }
+  }
+
+  /** Publicité en cours dans le lecteur (YouTube) : elle passe normalement, sans être transcrite. */
+  function inAd(el) {
+    return Boolean(el.closest && el.closest('.ad-showing, .ad-interrupting'))
+  }
+
+  function pause(ms) {
+    return new Promise(function (r) { setTimeout(r, ms) })
+  }
+
+  function stopWith(code, message) {
+    var e = new Error(message || code)
+    e.code = code
+    return e
+  }
+
+  /** Attend `test()`, au plus `ms` ; faux au-delà. */
+  async function until(s, test, ms) {
+    var limit = performance.now() + ms
+    while (!test()) {
+      if (s.stop || performance.now() > limit) return false
+      await pause(60)
+    }
+    return true
+  }
+
+  /**
+   * Écoute d'un lecteur : son capté dans la page (captureStream), lecteur muet. Un lecteur joue
+   * jusqu'à 3 fois plus vite sans corriger la hauteur du son : relus à la fréquence d'origine,
+   * les échantillons redonnent la voix telle qu'elle est, sans perte pour la reconnaissance
+   * (48 000 Hz ÷ 3 = 16 000 Hz). Le direct s'écoute à vitesse normale.
+   * o : { ref, start, end, span } en secondes ; `span` : durée d'écoute d'un direct.
+   */
+  function listenStart(o) {
+    if (listening && !listening.done) throw new Error('This tab is already being listened to: wait for that call to finish.')
+    var el = resolve(o.ref)
+    var s = {
+      el: el, start: o.start || 0, end: o.end == null ? Infinity : o.end, span: o.span || 60, state: 'starting', code: null, error: null, reason: null,
+      out: [], stop: null, done: false, live: false, duration: null, origin: null, heard: false, last: 0, fresh: false, resume: 0, ended: false, readAt: performance.now(), before: null,
+    }
+    listening = s
+    s.stopped = new Promise(function (r) { s.halt = function (why) { if (!s.stop) { s.stop = why; r() } } })
+    listenRun(s).catch(function (e) { s.code = e.code || 'failed'; s.error = String((e && e.message) || e) })
+      .then(function () { return listenRestore(s) })
+      .then(function () { s.done = true; s.state = s.code ? 'error' : 'done'; s.reason = s.stop })
+    return player(el)
+  }
+
+  async function listenRun(s) {
+    var el = s.el
+    if (typeof el.captureStream !== 'function' || typeof MediaStreamTrackProcessor !== 'function') throw stopWith('unsupported')
+    if (el.mediaKeys) throw stopWith('protected')
+    s.before = { muted: el.muted, rate: el.playbackRate, pitch: el.preservesPitch, time: el.currentTime, loop: el.loop, ad: inAd(el) }
+    el.muted = true
+    // En boucle (vidéos courtes), un lecteur n'annonce jamais sa fin.
+    el.loop = false
+    // `play` charge aussi un lecteur qui attendait un clic (preload="none").
+    var refused = null
+    el.play().catch(function (e) { if (e.name !== 'AbortError') refused = e })
+    if (!await until(s, function () { return refused || el.error || el.readyState >= 1 }, 20000) && !s.stop) throw stopWith('not_loaded')
+    if (s.stop) return
+    if (el.error) throw stopWith('not_loaded', el.error.message)
+    if (refused && el.readyState < 1) throw stopWith('not_loaded', refused.message)
+    if (inAd(el)) {
+      s.state = 'ad'
+      if (!await until(s, function () { return !inAd(el) && el.readyState >= 1 }, 180000)) { if (s.stop) return; throw stopWith('ad') }
+    }
+    s.live = el.duration === Infinity
+    s.duration = isFinite(el.duration) ? el.duration : null
+    if (!s.live && s.duration !== null && s.start >= s.duration) throw stopWith('past_end')
+    // Déplacé avant d'avoir vraiment démarré (après une publicité surtout), le lecteur de YouTube
+    // reste bloqué : la lecture avance d'abord un peu.
+    var from = el.currentTime
+    await until(s, function () { return el.readyState >= 3 && Math.abs(el.currentTime - from) > 0.25 }, 4000)
+    if (s.stop) return
+    var stream = null
+    var release = function () { if (stream) stream.getTracks().forEach(function (t) { try { t.stop() } catch (e) { /* déjà arrêtée */ } }) }
+    var take = function () {
+      release()
+      s.fresh = false
+      try { stream = el.captureStream() } catch (e) { throw stopWith(e.name === 'SecurityError' ? 'other_site' : e.name === 'NotSupportedError' ? 'protected' : 'failed', e.message) }
+    }
+    take()
+    s.speed = s.live ? 1 : MAX_SPEED
+    s.origin = s.live ? el.currentTime : s.start
+    listenSpeed(s)
+    if (el.paused) await el.play().catch(function (e) { if (e.name !== 'AbortError') throw stopWith('not_loaded', e.message) })
+    s.state = 'listening'
+    // Fin de la vidéo, pas d'une publicité : la page change parfois de source avant nous.
+    var ended = function () { if (over(s) || (s.duration !== null && s.last >= s.duration - 3)) s.ended = true }
+    el.addEventListener('ended', ended)
+    try {
+      while (!s.stop) {
+        var track = null
+        var has = function () { if (onBreak(s)) return true; track = stream.getAudioTracks().filter(function (t) { return t.readyState === 'live' })[0] || null; return track || s.ended || over(s) || el.paused }
+        if (!await until(s, has, 10000)) { if (s.stop) break; if (s.heard) { s.halt('stalled'); break } throw stopWith(el.readyState < 3 ? 'not_loaded' : 'no_audio') }
+        if (s.fresh) { take(); continue }
+        if (!track) {
+          if (onBreak(s) && !el.paused) { await pause(200); continue }
+          if (s.ended || over(s)) { if (!s.heard) throw stopWith('no_audio'); s.halt('ended'); break }
+          await pausedByOthers(s)
+          continue
+        }
+        if (await listenTrack(s, track) === 'again') take()
+      }
+    } finally {
+      el.removeEventListener('ended', ended)
+      release()
+    }
+  }
+
+  /**
+   * Publicité en cours ? Elle passe à vitesse normale. Après elle, la capture d'avant peut rester
+   * muette : `fresh` en demande une neuve, et `resume` fait attendre le retour à la vidéo.
+   */
+  function onBreak(s) {
+    var ad = inAd(s.el)
+    if (ad && s.state !== 'ad') { s.state = 'ad'; s.el.playbackRate = 1 }
+    if (!ad && s.state === 'ad') {
+      s.state = 'listening'
+      s.fresh = true
+      s.resume = s.heard ? performance.now() : 0
+      listenSpeed(s)
+    }
+    return ad
+  }
+
+  /** Le lecteur est à la fin de la vidéo écoutée, pas à celle d'une publicité. */
+  function over(s) {
+    return s.el.ended && !inAd(s.el) && (s.duration === null || Math.abs(s.el.duration - s.duration) <= 2)
+  }
+
+  function listenSpeed(s) {
+    try { s.el.preservesPitch = false; s.el.playbackRate = s.speed } catch (e) { s.speed = 1; s.el.playbackRate = 1 }
+  }
+
+  /**
+   * Lecteur mis en pause par la page ou par l'utilisateur : au-delà de 2 s, l'écoute s'arrête là.
+   * Avant tout son entendu, c'est la page qui réagit au retour au début : relancé une fois.
+   */
+  async function pausedByOthers(s) {
+    if (!s.heard && !s.again) {
+      s.again = true
+      await s.el.play().catch(function () {})
+      return
+    }
+    // Entre une publicité et la vidéo, le lecteur s'arrête le temps de charger la suite.
+    if (!await until(s, function () { return !s.el.paused || over(s) }, inAd(s.el) || s.state === 'ad' ? 10000 : 2000)) {
+      var emptied = s.el.readyState < 1
+      if (!s.heard) throw stopWith(emptied ? 'silent_player' : 'held')
+      s.halt(emptied ? 'stalled' : 'paused')
+    }
+  }
+
+  async function listenTrack(s, track) {
+    var el = s.el
+    var reader = new MediaStreamTrackProcessor({ track: track, maxBufferSize: 500 }).readable.getReader()
+    var next = null
+    // Retour au point demandé, le lecteur jouant déjà : mis en pause, YouTube s'arrête pour de bon.
+    // Ce qui arrive avant la fin du déplacement n'est pas retenu.
+    var skip = !s.live && !s.heard
+    var quiet = 0
+    // Page occupée : les morceaux attendent avant d'être lus, et le lecteur est déjà plus loin.
+    // Leur horodatage dit de combien ; sans cela, la fin serait perdue et les instants décalés.
+    var ahead = Infinity
+    var late = function (d) {
+      var gap = performance.now() - d.timestamp / 1000
+      ahead = Math.min(ahead, gap)
+      return gap - ahead < 6000 ? gap - ahead : 0
+    }
+    var movedAt = 0
+    var moved = function () { movedAt = performance.now() }
+    el.addEventListener('seeked', moved)
+    if (skip) el.currentTime = s.origin
+    try {
+      while (!s.stop) {
+        // Une lecture en attente est gardée : en relancer une autre perdrait son morceau.
+        next = next || reader.read()
+        var r = await Promise.race([next, s.stopped, pause(1200)])
+        if (s.stop) return
+        if (performance.now() - s.readAt > 20000) { s.halt('abandoned'); return }
+        if (!r) {
+          if (s.ended || over(s)) { s.halt('ended'); return }
+          if (onBreak(s)) { quiet = 0; continue }
+          if (s.fresh) return 'again'
+          if (el.paused) { await pausedByOthers(s); continue }
+          if (!s.live && s.heard && el.currentTime >= s.end) { s.halt('end'); return }
+          if (!el.seeking && el.readyState >= 3 && ++quiet >= 2) return 'again'
+          continue
+        }
+        next = null
+        quiet = 0
+        if (r.done) return
+        var d = r.value
+        var lag = late(d)
+        if (onBreak(s)) { d.close(); continue }
+        if (s.fresh) { d.close(); return 'again' }
+        if (skip) { d.close(); if (!el.seeking && performance.now() - lag >= movedAt) skip = false; continue }
+        // La vidéo reprend après une publicité : on attend qu'elle revienne où elle en était.
+        if (s.resume) {
+          var behind = el.currentTime < s.last - 1
+          if (el.seeking || behind) {
+            d.close()
+            if (!el.seeking && performance.now() - s.resume > 3000) { s.resume = performance.now(); el.currentTime = s.last }
+            continue
+          }
+          s.resume = 0
+        }
+        // Son échantillonné trop bas pour tripler la vitesse sans perte : on ralentit, et on reprend.
+        var best = s.live ? 1 : Math.max(1, Math.min(MAX_SPEED, Math.floor(d.sampleRate / SPEECH_RATE * 4) / 4))
+        if (d.sampleRate < 40000 && !s.heard && best < s.speed) {
+          d.close()
+          s.speed = best
+          listenSpeed(s)
+          el.currentTime = s.origin
+          skip = true
+          continue
+        }
+        // Lecteur qui remet sa propre vitesse : la nôtre est reposée, puis la sienne acceptée.
+        if (el.playbackRate !== s.speed) {
+          s.fights = (s.fights || 0) + 1
+          if (s.fights < 20) listenSpeed(s)
+          else s.speed = el.playbackRate
+        }
+        // Autre vidéo chargée dans le même lecteur : ce qui suit n'est plus ce qui était demandé.
+        // Lecteur vidé par son site après une erreur : sa durée et sa position ne valent plus rien.
+        s.foreign = s.duration !== null && !(Math.abs(el.duration - s.duration) <= 2) ? (s.foreign || 0) + 1 : 0
+        if (s.foreign) {
+          d.close()
+          if (s.foreign > 100) { s.halt('changed'); return }
+          continue
+        }
+        var rate = el.playbackRate || 1
+        hear(s, d, rate, Math.max(s.last, el.currentTime - lag / 1000 * rate))
+        if (s.live ? s.last - s.origin >= s.span : s.last >= s.end) { s.halt('end'); return }
+      }
+    } finally {
+      el.removeEventListener('seeked', moved)
+      reader.cancel().catch(function () {})
+    }
+  }
+
+  /** Échantillons mélangés en mono, 16 bits, rangés avec l'instant de la vidéo où ils finissent. */
+  function hear(s, d, rate, time) {
+    var n = d.numberOfFrames
+    var mix = new Float32Array(n)
+    var plane = new Float32Array(n)
+    for (var c = 0; c < d.numberOfChannels; c++) {
+      d.copyTo(plane, { planeIndex: c, format: 'f32-planar' })
+      for (var i = 0; i < n; i++) mix[i] += plane[i]
+    }
+    var pcm = new Int16Array(n)
+    var gain = 32767 / Math.max(1, d.numberOfChannels)
+    for (var j = 0; j < n; j++) pcm[j] = Math.max(-32768, Math.min(32767, mix[j] * gain))
+    var last = s.out[s.out.length - 1]
+    if (!last || last.sampleRate !== d.sampleRate || last.rate !== rate) {
+      last = { sampleRate: d.sampleRate, rate: rate, parts: [], time: 0 }
+      s.out.push(last)
+    }
+    last.parts.push(pcm)
+    last.time = s.last = time
+    s.heard = true
+    d.close()
+  }
+
+  /** Ce qui a été entendu depuis le dernier appel, et où en est l'écoute. */
+  function listenRead() {
+    var s = listening
+    if (!s) return { state: 'none' }
+    s.readAt = performance.now()
+    var out = s.out
+    s.out = []
+    return {
+      state: s.state, code: s.code, error: s.error, reason: s.reason, live: s.live, duration: s.duration,
+      time: s.el.currentTime, origin: s.origin,
+      chunks: out.map(function (b) {
+        var text = ''
+        b.parts.forEach(function (p) {
+          var u = new Uint8Array(p.buffer)
+          for (var i = 0; i < u.length; i += 24576) text += btoa(String.fromCharCode.apply(null, u.subarray(i, i + 24576))) + ' '
+        })
+        return { sampleRate: b.sampleRate, rate: b.rate, time: b.time, pcm: text }
+      }),
+    }
+  }
+
+  function listenStop() {
+    if (listening) listening.halt('stopped')
+    return true
+  }
+
+  /**
+   * Lecteur rendu comme il était, mais en pause. YouTube relance la lecture quand on quitte la fin
+   * de la vidéo : le son n'est rendu qu'une fois le lecteur resté en pause.
+   */
+  async function listenRestore(s) {
+    var el = s.el
+    var b = s.before
+    if (!b) return
+    try {
+      el.pause()
+      el.playbackRate = b.rate
+      el.preservesPitch = b.pitch
+      if (!s.live && s.stop !== 'changed') el.currentTime = b.ad ? s.start : b.time
+      var quiet = 0
+      for (var i = 0; i < 40 && quiet < 8; i++) {
+        await pause(60)
+        if (el.paused) quiet++
+        else { quiet = 0; el.pause() }
+      }
+      el.muted = b.muted
+      el.loop = b.loop
+    } catch (e) { /* lecteur retiré de la page */ }
+  }
+
   var agent = {
-    version: 4,
+    version: 5,
     snapshot: snapshot, find: find, target: target, at: at, focused: focused, formInput: formInput, pageText: pageText, scrollTo: scrollTo, info: info,
+    media: media, listenStart: listenStart, listenRead: listenRead, listenStop: listenStop,
   }
   Object.defineProperty(window, '__hectorAgent', { value: agent, configurable: true })
   return agent

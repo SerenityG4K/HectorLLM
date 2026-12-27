@@ -934,6 +934,27 @@ test('buildSystemPrompt : navigateur intégré dans le flux de travail (pages Ja
   assert.ok(!without.includes('# Verifying in the browser'))
 })
 
+test('buildSystemPrompt : la vidéo ou l’audio d’une page s’écoute avec BrowserListen, dans les deux versions', async () => {
+  const root = dir('browser-listen')
+  const base = { root, platform: 'linux', shellInfo: { bash: '/bin/bash', powershell: null }, model: 'm', memoryFiles: [] }
+  const tools = ['Read', 'Edit', 'Write', 'Bash', 'WebFetch', 'BrowserNavigate', 'BrowserPageText', 'BrowserListen']
+  const section = (t) => { const at = t.indexOf('\n# Browser\n'); const end = t.indexOf('\n#', at + 2); return t.slice(at, end < 0 ? undefined : end) }
+  const small = section(await prompt.buildSystemPrompt({ ...base, tools }))
+  for (const expected of [
+    '- To know what is said in a video or an audio recording on the web — a YouTube video, a podcast, a live stream, a video in an article — open its page with BrowserNavigate and listen to it with BrowserListen, which returns what is said, each line with its time.',
+    'WebFetch only gets the page around it (the title, the description, the comments) and a screenshot only shows the picture',
+    "don't guess what the video says from them, and don't tell the user you cannot watch videos.",
+    'reading it with BrowserPageText is faster for a long video; to look closer at one part, pass time (e.g. "12:00-18:00").',
+    'A recording saved on this computer is opened with Read instead.',
+  ]) assert.ok(small.includes(expected), `absent : ${expected.slice(0, 90)}`)
+  // Même marche à suivre pour un gros modèle.
+  assert.equal(section(await prompt.buildSystemPrompt({ ...base, profile: 'large', tools })), small)
+  // Sans l'outil, pas un mot de l'écoute ; sans Read, pas de renvoi vers Read.
+  const noListen = await prompt.buildSystemPrompt({ ...base, tools: tools.filter((t) => t !== 'BrowserListen') })
+  assert.ok(noListen.includes('# Browser') && !noListen.includes('BrowserListen'))
+  assert.ok(!section(await prompt.buildSystemPrompt({ ...base, tools: tools.filter((t) => t !== 'Read') })).includes('opened with Read instead'))
+})
+
 test('fin de tâche : vérifier plutôt que signaler, suite proposée, fichier présenté (essais n° 57 et 58)', async () => {
   const root = dir('finish-rules')
   const base = { root, platform: 'linux', shellInfo: { bash: '/bin/bash', powershell: null }, model: 'm', memoryFiles: [], tools: ['Read', 'Edit', 'Write', 'Bash', 'BrowserNavigate', 'SendUserFile', 'ToolSearch'] }

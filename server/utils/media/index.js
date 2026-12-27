@@ -6,10 +6,11 @@
  * extraits par `extract.js`, les paroles reconnues sur cette machine par `utils/speech`.
  *
  *   kindOf(extension)  → 'audio' | 'video' | null
- *   readMedia(file, stat, { time, maxImages, signal, onStage }) →
+ *   readMedia(file, stat, { time, maxImages, keep, signal, onStage }) →
  *     { kind, durationMs|null, hasAudio, width, height, start, end, whole, more,
  *       images: [{ timeMs, url }], imagesError, soundEnd, transcript: { state, language, segments, error } }
  *
+ * `keep: false` : rien n'est gardé en cache (média d'une page web, voir code/browser/listen.js).
  * `transcript.state` : 'ok', 'silent' (rien de reconnu), 'no_audio', 'not_installed',
  * 'unsupported' (pas de reconnaissance vocale sur ce système), 'failed'.
  * `soundEnd` : instant où le son s'arrête bien avant la fin de la partie lue (fichier abîmé ou coupé,
@@ -111,18 +112,18 @@ async function transcribe(voice, media, { start, signal, onStage }) {
   }
 }
 
-async function readMedia(file, stat, { time = null, maxImages = 0, signal, onStage } = {}) {
+async function readMedia(file, stat, { time = null, maxImages = 0, keep = true, signal, onStage } = {}) {
   const asked = time ? parseTime(time) : { start: 0, end: null }
   const { start } = asked
   const limit = start + MAX_SPAN
   const end = asked.end === null ? limit : Math.min(asked.end, limit)
-  return inTurn(() => read(file, stat, { start, end, limit, asked, maxImages, signal, onStage }))
+  return inTurn(() => read(file, stat, { start, end, limit, asked, maxImages, keep, signal, onStage }))
 }
 
-async function read(file, stat, { start, end, limit, asked, maxImages, signal, onStage }) {
+async function read(file, stat, { start, end, limit, asked, maxImages, keep, signal, onStage }) {
   signal?.throwIfAborted()
   const voice = await speechState()
-  const name = voice.missing ? null : cache.key(file, stat, voice)
+  const name = voice.missing || !keep ? null : cache.key(file, stat, voice)
   const known = name && await cache.find(name, start, end)
   const frames = kindOf(path.extname(file).slice(1).toLowerCase()) === 'video' ? maxImages : 0
 
@@ -132,7 +133,7 @@ async function read(file, stat, { start, end, limit, asked, maxImages, signal, o
       media = { ...known.info, audio: null, frames: [] }
     } else {
       onStage?.('extract')
-      media = await deps.extract({ file, dir, start, end, frames, audio: Boolean(name && !known), signal })
+      media = await deps.extract({ file, dir, start, end, frames, audio: !voice.missing && !known, signal })
     }
     const duration = media.durationMs === null ? null : media.durationMs / 1000
     if (duration !== null && start >= duration && !media.frames.length && !media.audio) {
@@ -148,7 +149,7 @@ async function read(file, stat, { start, end, limit, asked, maxImages, signal, o
     else if (!media.audio) transcript = { state: 'silent', segments: [] }
     else {
       transcript = await transcribe(voice, media, { start, signal, onStage })
-      if (transcript.state === 'ok' || transcript.state === 'silent') {
+      if (name && (transcript.state === 'ok' || transcript.state === 'silent')) {
         const { durationMs, hasAudio, hasVideo, width, height } = media
         const part = { start, end, heard, language: transcript.language || null, segments: transcript.segments }
         await cache.store(name, { durationMs, hasAudio, hasVideo, width, height }, part).catch(() => {})
@@ -172,4 +173,17 @@ async function read(file, stat, { start, end, limit, asked, maxImages, signal, o
   })
 }
 
-module.exports = { kindOf, readMedia, MAX_SPAN, _deps: deps }
+/** Lignes « [02:15] texte » d'une transcription, dans la place donnée ; `cutAt` : instant où elle s'arrête faute de place. */
+function transcriptLines(segments, room) {
+  const lines = []
+  let size = 0
+  for (const s of segments) {
+    const line = `[${clock(s.start, { pad: true })}] ${s.text}`
+    if (lines.length && size + line.length + 1 > room) return { lines, cutAt: s.start }
+    lines.push(line)
+    size += line.length + 1
+  }
+  return { lines, cutAt: null }
+}
+
+module.exports = { kindOf, readMedia, speechState, transcribe, withTempDir, transcriptLines, MAX_SPAN, _deps: deps }

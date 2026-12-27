@@ -40,12 +40,15 @@ const EXPOSED = [
   ['BrowserAction', 'browser_action', 'Action sur la page'],
   ['BrowserFormInput', 'browser_form_input', 'Saisie dans un formulaire'],
   ['BrowserPageText', 'browser_page_text', 'Texte de la page'],
+  ['BrowserListen', 'browser_listen', 'Écoute de la page'],
   ['BrowserJavascript', 'browser_javascript', 'JavaScript dans la page'],
   ['BrowserTabs', 'browser_tabs', 'Onglets du navigateur'],
 ]
 const CHAT_NAME = Object.fromEntries(EXPOSED.map(([c, n]) => [c, n]))
-const LOADED_BY_NAVIGATE = ['browser_read_page', 'browser_find', 'browser_action', 'browser_form_input', 'browser_page_text', 'browser_tabs']
+const LOADED_BY_NAVIGATE = ['browser_read_page', 'browser_find', 'browser_action', 'browser_form_input', 'browser_page_text', 'browser_listen', 'browser_tabs']
 const ACTING = new Set(['left_click', 'right_click', 'double_click', 'triple_click', 'type', 'key', 'left_click_drag'])
+/** Un résultat plus long serait rangé dans un fichier et remplacé par un aperçu (run.js). */
+const MAX_OUTPUT = 14000
 const HISTORY = /^(back|previous|prev|forward|next|reload|refresh)$/i
 
 const NO_FILES = 'The chat browser cannot open local files (file:// addresses or paths on this computer): the chat never reads the files of the machine. Ask the user to attach the file to the message instead.'
@@ -71,7 +74,7 @@ function chatText(text) {
   // Contrôle au format téléphone (BrowserResize, absent du Chat).
   s = s.replace(/Next: if this page's layout matters, also check it at phone size: BrowserResize \{"preset":"mobile"\}, then take a screenshot \(scroll down if needed\)\. /g, 'Next: ')
   s = s.replace(/Next: when you are done checking at this size, go back with BrowserResize \{"preset":"desktop"\}\. /g, 'Next: ')
-  s = s.replace(/\bBrowser(Navigate|ReadPage|Find|Action|FormInput|PageText|Javascript|Tabs)\b/g, (m) => CHAT_NAME[m] || m)
+  s = s.replace(/\bBrowser(Navigate|ReadPage|Find|Action|FormInput|PageText|Listen|Javascript|Tabs)\b/g, (m) => CHAT_NAME[m] || m)
   return s
 }
 
@@ -181,7 +184,9 @@ function chatTool(codeName, name, label) {
       const B = manager()
       // Action accordée sur ce domaine : accordée pour la suite de la discussion.
       if (ctx.approval?.kind === 'browser' && ctx.approval.domain) B.approveDomain(key, ctx.approval.domain)
-      const res = await tool().execute(args, { sessionId: key, signal: ctx.signal, settings: ctx.settings })
+      // Écoute d'une vidéo : son avancement, et une transcription qui tient dans un résultat du Chat (run.js).
+      const progress = (p) => ctx.update?.({ browser: p.display })
+      const res = await tool().execute(args, { sessionId: key, signal: ctx.signal, settings: ctx.settings, progress, maxOutput: MAX_OUTPUT })
       const display = res?.display && typeof res.display === 'object' ? { ...res.display } : {}
       if (display.image) display.image = { width: display.image.width, height: display.image.height, thumb: display.image.thumb }
       ctx.update?.({ browser: display })

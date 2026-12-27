@@ -78,6 +78,7 @@ const TOOL_INFO = {
   BrowserAction: { kind: 'browser', readOnly: true, spec: 'domain' },
   BrowserFormInput: { kind: 'browser', readOnly: true, spec: 'domain' },
   BrowserPageText: { kind: 'browser', readOnly: true, spec: 'domain' },
+  BrowserListen: { kind: 'browser', readOnly: true, spec: 'domain' },
   BrowserJavascript: { kind: 'browser', readOnly: true, spec: 'domain' },
   BrowserConsole: { kind: 'browser', readOnly: true, spec: 'domain' },
   BrowserNetwork: { kind: 'browser', readOnly: true, spec: 'domain' },

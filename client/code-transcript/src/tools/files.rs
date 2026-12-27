@@ -204,7 +204,7 @@ fn pdf_summary(b: &ToolBlock) -> String {
 }
 
 /// Instant d'un enregistrement : 75 → « 1:15 », 3725 → « 1:02:05 ».
-fn clock(seconds: f64) -> String {
+pub(super) fn clock(seconds: f64) -> String {
     let t = (seconds.max(0.0) + 1e-6) as i64;
     let (h, m, s) = (t / 3600, (t % 3600) / 60, t % 60);
     if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m}:{s:02}") }

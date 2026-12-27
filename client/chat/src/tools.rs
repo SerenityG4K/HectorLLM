@@ -45,6 +45,20 @@ pub fn status_label(status: &str, cached: bool) -> &'static str {
     }
 }
 
+/// Avancement de `browser_listen` : l'écoute d'une longue vidéo prend plusieurs minutes.
+fn listening(event: &Value) -> Option<String> {
+    let d = event.get("browser")?;
+    let step = match d.opt_str("stage")? {
+        "load" => "Chargement…",
+        "listen" => "Écoute…",
+        "ad" => return Some("Publicité…".to_owned()),
+        "transcribe" => return Some("Transcription…".to_owned()),
+        _ => return None,
+    };
+    let done = d.get("progress").and_then(Value::as_f64).map(|p| (p.clamp(0.0, 1.0) * 100.0) as i64).filter(|p| *p > 0);
+    Some(done.map_or_else(|| step.to_owned(), |p| format!("{step} {p} %")))
+}
+
 /// Texte de l'argument principal (requête, URL, fait, cible).
 pub fn main_input(args: &Value) -> Option<&str> {
     ["query", "url", "fact", "target"].iter().find_map(|k| args.opt_str(k))
@@ -81,7 +95,7 @@ fn details(ui: &mut Ui, event: &Value, st: &str, cx: &mut Cx<'_>) {
     let mut open: bool = ui.data(|d| d.get_temp(id).unwrap_or(false));
     let width = ui.available_width();
     let label = event.opt_str("label").or_else(|| event.opt_str("name")).unwrap_or("Outil").to_owned();
-    let status_text = status_label(st, event.bool_of("cached"));
+    let status_text = listening(event).filter(|_| st == "running").unwrap_or_else(|| status_label(st, event.bool_of("cached")).to_owned());
     Frame::new().fill(*BG_ELEV).stroke(Stroke::new(1.0, BORDER)).corner_radius(RADIUS).show(ui, |ui| {
         ui.set_width(width - 2.0);
         ui.spacing_mut().item_spacing.y = 0.0;
@@ -534,6 +548,20 @@ pub fn browser_summary(event: &Value) -> Option<String> {
         "browser_read_page" => Some(format!("{} éléments lus{}", n("refs"), page.map(|p| format!(" · {p}")).unwrap_or_default())),
         "browser_find" => Some(format!("{} résultat(s) pour « {} »", n("total"), d.str_of("query"))),
         "browser_page_text" => Some(format!("{} caractères lus{}", n("chars"), page.map(|p| format!(" · {p}")).unwrap_or_default())),
+        "browser_listen" => match d.opt_str("state") {
+            Some("no_player") => Some("Aucune vidéo ni aucun audio sur cette page".to_owned()),
+            Some("not_installed") => Some("Reconnaissance vocale absente : installez-la dans Réglages › Voix".to_owned()),
+            Some(state) => {
+                let what = if d.opt_str("kind") == Some("audio") { "Audio écouté" } else { "Vidéo écoutée" };
+                let note = match state {
+                    "silent" => " · aucune parole reconnue",
+                    "no_audio" => " · sans son",
+                    _ => "",
+                };
+                Some(format!("{what}{}{note}", page.map(|p| format!(" : {p}")).unwrap_or_default()))
+            }
+            None => None,
+        },
         "browser_tabs" => Some(format!("{} onglet(s)", d.arr_of("tabs").len())),
         "browser_action" if d.get("image").is_some() => Some("Capture de la page".to_owned()),
         "browser_action" => d.opt_str("action").map(|a| format!("Action : {a}{}", d.get("target").and_then(|t| t.opt_str("name")).map(|t| format!(" sur « {t} »")).unwrap_or_default())),
@@ -776,6 +804,13 @@ mod tests {
         let click = json!({"name": "browser_action", "browser": {"action": "left_click", "target": {"role": "button", "name": "Envoyer"}}});
         assert_eq!(browser_summary(&click).as_deref(), Some("Action : left_click sur « Envoyer »"));
         assert_eq!(browser_summary(&json!({"name": "browser_find"})), None, "sans display : pas de ligne");
+        let listen = |d: Value| json!({"name": "browser_listen", "browser": d});
+        assert_eq!(browser_summary(&listen(json!({"kind": "video", "title": "Recette", "state": "ok"}))).as_deref(), Some("Vidéo écoutée : Recette"));
+        assert_eq!(browser_summary(&listen(json!({"kind": "audio", "title": "", "url": "https://example.com/", "state": "silent"}))).as_deref(), Some("Audio écouté : https://example.com/ · aucune parole reconnue"));
+        assert_eq!(browser_summary(&listen(json!({"kind": "video", "stage": "listen"}))), None);
+        assert_eq!(listening(&listen(json!({"stage": "listen", "progress": 0.456}))).as_deref(), Some("Écoute… 45 %"));
+        assert_eq!(listening(&listen(json!({"stage": "transcribe", "progress": 0.5}))).as_deref(), Some("Transcription…"));
+        assert_eq!(listening(&json!({"name": "web_search"})), None);
     }
 
     #[test]

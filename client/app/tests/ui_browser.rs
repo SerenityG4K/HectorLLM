@@ -765,6 +765,7 @@ fn browser_state() -> CodeState {
             tool("i1", "BrowserFormInput", json!({ "ref": "ref_1", "value": "Alex" }), "success", "", json!({ "tabId": "t1a2b3c4", "ref": "ref_1", "role": "textbox", "name": "Nom", "kind": "text", "value": "Alex" })),
             tool("i2", "BrowserFormInput", json!({ "ref": "ref_4", "value": true }), "success", "", json!({ "tabId": "t1a2b3c4", "ref": "ref_4", "role": "checkbox", "name": "J’accepte", "kind": "checkbox", "value": true })),
             tool("p1", "BrowserPageText", json!({}), "success", "Site de démonstration\nPage servie par le serveur de test.", json!({ "tabId": "t1a2b3c4", "url": "http://localhost:5173/", "title": "Accueil de test", "chars": 4210, "truncated": false, "source": "main" })),
+            tool("l1", "BrowserListen", json!({ "time": "0:05-0:20" }), "success", "Listened to the video.\n[00:05] Il faut 200 g de chocolat noir.", json!({ "tabId": "t1a2b3c4", "url": "http://localhost:5173/", "title": "Recette du gâteau", "kind": "video", "state": "ok", "durationMs": 37800, "part": { "start": 5, "end": 20 }, "live": false, "lines": 1 })),
             tool("j1", "BrowserJavascript", json!({ "code": "document.title" }), "success", "", json!({ "tabId": "t1a2b3c4", "code": "document.title", "result": "Accueil de test", "type": "string" })),
             tool("j2", "BrowserJavascript", json!({ "code": "submit()" }), "error", "ReferenceError: submit is not defined", json!({ "tabId": "t1a2b3c4", "code": "submit()", "result": null, "type": "error", "error": "ReferenceError: submit is not defined" })),
             tool("o1", "BrowserConsole", json!({ "onlyErrors": false }), "success", "", json!({ "tabId": "t1a2b3c4", "entries": [
@@ -821,6 +822,7 @@ fn transcript_renders_browser_and_preview_tools() {
             "BrowserAction(screenshot)",
             "BrowserTabs(create docs.rs/egui) ",
             "BrowserBatch(2 étapes)",
+            "BrowserListen(localhost:5173) 0:05–0:20",
             "PreviewStart(web)",
         ] {
             assert!(has(&h, l.trim_end()), "en-tête « {l} » absent");
@@ -842,6 +844,7 @@ fn transcript_renders_browser_and_preview_tools() {
             "Affichage : 375×812 · mobile · thème sombre",
             "Onglet ouvert : docs.rs/egui",
             "2 étapes réussies sur 2",
+            "Vidéo écoutée · « Recette du gâteau » · 0:05–0:20 sur 0:37 · transcription",
             "Arrêt à l’étape 2 sur 3",
             "Le serveur « api » n’a pas démarré",
             "1 serveur dont 1 en marche · 2 configurations",

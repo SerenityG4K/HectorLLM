@@ -38,15 +38,15 @@ after(async () => {
 const tool = (name) => registry.find((t) => t.name === name)
 const settingsWith = (tools) => ({ ...settingsModel.loadSettings(), tools: { ...settingsModel.loadSettings().tools, enabled: true, ...tools } })
 
-test('registre : huit outils browser_*, navigation chargée d’office, réglage tools.browser (actif par défaut)', () => {
+test('registre : neuf outils browser_*, navigation chargée d’office, réglage tools.browser (actif par défaut)', () => {
   const names = chatBrowser.tools.map((t) => t.name)
-  assert.deepEqual(names, ['browser_navigate', 'browser_read_page', 'browser_find', 'browser_action', 'browser_form_input', 'browser_page_text', 'browser_javascript', 'browser_tabs'])
+  assert.deepEqual(names, ['browser_navigate', 'browser_read_page', 'browser_find', 'browser_action', 'browser_form_input', 'browser_page_text', 'browser_listen', 'browser_javascript', 'browser_tabs'])
   assert.deepEqual(chatBrowser.tools.filter((t) => t.core).map((t) => t.name), ['browser_navigate'])
   assert.equal(settingsModel.loadSettings().tools.browser, true)
   assert.deepEqual(getTools(settingsWith({})).filter((t) => t.group === 'browser').map((t) => t.name), names)
   assert.equal(getTools(settingsWith({ browser: false })).filter((t) => t.group === 'browser').length, 0)
   // Régénération (lecture seule) : on lit et on navigue, on n'agit pas.
-  assert.deepEqual(getTools(settingsWith({}), { readOnly: true }).filter((t) => t.group === 'browser').map((t) => t.name), ['browser_navigate', 'browser_read_page', 'browser_find', 'browser_page_text', 'browser_tabs'])
+  assert.deepEqual(getTools(settingsWith({}), { readOnly: true }).filter((t) => t.group === 'browser').map((t) => t.name), ['browser_navigate', 'browser_read_page', 'browser_find', 'browser_page_text', 'browser_listen', 'browser_tabs'])
   validateSettings({ browser: false })
   assert.throws(() => validateSettings({ browser: 'oui' }), /browser doit être un booléen/)
   assert.match(DISCOVERY_PROMPT, /browser \(a real browser\nwith this conversation's own tabs and sign-ins/)
@@ -284,7 +284,7 @@ describe('Edge sans fenêtre : un tour du Chat dans le navigateur', { skip: NO_E
     assert.equal(events[2].browser.image.path, undefined, 'pas de chemin du serveur')
     const results = journal.filter((m) => m.role === 'tool').map((m) => JSON.parse(m.content))
     assert.match(results[0].result, /^Opened .* — "Accueil du test" \(HTTP 200\) in tab t\w+\./)
-    assert.match(results[0].result, /Browser tools now loaded: browser_read_page, browser_find, browser_action, browser_form_input, browser_page_text, browser_tabs\./)
+    assert.match(results[0].result, /Browser tools now loaded: browser_read_page, browser_find, browser_action, browser_form_input, browser_page_text, browser_listen, browser_tabs\./)
     assert.match(results[0].result, /Next: read the page with browser_read_page/)
     for (const r of results) assert.doesNotMatch(r.result, /\bBrowser[A-Z]\w+/)
     assert.equal(results[2].imageData, undefined, 'image retirée du résultat texte')

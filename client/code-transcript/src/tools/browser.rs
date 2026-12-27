@@ -1,7 +1,7 @@
 //! Navigateur intégré et serveurs de dev (contrat §2.6, §2.7 et §3.3) : BrowserNavigate,
 //! BrowserReadPage, BrowserFind, BrowserAction (captures en vignette), BrowserFormInput,
-//! BrowserPageText, BrowserJavascript, BrowserConsole, BrowserNetwork, BrowserResize,
-//! BrowserTabs, BrowserBatch (étapes imbriquées), PreviewStart/Stop/List/Logs.
+//! BrowserPageText, BrowserListen, BrowserJavascript, BrowserConsole, BrowserNetwork,
+//! BrowserResize, BrowserTabs, BrowserBatch (étapes imbriquées), PreviewStart/Stop/List/Logs.
 //!
 //! Lectures tolérantes des formes `display` du serveur (`server/utils/code/tools/browser.js`,
 //! `preview.js`) : champs absents, nuls ou ajoutés ignorés ; sans `display`, la sortie texte.
@@ -16,6 +16,7 @@ use hector_core::theme::*;
 use serde_json::{Map, Value};
 
 use super::agents::{children_box, live_children};
+use super::files::{clock, read_range_text};
 use super::*;
 use crate::TranscriptAction;
 use crate::common::*;
@@ -32,6 +33,7 @@ pub(crate) fn renderer(name: &str) -> Option<&'static Renderer> {
         "BrowserAction" => &ACTION,
         "BrowserFormInput" => &FORM_INPUT,
         "BrowserPageText" => &PAGE_TEXT,
+        "BrowserListen" => &LISTEN,
         "BrowserJavascript" => &JAVASCRIPT,
         "BrowserConsole" => &CONSOLE,
         "BrowserNetwork" => &NETWORK,
@@ -52,6 +54,7 @@ const FIND: Renderer = Renderer { arg: Some(find_arg), result: find_result, ..GE
 const ACTION: Renderer = Renderer { arg: Some(action_arg), result: action_result, ..GENERIC };
 const FORM_INPUT: Renderer = Renderer { arg: Some(form_arg), result: form_result, ..GENERIC };
 const PAGE_TEXT: Renderer = Renderer { arg: Some(page_arg), result: page_text_result, ..GENERIC };
+const LISTEN: Renderer = Renderer { arg: Some(page_arg), badge: Some(listen_range), live: Some(listen_live), result: listen_result, ..GENERIC };
 const JAVASCRIPT: Renderer = Renderer { arg: Some(js_arg), mono: true, title: Some(js_title), result: js_result, result_on_error: Some(js_failed), ..GENERIC };
 const CONSOLE: Renderer = Renderer { arg: Some(console_arg), result: console_result, ..GENERIC };
 const NETWORK: Renderer = Renderer { arg: Some(network_arg), result: network_result, ..GENERIC };
@@ -260,6 +263,81 @@ fn page_text_result(ui: &mut Ui, env: &mut Env<'_>, b: &ToolBlock, _: Status<'_>
     }
     let text = out(b).to_owned();
     result_details(ui, env, "page-text", Tone::Normal, &summary, |ui, _| output_box(ui, "browser-text", &text, OutputOpts::in_details()));
+}
+
+// ---------------------------------------------------------------------------
+// BrowserListen
+
+fn listen_range(b: &ToolBlock, _: &Env<'_>) -> Option<String> {
+    read_range_text(b)
+}
+
+/// Étape en cours : le son capté dans la page (ou son fichier chargé), puis reconnu.
+fn listen_stage(b: &ToolBlock) -> Option<String> {
+    let what = if dstr(b, "kind") == Some("audio") { "de l’audio" } else { "de la vidéo" };
+    let step = match dstr(b, "stage")? {
+        "load" => format!("Chargement {what}…"),
+        "listen" => format!("Écoute {what}…"),
+        "ad" => return Some("Publicité en cours : l’écoute attend la suite…".into()),
+        "transcribe" => "Transcription…".into(),
+        _ => return None,
+    };
+    let done = num(dget(b, "progress")).map(|p| int(p.clamp(0.0, 1.0) * 100.0)).filter(|p| *p > 0);
+    Some(done.map_or_else(|| step.clone(), |p| format!("{step} {p} %")))
+}
+
+fn listen_live(ui: &mut Ui, env: &mut Env<'_>, b: &ToolBlock, _: Status<'_>) {
+    result_line(ui, env, Tone::Muted, &[Seg::Text(listen_stage(b).unwrap_or_else(|| "En cours…".into()))]);
+}
+
+/// Résumé d'une écoute : ce qui a été entendu, le passage, ce qui en est sorti.
+fn listen_summary(d: &Map<String, Value>) -> String {
+    let state = text_of(d, "state").unwrap_or_default();
+    if state == "no_player" {
+        return "Aucune vidéo ni aucun audio sur cette page".into();
+    }
+    let heard = !matches!(state.as_str(), "not_installed" | "unsupported");
+    let what = match (truthy(d.get("live")), text_of(d, "kind").as_deref() == Some("audio"), heard) {
+        (true, _, true) => "Direct écouté",
+        (_, true, true) => "Audio écouté",
+        (_, false, true) => "Vidéo écoutée",
+        (_, true, false) => "Audio non écouté",
+        (_, false, false) => "Vidéo non écoutée",
+    };
+    let length = num(d.get("durationMs")).map(|ms| clock(ms / 1000.0));
+    let part = d.get("part").and_then(|p| num(p.get("start")).zip(num(p.get("end")))).filter(|(s, e)| heard && e > s);
+    let range = match (part, length) {
+        (Some((s, e)), Some(l)) => Some(format!("{}–{} sur {l}", clock(s), clock(e))),
+        (Some((s, e)), None) => Some(format!("{}–{}", clock(s), clock(e))),
+        (None, l) => l,
+    };
+    let speech = match state.as_str() {
+        "ok" => Some("transcription"),
+        "silent" => Some("aucune parole reconnue"),
+        "no_audio" => Some("sans son"),
+        "not_installed" => Some("reconnaissance vocale absente"),
+        "unsupported" => Some("reconnaissance vocale indisponible ici"),
+        _ => None,
+    };
+    [Some(what.to_owned()), text_of(d, "title").map(|t| quoted(&t, 90)), range, speech.map(str::to_owned), text_of(d, "stopped").map(|_| "écoute interrompue".to_owned())]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+fn listen_result(ui: &mut Ui, env: &mut Env<'_>, b: &ToolBlock, _: Status<'_>) {
+    let Some(d) = disp(b) else { return fallback(ui, env, b) };
+    let summary = listen_summary(d);
+    if text_of(d, "state").as_deref() == Some("ok") {
+        let text = out(b).to_owned();
+        result_details(ui, env, "listen", Tone::Normal, &summary, |ui, _| output_box(ui, "browser-listen", &text, OutputOpts::in_details()));
+    } else {
+        result_line(ui, env, Tone::Normal, &[Seg::Text(summary)]);
+    }
+    if text_of(d, "state").as_deref() == Some("not_installed") {
+        result_line(ui, env, Tone::Muted, &[Seg::text("Pour écouter les vidéos, installez la reconnaissance vocale dans Réglages › Voix.")]);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -914,7 +992,7 @@ mod tests {
 
     #[test]
     fn every_browser_and_preview_tool_has_a_renderer() {
-        for n in ["BrowserNavigate", "BrowserReadPage", "BrowserFind", "BrowserAction", "BrowserFormInput", "BrowserPageText", "BrowserJavascript", "BrowserConsole", "BrowserNetwork", "BrowserResize", "BrowserTabs", "BrowserBatch", "PreviewStart", "PreviewStop", "PreviewList", "PreviewLogs"] {
+        for n in ["BrowserNavigate", "BrowserReadPage", "BrowserFind", "BrowserAction", "BrowserFormInput", "BrowserPageText", "BrowserListen", "BrowserJavascript", "BrowserConsole", "BrowserNetwork", "BrowserResize", "BrowserTabs", "BrowserBatch", "PreviewStart", "PreviewStop", "PreviewList", "PreviewLogs"] {
             assert!(renderer(n).is_some(), "{n}");
         }
         assert!(renderer("WebFetch").is_none());
@@ -945,6 +1023,22 @@ mod tests {
         assert_eq!(arg_text(&TABS, &block("BrowserTabs", json!({"action":"create","url":"https://ex.org/x"}), Value::Null, "")), "create ex.org/x");
         assert_eq!(arg_text(&PREVIEW_START, &block("PreviewStart", json!({"name":"web"}), Value::Null, "")), "web");
         assert_eq!(arg_text(&JAVASCRIPT, &block("BrowserJavascript", json!({"code":"document.title\n// x"}), Value::Null, "")), "document.title");
+    }
+
+    #[test]
+    fn listening() {
+        let stage = |d: Value| listen_stage(&block("BrowserListen", json!({}), d, ""));
+        assert_eq!(stage(json!({"kind":"video","stage":"listen","progress":0.456})).as_deref(), Some("Écoute de la vidéo… 45 %"));
+        assert_eq!(stage(json!({"kind":"audio","stage":"load","progress":null})).as_deref(), Some("Chargement de l’audio…"));
+        assert_eq!(stage(json!({"kind":"video","stage":"ad"})).as_deref(), Some("Publicité en cours : l’écoute attend la suite…"));
+        assert_eq!(stage(json!({"kind":"video","state":"ok"})), None);
+        let summary = |d: Value| listen_summary(d.as_object().unwrap());
+        assert_eq!(summary(json!({"kind":"video","title":"Recette","state":"ok","durationMs":151264,"part":null})), "Vidéo écoutée · « Recette » · 2:31 · transcription");
+        assert_eq!(summary(json!({"kind":"video","title":"","state":"silent","durationMs":3725000,"part":{"start":60,"end":210.4},"stopped":"paused"})), "Vidéo écoutée · 1:00–3:30 sur 1:02:05 · aucune parole reconnue · écoute interrompue");
+        assert_eq!(summary(json!({"kind":"audio","title":"Radio","state":"ok","live":true,"durationMs":null,"part":{"start":0,"end":60}})), "Direct écouté · « Radio » · 0:00–1:00 · transcription");
+        assert_eq!(summary(json!({"kind":"audio","state":"not_installed","durationMs":35000,"part":{"start":0,"end":0}})), "Audio non écouté · 0:35 · reconnaissance vocale absente");
+        assert_eq!(summary(json!({"tabId":"t1","state":"no_player"})), "Aucune vidéo ni aucun audio sur cette page");
+        assert_eq!(listen_range(&block("BrowserListen", json!({"time":"12:30-"}), Value::Null, ""), &test_env()).as_deref(), Some("dès 12:30"));
     }
 
     #[test]

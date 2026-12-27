@@ -315,7 +315,7 @@ describe('permissions', () => {
 describe('registre et prompt', () => {
   test('outils présents par défaut, BrowserNavigate seul non différé, désactivables', () => {
     const set = registry.buildToolset({ settings: { code: {} }, toolSearch: 'always', shellInfo: { bash: null, powershell: null } })
-    for (const n of ['BrowserNavigate', 'BrowserReadPage', 'BrowserFind', 'BrowserAction', 'BrowserFormInput', 'BrowserPageText', 'BrowserJavascript', 'BrowserConsole', 'BrowserNetwork', 'BrowserResize', 'BrowserTabs', 'BrowserBatch', 'PreviewStart', 'PreviewStop', 'PreviewList', 'PreviewLogs']) {
+    for (const n of ['BrowserNavigate', 'BrowserReadPage', 'BrowserFind', 'BrowserAction', 'BrowserFormInput', 'BrowserPageText', 'BrowserListen', 'BrowserJavascript', 'BrowserConsole', 'BrowserNetwork', 'BrowserResize', 'BrowserTabs', 'BrowserBatch', 'PreviewStart', 'PreviewStop', 'PreviewList', 'PreviewLogs']) {
       assert.ok(set.byName[n], n)
     }
     const sent = set.definitions.map((d) => d.function.name)
@@ -473,7 +473,7 @@ describe('Edge sans fenêtre : outils Browser* sur un site local', { skip: NO_ED
 
   test('BrowserNavigate : ouvre la page, display du contrat, outils chargés à la première exécution', async () => {
     const loadedNames = []
-    const ctx = makeCtx({ toolset: { deferred: ['BrowserReadPage', 'BrowserFind', 'BrowserAction', 'BrowserFormInput', 'BrowserPageText', 'BrowserTabs', 'Monitor'] }, loadTools: (n) => loadedNames.push(...n) })
+    const ctx = makeCtx({ toolset: { deferred: ['BrowserReadPage', 'BrowserFind', 'BrowserAction', 'BrowserFormInput', 'BrowserPageText', 'BrowserListen', 'BrowserTabs', 'Monitor'] }, loadTools: (n) => loadedNames.push(...n) })
     const r = await run(tools.BrowserNavigate, { url: `${base}/` }, ctx)
     assert.deepEqual(Object.keys(r.display).sort(), ['action', 'backend', 'finalUrl', 'loading', 'status', 'tabId', 'title', 'url'].sort())
     assert.equal(r.display.action, 'goto')
