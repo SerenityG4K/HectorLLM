@@ -15,7 +15,7 @@ use hector_code_model::git::{Branch, Commit, FileStatus, GitFail, GitFile, GitOp
 use hector_core::theme::*;
 use hector_core::util::{plural, relative_time};
 use hector_core::widgets::{self as w, Btn, Dialog, IconBtn, Input, Tone, focus_ring, hover_wash, popup_frame, selection_shape};
-use hector_core::{icons, motion};
+use hector_core::{buddy, icons, motion};
 use serde_json::Value;
 
 use crate::paint;
@@ -163,6 +163,7 @@ impl GitPanel {
         ui.spacing_mut().item_spacing = vec2(8.0, 0.0);
         let status = repo.status.as_ref().filter(|s| s.full || !s.is_repo);
         let in_repo = status.is_some_and(|s| s.is_repo);
+        let area = ui.max_rect();
         egui::Panel::top("code-git-head").resizable(false).show_separator_line(true).frame(Frame::new().inner_margin(Margin { left: PAD as i8, right: PAD as i8, top: 10, bottom: 10 })).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 8.0;
             self.head(ui, repo, status.filter(|s| s.is_repo), acts);
@@ -173,7 +174,7 @@ impl GitPanel {
         if let Some(s) = status.filter(|s| s.is_repo && self.tab == Tab::Changes && (s.total > 0 || s.operation.is_some())) {
             egui::Panel::bottom("code-git-commit").resizable(false).show_separator_line(true).frame(Frame::new().inner_margin(Margin { left: PAD as i8, right: PAD as i8, top: 10, bottom: 12 })).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 8.0;
-                self.commit_box(ui, repo, s, v, message, acts);
+                self.commit_box(ui, repo, s, v, area, message, acts);
             });
         }
         egui::CentralPanel::no_frame().show(ui, |ui| {
@@ -464,7 +465,8 @@ impl GitPanel {
 
     // --- Commit --------------------------------------------------------------------------------
 
-    fn commit_box(&mut self, ui: &mut Ui, repo: &Repo, s: &GitStatus, v: &GitView<'_>, message: &mut String, acts: &mut Vec<Act>) {
+    #[allow(clippy::too_many_arguments)]
+    fn commit_box(&mut self, ui: &mut Ui, repo: &Repo, s: &GitStatus, v: &GitView<'_>, area: Rect, message: &mut String, acts: &mut Vec<Act>) {
         let busy = repo.busy().is_some();
         // Rebasage, report : git a déjà les messages, il ne reste qu'à reprendre.
         if let Some(op) = s.operation.as_ref().filter(|o| !o.is_merge()) {
@@ -483,7 +485,9 @@ impl GitPanel {
         let focused = ui.memory(|m| m.has_focus(id));
         let send = focused && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
         let full = ui.available_width();
-        Frame::new().fill(*INPUT_BG).stroke(Stroke::new(1.0, if focused { *ACCENT_HOVER } else { *BORDER })).corner_radius(RADIUS).inner_margin(Margin { left: 10, right: 6, top: 7, bottom: 6 }).show(ui, |ui| {
+        let buddy_id = Id::unique("code-git-buddy");
+        buddy::reserve_panel(ui, buddy_id);
+        let card = Frame::new().fill(*INPUT_BG).stroke(Stroke::new(1.0, if focused { *ACCENT_HOVER } else { *BORDER })).corner_radius(RADIUS).inner_margin(Margin { left: 10, right: 6, top: 7, bottom: 6 }).show(ui, |ui| {
             ui.set_width(full - 18.0);
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
@@ -516,6 +520,9 @@ impl GitPanel {
                 }
             });
         });
+        // Hector Buddy vient voir quand on prépare un commit ; il réfléchit avec le modèle qui rédige.
+        let mood = if writing { buddy::Mood::Thinking } else { buddy::Mood::Idle };
+        buddy::on_panel(ui, buddy_id, area, card.response.rect, focused, &buddy::Scene::of(mood));
         let all = s.staged_count == 0 && s.operation.is_none();
         let label = match (&s.operation, all) {
             (Some(_), _) => "Terminer la fusion".to_owned(),

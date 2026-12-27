@@ -1,5 +1,32 @@
 //! Appels Windows. Tout le code `unsafe` du client vit ici, derrière des fonctions sûres.
 
+/// Donne à la fenêtre l'icône de l'exécutable, dans les deux tailles que Windows demande (barre
+/// de titre, barre des tâches) à l'échelle de l'écran. Une seule grande image réduite par egui
+/// serait moins nette : les petites tailles ont leur propre dessin.
+#[cfg(windows)]
+pub fn set_window_icon(window: &impl raw_window_handle::HasWindowHandle) {
+    use raw_window_handle::RawWindowHandle;
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTCOLOR, LoadImageW, SM_CXICON, SM_CXSMICON, SendMessageW, WM_SETICON};
+    let Ok(RawWindowHandle::Win32(handle)) = window.window_handle().map(|h| h.as_raw()) else { return };
+    let hwnd = handle.hwnd.get() as windows_sys::Win32::Foundation::HWND;
+    // SAFETY : la fenêtre est vivante (son handle est emprunté pour l'appel). L'icône vient des
+    // ressources de l'exécutable sous le numéro 1 (`build.rs`) ; elle vit autant que la fenêtre,
+    // qui la garde jusqu'à la fin du processus. Absente, rien ne change.
+    unsafe {
+        let module = GetModuleHandleW(std::ptr::null());
+        let dpi = GetDpiForWindow(hwnd).max(96);
+        for (kind, metric) in [(ICON_SMALL, SM_CXSMICON), (ICON_BIG, SM_CXICON)] {
+            let side = GetSystemMetricsForDpi(metric, dpi);
+            let icon = LoadImageW(module, 1 as *const u16, IMAGE_ICON, side, side, LR_DEFAULTCOLOR);
+            if !icon.is_null() {
+                SendMessageW(hwnd, WM_SETICON, kind as usize, icon as isize);
+            }
+        }
+    }
+}
+
 /// Groupe de processus (job object) : tout ce qui y est rattaché — le serveur Node
 /// et les commandes qu'il lance pour Hector Code — se termine avec le client, même
 /// en cas de plantage.

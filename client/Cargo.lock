@@ -2235,6 +2235,7 @@ dependencies = [
  "hector-terminal",
  "image",
  "parking_lot",
+ "raw-window-handle",
  "rfd",
  "serde",
  "serde_json",

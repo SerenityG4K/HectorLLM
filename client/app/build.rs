@@ -1,4 +1,5 @@
-//! Intègre le manifeste, les métadonnées (et l'icône si présente) à l'exécutable Windows.
+//! Intègre le manifeste, les métadonnées et l'icône (Hector Buddy, dessinée par
+//! `tests/icon.rs`) à l'exécutable Windows.
 
 fn main() {
     println!("cargo:rerun-if-changed=assets/icon.ico");

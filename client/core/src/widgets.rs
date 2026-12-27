@@ -1101,6 +1101,9 @@ impl<'a> Dialog<'a> {
             if d.close {
                 close = true;
             }
+            // Hector Buddy vient se poser sur la fenêtre (trait du cadre compris).
+            let outer = d.ui.min_rect().expand(1.0);
+            crate::buddy::on_window(d.ui, Id::unique(("dialog-buddy", &title)), outer);
         });
         if closable && resp.should_close() {
             close = true;

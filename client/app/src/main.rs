@@ -117,6 +117,9 @@ fn main() -> ExitCode {
             .with_app_id("HectorLLM")
             .with_inner_size(size)
             .with_min_inner_size(hectorllm::MIN_WINDOW_SIZE);
+        // Sous Windows, l'icône vient de l'exécutable (ci-dessous) ; vide ici, sinon eframe
+        // mettrait celle d'egui.
+        viewport = viewport.with_icon(if cfg!(windows) { egui::IconData::default() } else { hectorllm::window_icon() });
         if let Some(pos) = position {
             viewport = viewport.with_position(pos).with_active(false);
         }
@@ -126,6 +129,8 @@ fn main() -> ExitCode {
             "HectorLLM",
             options,
             Box::new(move |cc| {
+                #[cfg(windows)]
+                hectorllm::platform::set_window_icon(cc);
                 let mut app = HectorApp::new(cc, ServerSource::Launch, Prefs::load(path));
                 app.set_update_result(updated);
                 Ok(Box::new(app))

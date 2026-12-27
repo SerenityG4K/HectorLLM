@@ -353,10 +353,6 @@ impl ChatMode {
         if streaming {
             self.stopped = false;
         }
-        if composer_out.hide_buddy {
-            shared.prefs.set(buddy::PREF_KEY, false);
-            shared.toast(buddy::HIDDEN_NOTE);
-        }
         if composer_out.stop {
             self.stopped = true;
             // « Stop » n'envoie pas la suite : la file revient dans la saisie.

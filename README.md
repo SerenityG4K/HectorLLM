@@ -1,3 +1,5 @@
+<img src="client/app/assets/icon.png" width="96" alt="Hector Buddy, the HectorLLM mascot">
+
 # HectorLLM
 
 A **desktop** chat interface for your **local LLMs**: a **native Rust (egui) client**
@@ -525,11 +527,13 @@ is not local (protection against DNS rebinding).
   disclosure chevrons that turn, and unfolded content that slides in with a fade.
   « Système » follows Windows' animation setting; « Réduites » (Reduced) puts
   everything straight in place.
-- **Hector Buddy**: a small creature that sits on the message box, in the Chat and in
-  Hector Code. It looks up while the model thinks, taps while it works, hops when Hector
-  waits for your answer, celebrates a finished reply and falls asleep when nothing
-  happens. Click to pet it, drag it along the box, right-click to hide it (or Réglages ›
-  Apparence). It never speaks and never calls the model.
+- **Hector Buddy**: the mascot, a small creature that follows you around the app: on the
+  message box, on the windows you open, on its own little island on the welcome screens.
+  It looks up while the model thinks, taps while it works, hops when Hector waits for your
+  answer, celebrates a finished reply and falls asleep when nothing happens. It dresses for
+  **winter** (woolly hat, snowflakes, hot chocolate) and for **summer** (straw hat,
+  sunglasses, surfing). Click to pet it, drag it along the edge, right-click to hide it;
+  outfit in Réglages › Apparence. It never speaks and never calls the model.
 - **A loaded screen stays smooth**: long conversations and long Hector Code sessions
   only draw what is near the visible area (when no screen reader is running), and at
   rest the interface no longer asks for any frame.

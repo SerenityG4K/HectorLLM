@@ -57,6 +57,8 @@ windows = { version = "0.62", features = [
 ] }
 # Macro `#[implement]` (rappels COM de Media Foundation) : déjà dans Cargo.lock.
 windows-core = "0.62"
+# Handle de la fenêtre (icône) : déjà dans Cargo.lock.
+raw-window-handle = "0.6"
 
 [dev-dependencies]
 egui_kittest.workspace = true

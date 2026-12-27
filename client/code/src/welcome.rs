@@ -1,10 +1,12 @@
 //! Accueil du mode Code sans session ouverte (`CodeEmpty` de `CodeWorkspace.jsx`) :
 //! présentation, « Ouvrir un dossier », dossiers récents, raccourcis utiles.
 //!
-//! Mouvement : la touche du logo se relève, le titre monte lettre à lettre, puis chaque
-//! bloc arrive en fondu, juste après le précédent.
+//! Mouvement : Hector Buddy grimpe sur son îlot (la touche du logo se relève quand il est
+//! masqué), le titre monte lettre à lettre, puis chaque bloc arrive en fondu, juste après le
+//! précédent.
 
 use egui::{CornerRadius, Frame, Margin, Rect, RichText, ScrollArea, Sense, Stroke, Ui, pos2, vec2};
+use hector_core::buddy;
 use hector_core::theme::*;
 use hector_core::widgets::{self, Btn};
 use hector_core::motion::{self, Entrance};
@@ -39,7 +41,10 @@ pub fn show(ui: &mut Ui, recent: &[String], has_model: bool, sessions: usize) ->
                 ui.spacing_mut().item_spacing.y = 14.0;
                 ui.vertical_centered(|ui| {
                     ui.spacing_mut().item_spacing.y = 14.0;
-                    logo(ui);
+                    // Hector Buddy sur son îlot ; la touche du logo quand il est masqué.
+                    if !buddy::hero(ui, egui::Id::unique("code-welcome-buddy"), buddy::HERO, &buddy::Scene::default()) {
+                        logo(ui);
+                    }
                     let title = motion::cascade(ui, egui::Id::unique("code-welcome-title"), "Hector Code", heavy(30.0), |i, n| ACCENT_HOVER.lerp_to_gamma(*TEXT, i as f32 / (n.max(2) - 1) as f32), 0.06);
                     title.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Heading, true, "Hector Code"));
                     stage(ui, 0, |ui| {

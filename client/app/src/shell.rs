@@ -209,8 +209,9 @@ impl HectorApp {
         // Animations : préférence locale (« Système » par défaut : suit Windows).
         motion::set_system_reduced(crate::platform::reduced_motion());
         motion::set_pref(&cc.egui_ctx, MotionPref::from_pref(prefs.str(MotionPref::PREF_KEY)));
-        // Hector Buddy, la créature de la saisie : montrée par défaut.
+        // Hector Buddy : montré par défaut, habillé selon la saison.
         buddy::set_shown(&cc.egui_ctx, prefs.bool(buddy::PREF_KEY).unwrap_or(true));
+        buddy::set_wardrobe(&cc.egui_ctx, buddy::Wardrobe::from_pref(prefs.str(buddy::Wardrobe::PREF_KEY)));
         let ctx = cc.egui_ctx.clone();
         let mut app = HectorApp {
             orch: Orchestration::new(&ctx, &prefs),
@@ -326,7 +327,11 @@ impl HectorApp {
     /// Code) se lève d'un voile du fond et se pose d'un léger zoom.
     fn render(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
-        let (screen, painted) = motion::record(ui, 1.0, |ui| self.draw(ui));
+        let (screen, painted) = motion::record(ui, 1.0, |ui| {
+            let screen = self.draw(ui);
+            buddy::front(ui);
+            screen
+        });
         let now = motion::now(&ctx);
         let since = match self.screen {
             Some((s, t)) if s == screen => t,
@@ -460,6 +465,10 @@ impl HectorApp {
             }
         }
         self.viewer.show(&ctx, shared);
+        if buddy::take_hidden(&ctx) {
+            shared.prefs.set(buddy::PREF_KEY, false);
+            shared.toast(buddy::HIDDEN_NOTE);
+        }
 
         for r in std::mem::take(&mut shared.requests) {
             match r {
@@ -750,7 +759,12 @@ impl HectorApp {
 fn splash(ui: &mut Ui, text: &str, detail: Option<&str>) {
     egui::CentralPanel::no_frame().frame(Frame::new().fill(*BG)).show(ui, |ui| {
         ui.vertical_centered(|ui| {
-            ui.add_space((ui.available_height() / 2.0 - 70.0).max(20.0));
+            let tall = if buddy::shown() { 140.0 } else { 70.0 };
+            ui.add_space((ui.available_height() / 2.0 - tall).max(20.0));
+            // Hector Buddy se met au travail pendant que le serveur démarre.
+            if buddy::hero(ui, egui::Id::unique("splash-buddy"), buddy::HERO, &buddy::Scene::of(buddy::Mood::Working)) {
+                ui.add_space(12.0);
+            }
             let brand = motion::cascade(ui, egui::Id::unique("splash-brand"), "HectorLLM", heavy(30.0), |i, n| ACCENT_HOVER.lerp_to_gamma(*TEXT, i as f32 / (n.max(2) - 1) as f32), 0.05);
             brand.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Heading, true, "HectorLLM"));
             ui.add_space(18.0);
@@ -777,8 +791,12 @@ fn failure(ui: &mut Ui, err: &StartError) -> bool {
     let mut retry = false;
     egui::CentralPanel::no_frame().frame(Frame::new().fill(*BG)).show(ui, |ui| {
         ui.vertical_centered(|ui| {
-            ui.add_space((ui.available_height() / 2.0 - 160.0).max(20.0));
+            let tall = if buddy::shown() { 230.0 } else { 160.0 };
+            ui.add_space((ui.available_height() / 2.0 - tall).max(20.0));
             ui.set_max_width(620.0);
+            if buddy::hero(ui, egui::Id::unique("failure-buddy"), buddy::HERO, &buddy::Scene::of(buddy::Mood::Sorry)) {
+                ui.add_space(10.0);
+            }
             ui.label(RichText::new("HectorLLM ne peut pas démarrer").font(strong(22.0)));
             ui.add_space(10.0);
             widgets::banner(ui, widgets::Tone::Error, &err.message, false);

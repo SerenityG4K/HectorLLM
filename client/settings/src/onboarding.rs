@@ -9,7 +9,7 @@ use egui::{Align, CornerRadius, CursorIcon, Frame, Label, Layout, Margin, RichTe
 use hector_core::task::{self, Task};
 use hector_core::theme::*;
 use hector_core::widgets::{self, Btn, Input};
-use hector_core::{ApiError, JsonExt, Shared, icons, motion};
+use hector_core::{ApiError, JsonExt, Shared, buddy, icons, motion};
 use serde_json::{Value, json};
 
 use crate::provider_form::{FormEvent, ProviderForm, Variant};
@@ -148,7 +148,12 @@ impl Onboarding {
                                 dots(ui, self.step);
                             });
                         });
-                    card_h = resp.response.rect.height();
+                    let card = resp.response.rect;
+                    card_h = card.height();
+                    // Après l'accueil, Hector Buddy suit les étapes depuis le bord de la carte.
+                    if self.step > 1 {
+                        buddy::show(ui, egui::Id::unique("onboarding-card"), buddy::Seat::card(card), &buddy::Scene::default());
+                    }
                 });
                 ui.add_space(24.0);
                 if (card_h - self.card_h).abs() > 0.5 {
@@ -161,9 +166,11 @@ impl Onboarding {
 
     fn step_welcome(&mut self, ui: &mut Ui) {
         ui.vertical_centered(|ui| {
-            let (rect, _) = ui.allocate_exact_size(vec2(64.0, 64.0), Sense::hover());
-            ui.painter().circle_filled(rect.center(), 32.0, ACCENT.gamma_multiply(0.18));
-            icons::paint_centered(ui, rect.center(), 34.0, "sparkles", ACCENT);
+            if !buddy::hero(ui, egui::Id::unique("onboarding-hero"), buddy::HERO, &buddy::Scene::default()) {
+                let (rect, _) = ui.allocate_exact_size(vec2(64.0, 64.0), Sense::hover());
+                ui.painter().circle_filled(rect.center(), 32.0, ACCENT.gamma_multiply(0.18));
+                icons::paint_centered(ui, rect.center(), 34.0, "sparkles", ACCENT);
+            }
             ui.add_space(16.0);
             title(ui, "Bienvenue dans HectorLLM", 26.0);
             ui.add_space(8.0);

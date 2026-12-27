@@ -14,7 +14,7 @@ plutôt que d'en inventer.
 
 | Crate | Rôle |
 |---|---|
-| `core` (`hector-core`) | API (`api.rs`, client HTTP maison annulable `http.rs`, SSE `sse.rs`), tâches de fond (`task.rs`), état partagé (`shared.rs`), préférences locales (`prefs.rs`, remplace `localStorage`), thème Parchment clair et sombre (`theme.rs`), mouvement (`motion.rs`), créature de la saisie (`buddy.rs`), polices (`fonts.rs`), icônes Lucide (`icons.rs`), widgets (`widgets.rs`), Markdown (`markdown.rs`), coloration (`highlight.rs`), fournisseurs (`providers.rs`), ponts système (`native.rs`), saisie vocale (`speech.rs`), mises à jour (`update.rs`, `update_card.rs`), formats français (`util.rs`) |
+| `core` (`hector-core`) | API (`api.rs`, client HTTP maison annulable `http.rs`, SSE `sse.rs`), tâches de fond (`task.rs`), état partagé (`shared.rs`), préférences locales (`prefs.rs`, remplace `localStorage`), thème Parchment clair et sombre (`theme.rs`), mouvement (`motion.rs`), Hector Buddy, la mascotte (`buddy.rs`, `buddy/`), polices (`fonts.rs`), icônes Lucide (`icons.rs`), widgets (`widgets.rs`), Markdown (`markdown.rs`), coloration (`highlight.rs`), fournisseurs (`providers.rs`), ponts système (`native.rs`), saisie vocale (`speech.rs`), mises à jour (`update.rs`, `update_card.rs`), formats français (`util.rs`) |
 | `chat` | Mode Chat (barre latérale, fil, saisie, widgets, mémoire automatique). Chaque discussion répond pour son compte : le magasin tient un flux par discussion (`live`, plusieurs à la fois) et une file par discussion (`queue`). Fichiers joints : `files.rs` envoie les octets au serveur (`POST /api/chat/uploads`, jamais un chemin : le serveur peut être sur une autre machine), `chips.rs` dessine leurs puces (saisie, bulle) ; voir `../project.md` §19 |
 | `settings` | Fenêtre des réglages (fournisseurs, confidentialité · mémoire, outils, connecteurs, voix, Code, apparence) et assistant de premier démarrage. Fenêtre Mémoire (`memory.rs`) : document, journal, agent mémoire ; « Importer une mémoire… » met à la place de l'agent l'import d'une autre mémoire (`memory_import.rs` : guide `GET /api/memory/import`, flux `POST /api/memory/import`, fichiers lus sur la machine du client, leur texte envoyé) |
 | `code-model` | Hector Code sans dessin : API `/api/code`, abonnement SSE avec reprise, réducteur des événements, formats |
@@ -348,27 +348,59 @@ fait, jamais « joli ».
   aucune forme transformée au repos) et que « Réduites » ne transforme rien ; avec
   `HECTOR_CAPTURE`, il enregistre des pellicules (`motion-*-NN.png`).
 
-## Hector Buddy (`core/src/buddy.rs`)
+## Hector Buddy (`core/src/buddy.rs`, `core/src/buddy/`)
 
-Petite créature posée sur la carte de saisie, dans le Chat et dans Hector Code. Muette, sans
-appel au modèle : ses gestes montrent ce que fait Hector.
+La mascotte : une petite créature muette, sans appel au modèle, dont les gestes montrent ce que
+fait Hector. Son dessin de base est validé par l'utilisateur : on n'y touche pas, les tenues
+s'ajoutent par-dessus.
 
-- Dans une saisie : `buddy::reserve(ui)` juste avant la carte (sa place, 23 points), puis
-  `Buddy::show(ui, carte, id, &Scene)` juste après. Vrai en retour : l'utilisateur la masque,
-  l'appelant enregistre `buddy::PREF_KEY` (`buddy`, vrai par défaut).
+**Où elle se tient.** Une seule à l'écran (`stage.rs`) : chaque endroit la demande à chaque
+image, le plus en vue l'obtient à l'image suivante (`Level` : saisie, accueil, panneau de côté où
+l'utilisateur agit, saisie où Hector attend une réponse, fenêtre, aperçu des réglages). En
+arrivant quelque part, elle grimpe de derrière le bord. Un nouvel endroit n'a rien à arbitrer :
+
+| Endroit | Appel, après avoir dessiné ce qui la porte |
+|---|---|
+| Saisie principale | `buddy::reserve(ui)` avant la carte, puis `buddy::show(ui, id, Seat::composer(carte), &Scene)` |
+| Fenêtre modale | rien : `Dialog` s'en charge (`on_window`) |
+| Accueil, écran vide | `buddy::hero(ui, id, HERO, &Scene)` : son îlot ; faux si elle est masquée, mettre autre chose |
+| Saisie d'un panneau de côté | `reserve_panel` avant la carte, `on_panel` après |
+| Témoin d'activité | `Seat::badge` : simple image, sans clic |
+
 - `Scene` : la discussion ouverte (`key`), l'humeur (`Mood`) et la fin du dernier tour (`End`).
   Le Chat la calcule dans `buddy_scene`, Hector Code dans `buddy_mood` et `buddy_end`. Un tour
-  fini se fête, un échec l'attriste ; changer de discussion ne déclenche rien.
-- Un nouveau geste : une variante d'`Act`, sa durée, son effet dans `gesture` (il part du sol et
-  y revient, un test le vérifie). Une nouvelle humeur : une variante de `Mood` et son attitude
-  dans `posture`.
+  fini se fête, un échec l'attriste ; changer de discussion ne déclenche rien. Sur une fenêtre,
+  elle suit la scène de la saisie qu'elle recouvre. `buddy::celebrate` : une bonne nouvelle qui
+  ne vient pas d'un tour (commit créé).
+- Sur une saisie, elle est dessinée en dernier dans la page (`buddy::front`, appelé par la
+  coquille) : la liste du dessus, dessinée après la saisie, passerait sinon sur son bonnet.
+- Son menu la masque : la coquille lit `buddy::take_hidden` et enregistre `buddy::PREF_KEY`
+  (`buddy`, vrai par défaut).
+
+**Saisons** (`season.rs`). Hiver de décembre à février, été de juin à août, dessin nu le reste de
+l'année ; préférence locale `buddy.season` (`auto`, `summer`, `winter`, `none`). Une tenue
+(`draw.rs`), un sommeil, un îlot et des gestes à elle, environ un geste spontané sur quatre. Les
+signes qui ont un sens (points de réflexion, « ! », « z », cœurs) ne changent pas. Un test qui
+la capture choisit sa tenue (`buddy::set_wardrobe`), sinon il dépend du jour.
+
+**Gestes** (`pose.rs`). Un nouveau : une variante d'`Act`, sa durée, son effet dans `gesture` (il
+part du sol et y revient, un test le vérifie), et sa ligne dans `PLATES` s'il est de saison. Une
+nouvelle humeur : une variante de `Mood` et son attitude dans `posture`.
+
 - Au repos, des gestes courts séparés par des attentes, puis le sommeil au bout de 45 s : plus
   aucune image demandée. Jamais de `request_repaint` sans délai.
 - Animations réduites : ses expressions, sans mouvement.
-- Fenêtre de moins de 520 points de haut : elle s'efface.
+- Fenêtre de moins de 520 points de haut : elle s'efface de la saisie.
 - C'est un décor : pas de focus clavier, donc pas d'arrêt de la touche Tab. Rôle `Image`,
   libellé `buddy::LABEL`.
-- Tests : `ui_buddy` ; avec `HECTOR_CAPTURE`, des planches agrandies de chaque humeur.
+- Tests : `ui_buddy` ; avec `HECTOR_CAPTURE`, des planches agrandies de chaque humeur, de chaque
+  geste de saison et de chaque îlot.
+
+**Icône de l'application.** Le même dessin (`buddy::portrait`), sans tenue. `tests/icon.rs` écrit
+`app/assets/icon.ico` (11 tailles ; sans la queue sous 48 points, pour que le visage reste
+lisible) et `icon.png` : après un changement de son dessin ou de l'accent,
+`cargo test -p hectorllm --test icon -- --ignored`. `build.rs` l'intègre à l'exécutable,
+`platform::set_window_icon` la donne à la fenêtre.
 
 ## Visionneuse (`core/src/media.rs`, `core/src/viewer.rs`)
 

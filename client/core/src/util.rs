@@ -133,6 +133,12 @@ pub fn clock(ms: i64) -> String {
     format!("{:02}:{:02}", dt.hour(), dt.minute())
 }
 
+/// Mois local (1 à 12) d'un instant.
+pub fn local_month(ms: i64) -> u8 {
+    let offset = time::UtcOffset::current_local_offset().unwrap_or(time::UtcOffset::UTC);
+    time::OffsetDateTime::from_unix_timestamp(ms / 1000).map_or(1, |dt| dt.to_offset(offset).month() as u8)
+}
+
 /// Coupe `text` à `max` caractères avec une ellipse.
 pub fn ellipsize(text: &str, max: usize) -> String {
     if text.chars().count() <= max {

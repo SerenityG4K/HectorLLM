@@ -9,7 +9,7 @@ use egui::{Align, CornerRadius, Frame, Id, Key, Layout, Margin, Modifiers, RichT
 use hector_code_model::format::split_reasoning;
 use hector_code_model::{Agent, SideThread};
 use hector_code_transcript::{AnswerView, TranscriptAction};
-use hector_core::icons;
+use hector_core::{buddy, icons};
 use hector_core::theme::*;
 use hector_core::widgets::{self as w, Btn, IconBtn, Tone};
 
@@ -51,6 +51,8 @@ pub struct SidePanel {
     draft: String,
     answers: AnswerView,
     want_focus: bool,
+    /// Question en cours arrêtée par l'utilisateur : sa fin ne se fête pas.
+    stopped: bool,
 }
 
 impl SidePanel {
@@ -66,6 +68,7 @@ impl SidePanel {
         let running = thread.is_some_and(SideThread::running);
         let has_any = thread.is_some_and(|t| !t.exchanges.is_empty() || t.failed.is_some());
         ui.spacing_mut().item_spacing = vec2(8.0, 0.0);
+        let area = ui.max_rect();
 
         // --- En-tête ---
         egui::Panel::top("code-side-head").resizable(false).show_separator_line(true).frame(Frame::new().inner_margin(Margin::symmetric(14, 10))).show(ui, |ui| {
@@ -95,7 +98,9 @@ impl SidePanel {
             let enter = focused && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
             let can_send = !running && !self.draft.trim().is_empty();
             let w_full = ui.available_width();
-            Frame::new().fill(*INPUT_BG).stroke(Stroke::new(1.0, if focused { *ACCENT_HOVER } else { *BORDER })).corner_radius(RADIUS).inner_margin(Margin { left: 10, right: 6, top: 6, bottom: 6 }).show(ui, |ui| {
+            let buddy_id = Id::unique("code-side-buddy");
+            buddy::reserve_panel(ui, buddy_id);
+            let card = Frame::new().fill(*INPUT_BG).stroke(Stroke::new(1.0, if focused { *ACCENT_HOVER } else { *BORDER })).corner_radius(RADIUS).inner_margin(Margin { left: 10, right: 6, top: 6, bottom: 6 }).show(ui, |ui| {
                 ui.set_width(w_full - 18.0);
                 ui.horizontal_top(|ui| {
                     let edit = egui::TextEdit::multiline(&mut self.draft)
@@ -115,6 +120,7 @@ impl SidePanel {
                         if running {
                             if IconBtn::new("stop", "Arrêter la question").size(28.0, 15.0).show(ui).clicked() {
                                 out.stop = true;
+                                self.stopped = true;
                             }
                         } else if IconBtn::new("arrow-up", "Envoyer la question").size(28.0, 15.0).enabled(can_send).show(ui).clicked() && can_send {
                             out.ask = Some(std::mem::take(&mut self.draft));
@@ -125,6 +131,8 @@ impl SidePanel {
             if enter && can_send {
                 out.ask = Some(std::mem::take(&mut self.draft));
             }
+            self.stopped &= out.ask.is_none();
+            buddy::on_panel(ui, buddy_id, area, card.response.rect, focused, &buddy_scene(thread, self.stopped));
         });
 
         // --- Échanges ---
@@ -201,6 +209,22 @@ impl SidePanel {
         });
         out
     }
+}
+
+/// Ce que Hector Buddy montre sur la saisie du panneau.
+fn buddy_scene(thread: Option<&SideThread>, stopped: bool) -> buddy::Scene<'_> {
+    use buddy::{End, Mood};
+    let mood = match thread.and_then(|t| t.live.as_ref()) {
+        Some(l) if buddy::thinks(&l.text) => Mood::Thinking,
+        Some(_) => Mood::Working,
+        None => Mood::Idle,
+    };
+    let end = match thread {
+        _ if stopped => End::Stopped,
+        Some(t) if t.failed.is_some() => End::Failed,
+        _ => End::Done,
+    };
+    buddy::Scene { key: None, mood, end }
 }
 
 /// Bulle de la question.

@@ -260,6 +260,8 @@ impl CodeMode {
         self.btw.poll();
         self.git.poll();
         for text in self.git.take_done() {
+            // Un commit créé, un envoi réussi : Hector Buddy s'en réjouit.
+            buddy::celebrate(&shared.ctx);
             shared.toast(text);
         }
         for o in self.store.take_outcomes() {
@@ -1143,10 +1145,6 @@ impl CodeMode {
         }
         if out.voice_settings {
             shared.request(Request::OpenSettings(SettingsTab::Voice));
-        }
-        if out.hide_buddy {
-            shared.prefs.set(buddy::PREF_KEY, false);
-            shared.toast(buddy::HIDDEN_NOTE);
         }
         if out.interrupt {
             self.store.interrupt();

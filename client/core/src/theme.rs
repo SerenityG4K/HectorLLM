@@ -219,6 +219,29 @@ pub const METER_WARN: Tok = tok(0xe0a44a, 0xe8b35e);
 pub const STATUS_BUSY: Tok = tok(0x857d75, 0x9a9a9a);
 pub const STATUS_DONE: Tok = tok(0x3474c2, 0x6ea8ee);
 pub const STATUS_WAIT: Tok = tok(0xc9621a, 0xf0974a);
+// --- Tenues de saison d'Hector Buddy ------------------------------------------------
+// (La créature elle-même est faite de l'accent : `ACCENT`, `ACCENT_EDGE`, `ON_ACCENT`.)
+
+/// Bonnet, écharpe, moufles et plaid, avec leur tranche.
+pub const BUDDY_WOOL: Tok = tok(0x4f7c8f, 0x6497ac);
+pub const BUDDY_WOOL_EDGE: Tok = tok(0x3a606f, 0x4a7485);
+/// Laine claire, mousse, glace.
+pub const BUDDY_CREAM: Tok = tok(0xfdf6e8, 0xf5ebd8);
+pub const BUDDY_CREAM_EDGE: Tok = tok(0xd3c2a3, 0xc2b190);
+/// Flocons et glace, lisibles sur le fond ; neige posée, avec son ombre.
+pub const BUDDY_FLAKE: Tok = tok(0x86afc8, 0xd5e7f2);
+pub const BUDDY_SNOW: Tok = tok(0xf7fbfd, 0xe6f0f6);
+pub const BUDDY_SNOW_EDGE: Tok = tok(0xa9c5d6, 0x93b1c3);
+/// Chapeau de paille, cornet, avec leur tranche.
+pub const BUDDY_STRAW: Tok = tok(0xe9c46b, 0xedcd80);
+pub const BUDDY_STRAW_EDGE: Tok = tok(0xba8f3b, 0xb58f46);
+/// Mer, ruban, rayures.
+pub const BUDDY_SEA: Tok = tok(0x3f9aa6, 0x57b3be);
+pub const BUDDY_SAND: Tok = tok(0xecd9ab, 0xdcc48d);
+pub const BUDDY_SAND_EDGE: Tok = tok(0xc9ad72, 0xa28856);
+/// Petit sapin.
+pub const BUDDY_FIR: Tok = tok(0x6f9270, 0x7ba07c);
+pub const BUDDY_FIR_EDGE: Tok = tok(0x547355, 0x5b7c5d);
 /// Séries des graphiques du chat (ChatWidget.jsx), dans l'ordre ; plus claires en
 /// sombre pour garder leur contraste.
 pub const CHART_SERIES: [Tok; 6] = [

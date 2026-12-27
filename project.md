@@ -1708,8 +1708,14 @@ dans l'application ; le plus léger est proposé par défaut (sa décision).
 Demande de l'utilisateur (27 déc. 2026) : « juste une petite créature animée, un peu comme le
 Claude Buddy ». Ses choix : posée sur la saisie, une mascotte unique, pas de bulle.
 
-- Une touche de clavier vivante, dessinée par le code avec les jetons du thème. La même dans le
-  Chat et dans Hector Code.
+Ensuite, à sa demande : elle est partout dans l'application, elle a des tenues et des animations
+d'été et d'hiver, et c'est la mascotte de l'icône. Son dessin de base, qu'il a validé, ne change
+pas.
+
+- Une touche de clavier vivante, dessinée par le code avec les jetons du thème. La même partout,
+  et une seule à la fois : elle va là où est l'utilisateur.
+- Tenue de saison selon le calendrier, ou au choix (préférence locale `buddy.season`).
+- Icône de l'application : le même dessin, sans tenue, pour qu'elle vaille toute l'année.
 - Ses gestes suivent l'état déjà connu du client : aucun appel au modèle, rien côté serveur.
 - Au repos, elle s'endort et ne demande plus aucune image : le GPU reste au modèle.
 - Clic : caresse. Glissement : déplacement. Clic droit ou Réglages › Apparence : la masquer

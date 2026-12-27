@@ -522,7 +522,7 @@ fn listen(api: Api, cancel: Cancel, out: Outbox<Msg>) {
 }
 
 /// Taille de la pastille repliée (points logiques) ; c'est aussi l'en-tête de la petite vue.
-pub const PILL_SIZE: egui::Vec2 = egui::vec2(320.0, 56.0);
+pub const PILL_SIZE: egui::Vec2 = egui::vec2(340.0, 56.0);
 /// Taille de la petite vue de la discussion.
 pub const PANEL_SIZE: egui::Vec2 = egui::vec2(360.0, 440.0);
 
@@ -571,7 +571,14 @@ pub fn pill_ui(ui: &mut egui::Ui, pill: &Pill, panel: bool, body: impl FnOnce(&m
     }
     h.add_space(2.0);
     h.with_layout(Layout::left_to_right(Align::Center), |ui| {
-        hector_core::motion::spinner(ui, 14.0, ACCENT);
+        // Hector Buddy au travail ; le témoin tournant quand il est masqué.
+        if hector_core::buddy::shown() {
+            use hector_core::buddy::{Mood, Scene, Seat, show};
+            let (spot, _) = ui.allocate_exact_size(vec2(32.0, 36.0), Sense::hover());
+            show(ui, egui::Id::unique("computer-pill-buddy"), Seat::badge(spot, 0.95), &Scene::of(Mood::Working));
+        } else {
+            hector_core::motion::spinner(ui, 14.0, ACCENT);
+        }
         ui.add_space(4.0);
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 1.0;

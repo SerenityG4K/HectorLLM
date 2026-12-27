@@ -20,7 +20,7 @@ use std::path::PathBuf;
 
 use egui::text::{CCursor, CCursorRange};
 use egui::{Align, CornerRadius, CursorIcon, Frame, Id, Key, KeyboardShortcut, Layout, Margin, Modifiers, Rect, Role, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui, Vec2, WidgetInfo, pos2, vec2};
-use hector_core::buddy::{self, Buddy};
+use hector_core::buddy;
 use hector_core::mention_picker::Picker;
 use hector_core::mentions::{self, Mention, SearchOpts};
 use hector_core::speech::{self, Dictation};
@@ -54,8 +54,6 @@ pub struct Out {
     pub push_queued: Option<String>,
     /// Ouvrir les réglages de la voix.
     pub voice_settings: bool,
-    /// Hector Buddy vient d'être masqué par son menu.
-    pub hide_buddy: bool,
 }
 
 #[derive(Default)]
@@ -80,8 +78,6 @@ pub struct Composer {
     focus: bool,
     /// Saisie vocale.
     pub dictation: Dictation,
-    /// La créature posée sur la carte.
-    buddy: Buddy,
 }
 
 struct Pending {
@@ -169,7 +165,7 @@ impl Composer {
                 buddy::reserve(ui);
                 let card = self.card(ui, disabled, streaming, attach_enabled, tools, cache, api, voice, &mut out);
                 let mood = if self.dictation.active() && scene.mood == buddy::Mood::Idle { buddy::Mood::Listening } else { scene.mood };
-                out.hide_buddy = self.buddy.show(ui, card, Id::unique("chat-buddy"), &buddy::Scene { mood, ..*scene });
+                buddy::show(ui, Id::unique("chat-buddy"), buddy::Seat::composer(card), &buddy::Scene { mood, ..*scene });
                 ui.add_space(8.0);
                 // Modèle, raisonnement et jauge de contexte.
                 footer(ui);

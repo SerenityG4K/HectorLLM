@@ -7,7 +7,7 @@
 //! (préférence locale du client, pas un réglage du serveur) s'applique aussitôt.
 
 use egui::{Align, CornerRadius, CursorIcon, Frame, Layout, Margin, Rect, Response, Role, ScrollArea, Sense, Stroke, Ui, UiBuilder, WidgetInfo, pos2, vec2};
-use hector_core::buddy;
+use hector_core::buddy::{self, Wardrobe};
 use hector_core::task::{self, Task};
 use hector_core::motion::{self, MotionPref};
 use hector_core::theme::{self, Appearance, *};
@@ -39,6 +39,8 @@ const TABS: [(SettingsTab, &str, &str); 9] = [
 /// Choix du thème (contrôle segmenté de l'onglet « Apparence »).
 /// Choix des animations (contrôle segmenté de l'onglet « Apparence »).
 const MOTIONS: [(MotionPref, &str, Option<&str>); 3] = [(MotionPref::System, "Système", None), (MotionPref::Full, "Activées", None), (MotionPref::Reduced, "Réduites", None)];
+
+const WARDROBES: [(Wardrobe, &str, Option<&str>); 4] = [(Wardrobe::Auto, "Automatique", None), (Wardrobe::Summer, "Été", None), (Wardrobe::Winter, "Hiver", None), (Wardrobe::Plain, "Aucune", None)];
 
 const APPEARANCES: [(Appearance, &str, Option<&str>); 3] =
     [(Appearance::System, "Système", None), (Appearance::Light, "Clair", None), (Appearance::Dark, "Sombre", None)];
@@ -444,11 +446,32 @@ fn appearance(ui: &mut Ui, shared: &mut Shared) {
         ui,
         &mut on,
         "Hector Buddy",
-        "Une petite créature posée sur la zone de saisie : elle réfléchit et travaille avec Hector, fait signe quand il attend votre réponse, et s’endort quand rien ne se passe. Un clic la caresse, un glissement la déplace.",
+        "Une petite créature qui vous suit d’un écran à l’autre : elle réfléchit et travaille avec Hector, fait signe quand il attend votre réponse, et s’endort quand rien ne se passe. Un clic la caresse, un glissement la déplace.",
     ) {
         shared.prefs.set(buddy::PREF_KEY, on);
         buddy::set_shown(&shared.ctx, on);
     }
+    if !on {
+        return;
+    }
+    let mut outfit = buddy::wardrobe();
+    let width = segmented_width(ui, &WARDROBES);
+    let changed = ui::setting_row(
+        ui,
+        "Tenue de saison",
+        "L’hiver, un bonnet, une écharpe et des flocons ; l’été, un chapeau de paille, des lunettes de soleil et des vagues. « Automatique » suit le calendrier : l’hiver de décembre à février, l’été de juin à août.",
+        vec2(width, 32.0),
+        true,
+        |ui| widgets::segmented(ui, &mut outfit, &WARDROBES),
+    );
+    if changed {
+        shared.prefs.set(Wardrobe::PREF_KEY, outfit.as_pref());
+        buddy::set_wardrobe(&shared.ctx, outfit);
+    }
+    Frame::new().fill(*BG).stroke(Stroke::new(1.0, BORDER)).corner_radius(RADIUS).inner_margin(Margin { left: 12, right: 12, top: 6, bottom: 10 }).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.vertical_centered(|ui| buddy::preview(ui, egui::Id::unique("settings-buddy"), buddy::HERO));
+    });
 }
 
 /// Largeur d'un contrôle segmenté (même calcul que `widgets::segmented`).

@@ -1,12 +1,14 @@
-//! Hector Buddy : une petite créature posée sur le bord de la zone de saisie, dans le Chat et
-//! dans Hector Code. Une touche de clavier vivante (la forme des boutons de l'application),
-//! avec des oreilles, une queue et des pattes.
+//! Hector Buddy : une petite créature qui vit dans l'application. Une touche de clavier vivante
+//! (la forme des boutons), avec des oreilles, une queue et des pattes. Elle se tient sur le bord
+//! de la saisie, sur les fenêtres, sur son îlot dans les accueils : là où est l'utilisateur, et
+//! à un seul endroit à la fois ([`stage`]).
 //!
 //! Elle ne parle pas et n'appelle aucun modèle : elle montre ce que fait Hector ([`Mood`]) par
 //! ses gestes. Elle lève les yeux quand il réfléchit, tapote quand il travaille, sautille quand
 //! il attend un accord, fête un tour réussi, baisse les oreilles après une erreur. Au repos,
 //! elle suit le pointeur et le curseur du regard, cligne des yeux, fait quelques pas, puis
 //! s'endort. Un clic la caresse, un glissement la déplace, un clic droit propose de la masquer.
+//! L'été et l'hiver, elle s'habille et joue d'autres gestes ([`season`]).
 //!
 //! - **Aucune animation continue au repos** : ses gestes sont finis, séparés par des attentes
 //!   (`request_repaint_after`), et cessent quand elle dort. Seul un tour en cours l'anime sans
@@ -17,16 +19,32 @@
 //!   place (pas de transformation après tessellation).
 //! - C'est un décor : elle ne prend pas le focus du clavier. Le réglage (Réglages › Apparence)
 //!   se fait, lui, au clavier.
+//!
+//! | Fichier | Rôle |
+//! |---|---|
+//! | `buddy.rs` | ce qu'elle doit savoir, où elle se tient, comment elle se conduit |
+//! | `buddy/stage.rs` | une seule à l'écran : qui l'obtient |
+//! | `buddy/season.rs` | tenue du moment et choix de l'utilisateur |
+//! | `buddy/pose.rs` | attitudes et gestes (nombres seulement) |
+//! | `buddy/draw.rs` | dessin de la créature, des tenues et des îlots |
 
-use std::f32::consts::{PI, TAU};
+mod draw;
+mod pose;
+mod season;
+mod stage;
+
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use egui::{Color32, Context, CursorIcon, Event, Id, Painter, Pos2, Rect, Role, Sense, Shape, Stroke, Ui, Vec2, WidgetInfo, pos2, vec2};
+use egui::{Context, CursorIcon, Event, Id, Painter, Pos2, Rect, Role, Sense, Ui, Vec2, WidgetInfo, pos2, vec2};
 
-use crate::motion::{self, ease, lerp};
-use crate::theme::*;
+use crate::motion;
 use crate::widgets;
+
+use draw::{HALF, ISLAND, Ink};
+use pose::{Act, Eyes, Mouth, Pose, ZZZ, gesture, posture};
+pub use season::{Season, Wardrobe, season, set_wardrobe, wardrobe};
+pub use stage::{Level, celebrate, front};
 
 // ---------------------------------------------------------------------------
 // Préférence
@@ -53,6 +71,16 @@ pub const HIDDEN_NOTE: &str = "Hector Buddy est masqué. Pour le revoir : Régla
 /// Libellé de la créature (lecteurs d'écran, tests).
 pub const LABEL: &str = "Hector Buddy";
 
+fn hidden_key() -> Id {
+    Id::unique("hector-buddy-hidden")
+}
+
+/// L'utilisateur vient-il de la masquer par son menu ? Vrai une seule fois : à la coquille
+/// d'enregistrer [`PREF_KEY`] et de dire où la retrouver ([`HIDDEN_NOTE`]).
+pub fn take_hidden(ctx: &Context) -> bool {
+    ctx.data_mut(|d| d.remove_temp::<bool>(hidden_key())).unwrap_or(false)
+}
+
 // ---------------------------------------------------------------------------
 // Ce qu'elle doit savoir
 
@@ -71,12 +99,19 @@ pub enum Mood {
     Waiting,
     /// L'utilisateur dicte.
     Listening,
+    /// Quelque chose ne marche pas (écran d'échec).
+    Sorry,
 }
 
 impl Mood {
     /// Un tour est en cours.
     fn busy(self) -> bool {
         matches!(self, Mood::Thinking | Mood::Working | Mood::Waiting)
+    }
+
+    /// Elle garde la même attitude tout du long : ses rappels cessent après un moment.
+    fn holds(self) -> bool {
+        matches!(self, Mood::Waiting | Mood::Sorry)
     }
 }
 
@@ -99,6 +134,13 @@ pub struct Scene<'a> {
     pub end: End,
 }
 
+impl Scene<'_> {
+    /// Une humeur seule, sans discussion.
+    pub fn of(mood: Mood) -> Self {
+        Scene { mood, ..Scene::default() }
+    }
+}
+
 /// Le modèle réfléchit-il encore ? Vrai si le texte est vide ou si son dernier bloc de
 /// raisonnement (`<think>`) n'est pas refermé.
 pub fn thinks(text: &str) -> bool {
@@ -110,312 +152,212 @@ pub fn thinks(text: &str) -> bool {
 }
 
 // ---------------------------------------------------------------------------
-// Gestes
+// Où elle se tient
 
-/// Un geste, joué une fois.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Act {
-    Blink,
-    /// Deux clignements : réveil, surprise.
-    Flutter,
-    /// Regard de côté (-1 à gauche, 1 à droite).
-    Glance(f32),
-    /// Quelques pas, d'une place à l'autre (distances au bord droit).
-    Stroll { from: f32, to: f32 },
-    Hop,
-    /// Une oreille frémit.
-    Twitch,
-    Wag,
-    Yawn,
-    /// Deux petits sauts : Hector attend une réponse.
-    Alert,
-    /// Un tour réussi.
-    Cheer,
-    /// Un tour en échec.
-    Droop,
-    /// Une caresse.
-    Pat,
-    /// Posée après avoir été déplacée.
-    Land,
-}
-
-/// Vitesse de marche (points par seconde).
-const PACE: f32 = 30.0;
-
-impl Act {
-    fn duration(self) -> f32 {
-        match self {
-            Act::Blink => 0.18,
-            Act::Flutter => 0.5,
-            Act::Glance(_) => 1.3,
-            Act::Stroll { from, to } => ((from - to).abs() / PACE).max(0.3),
-            Act::Hop => 0.5,
-            Act::Twitch => 0.4,
-            Act::Wag => 1.1,
-            Act::Yawn => 1.4,
-            Act::Alert => 0.9,
-            Act::Cheer => 1.7,
-            Act::Droop => 2.8,
-            Act::Pat => 1.5,
-            Act::Land => 0.3,
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Pose
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Eyes {
-    /// Ouverts, de 0 (clignement) à 1 ; au-delà, écarquillés.
-    Open(f32),
-    /// Plissés de plaisir.
-    Happy,
-    /// Endormis.
-    Closed,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Mouth {
-    Cat,
-    /// Trait court : concentrée.
-    Flat,
-    /// Ronde, de ce rayon.
-    Round(f32),
-    Sad,
-}
-
-/// Ce qui l'accompagne, à côté d'elle.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Extra {
-    None,
-    /// Trois points qui s'allument l'un après l'autre.
-    Dots(f32),
-    /// Point d'exclamation (0 → 1 : son arrivée).
-    Mark(f32),
-    /// « z » qui montent.
-    Zzz(f32),
-    Sparks(f32),
-    Hearts(f32),
-}
-
-/// Attitude à un instant donné. Les longueurs sont en points, pieds en (0, 0), y vers le bas.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Pose {
-    eyes: Eyes,
-    mouth: Mouth,
-    extra: Extra,
-    /// Direction du regard, de -1 à 1 sur chaque axe.
-    look: Vec2,
-    /// Oreilles : 1 dressées, 0 normales, -1 couchées.
-    ears: f32,
-    /// Frémissement de l'oreille droite (radians).
-    twitch: f32,
-    /// Inclinaison (radians).
-    lean: f32,
-    /// Hauteur du saut.
-    lift: f32,
-    /// Écrasement : 0 aucun, positif aplatie, négatif étirée.
-    squash: f32,
-    /// Décalage horizontal bref (secousse).
-    shake: f32,
-    /// Levée de chaque pied.
-    feet: [f32; 2],
-    /// Pattes avant posées sur le bord (levée de chacune), quand elle tapote.
-    paws: Option<[f32; 2]>,
-    /// Balancement de la queue (-1 à 1).
-    tail: f32,
-}
-
-impl Default for Pose {
-    fn default() -> Self {
-        Pose {
-            eyes: Eyes::Open(1.0),
-            mouth: Mouth::Cat,
-            extra: Extra::None,
-            look: Vec2::ZERO,
-            ears: 0.0,
-            twitch: 0.0,
-            lean: 0.0,
-            lift: 0.0,
-            squash: 0.0,
-            shake: 0.0,
-            feet: [0.0; 2],
-            paws: None,
-            tail: 0.0,
-        }
-    }
-}
-
-/// Arc de saut : 0 au départ et à l'arrivée, 1 au sommet.
-fn arc(t: f32) -> f32 {
-    let t = t.clamp(0.0, 1.0);
-    4.0 * t * (1.0 - t)
-}
-
-/// Un saut : élan, vol, réception. `t` de 0 à 1. Renvoie (hauteur, écrasement).
-fn jump(t: f32, height: f32) -> (f32, f32) {
-    let t = t.clamp(0.0, 1.0);
-    if t < 0.2 {
-        (0.0, 0.16 * (t / 0.2 * PI).sin())
-    } else if t < 0.8 {
-        let u = (t - 0.2) / 0.6;
-        (height * arc(u), -0.08 * arc(u))
-    } else {
-        (0.0, 0.14 * ((t - 0.8) / 0.2 * PI).sin())
-    }
-}
-
-/// Ouverture des yeux pendant un clignement (1 → 0 → 1).
-fn blink(t: f32) -> f32 {
-    (2.0 * t.clamp(0.0, 1.0) - 1.0).abs()
-}
-
-/// Attitude de fond d'une humeur au temps `time` (secondes). `asleep` : depuis combien de temps
-/// elle dort. `still` : animations réduites, rien ne dépend du temps.
-fn posture(mood: Mood, asleep: Option<f32>, time: f64, since: f32, still: bool) -> Pose {
-    let wave = |period: f64| if still { 0.0 } else { (time / period * std::f64::consts::TAU).sin() as f32 };
-    if let Some(t) = asleep {
-        // Les « z » montent le temps qu'elle s'endorme, puis restent en suspens.
-        let drift = if still { ZZZ } else { t.min(ZZZ) };
-        return Pose { eyes: Eyes::Closed, mouth: Mouth::Round(0.9), extra: Extra::Zzz(drift), ears: -0.6, squash: 0.13, look: vec2(0.0, 0.5), ..Pose::default() };
-    }
-    match mood {
-        Mood::Idle | Mood::Off => Pose::default(),
-        Mood::Thinking => Pose {
-            mouth: Mouth::Flat,
-            extra: Extra::Dots(if still { 2.4 } else { (time / 0.4 % 4.0) as f32 }),
-            look: vec2(0.55 * wave(4.2), -0.95),
-            ears: 0.35,
-            lean: 0.05 * wave(2.6),
-            tail: 0.5 * wave(2.6),
-            ..Pose::default()
-        },
-        Mood::Working => {
-            let beat = if still { 0.0 } else { (time * 3.2 % 1.0) as f32 };
-            let tap = |phase: f32| if still { 0.0 } else { arc(((beat + phase) % 1.0) * 2.0) * 2.6 };
-            Pose {
-                mouth: Mouth::Flat,
-                look: vec2(0.35 * wave(1.9), 0.9),
-                ears: 0.15,
-                squash: 0.03 * wave(0.3125),
-                paws: Some([tap(0.0), tap(0.5)]),
-                tail: 0.35 * wave(1.25),
-                ..Pose::default()
-            }
-        }
-        Mood::Waiting => Pose {
-            eyes: Eyes::Open(1.22),
-            mouth: Mouth::Round(1.25),
-            extra: Extra::Mark(if still { 1.0 } else { (since / motion::ENTER).min(1.0) }),
-            ears: 1.0,
-            ..Pose::default()
-        },
-        Mood::Listening => Pose { eyes: Eyes::Open(1.08), look: vec2(-0.5, 0.75), ears: 1.0, lean: -0.09, tail: 0.3 * wave(1.8), ..Pose::default() },
-    }
-}
-
-/// Applique un geste (avancement `t`, de 0 à 1) à l'attitude de fond.
-fn gesture(mut p: Pose, act: Act, t: f32) -> Pose {
-    // Entrée et sortie en douceur des attitudes tenues.
-    let hold = (t * 6.0).min((1.0 - t) * 6.0).clamp(0.0, 1.0);
-    let secs = t * act.duration();
-    match act {
-        Act::Blink => {
-            if let Eyes::Open(o) = p.eyes {
-                p.eyes = Eyes::Open(o * blink(t));
-            }
-        }
-        Act::Flutter => {
-            if let Eyes::Open(o) = p.eyes {
-                p.eyes = Eyes::Open(o * blink((t * 2.0) % 1.0));
-            }
-            p.ears += 0.7 * hold;
-        }
-        Act::Glance(side) => {
-            p.look = p.look * (1.0 - hold) + vec2(side, -0.15) * hold;
-            p.lean += 0.04 * side * hold;
-        }
-        Act::Stroll { from, to } => {
-            let dir = (from - to).signum();
-            let step = secs * 2.6;
-            p.feet = [arc((step % 1.0) * 2.0) * 2.2, arc(((step + 0.5) % 1.0) * 2.0) * 2.2];
-            p.lift = (step * TAU).sin().abs() * 0.8 * hold;
-            p.lean += 0.05 * dir * hold;
-            p.look = vec2(dir * 0.9, 0.1) * hold;
-            p.tail = (step * PI).sin() * 0.6;
-        }
-        Act::Hop => {
-            let (lift, squash) = jump(t, 6.0);
-            p.lift += lift;
-            p.squash += squash;
-            p.ears += 0.6 * hold;
-        }
-        Act::Twitch => p.twitch = 0.32 * (t * TAU * 2.0).sin() * hold,
-        Act::Wag => p.tail = (secs * TAU * 2.2).sin() * hold,
-        Act::Yawn => {
-            p.eyes = Eyes::Closed;
-            p.mouth = Mouth::Round(0.9 + 1.7 * arc(t));
-            p.squash -= 0.07 * arc(t);
-            p.ears -= 0.6 * hold;
-        }
-        Act::Alert => {
-            let (lift, squash) = jump((t * 2.0) % 1.0, if t < 0.5 { 6.5 } else { 3.5 });
-            p.lift += lift;
-            p.squash += squash;
-        }
-        Act::Cheer => {
-            let (lift, squash) = jump((t * 3.0) % 1.0, 8.0 - 4.5 * t);
-            p = Pose { eyes: Eyes::Happy, mouth: Mouth::Cat, extra: Extra::Sparks(t), ears: 0.9, lift, squash, tail: (secs * TAU * 2.6).sin(), lean: 0.05 * (secs * TAU * 1.2).sin(), ..Pose::default() };
-        }
-        Act::Droop => {
-            let shock = (1.0 - secs / 0.45).clamp(0.0, 1.0);
-            p = Pose { eyes: Eyes::Open(0.72), mouth: Mouth::Sad, look: vec2(0.0, 0.9), ears: -hold, squash: 0.07 * hold, shake: 2.2 * shock * (secs * TAU * 9.0).sin(), ..Pose::default() };
-        }
-        Act::Pat => {
-            p = Pose { eyes: Eyes::Happy, mouth: Mouth::Cat, extra: Extra::Hearts(t), ears: -0.45 * hold, squash: 0.07 * hold * (0.6 + 0.4 * (secs * TAU * 1.6).sin()), lean: 0.05 * (secs * TAU * 0.8).sin() * hold, tail: (secs * TAU * 1.8).sin() * hold, ..Pose::default() };
-        }
-        Act::Land => p.squash += 0.2 * (t * PI).sin(),
-    }
-    p
-}
-
-// ---------------------------------------------------------------------------
-// Créature
-
-/// Hauteur réservée au-dessus de la carte de saisie. Le bout des oreilles et les sauts
+/// Hauteur réservée au-dessus d'une saisie. Le bout des oreilles, les bonnets et les sauts
 /// débordent sur la marge du dessus.
 const BAND: f32 = 23.0;
-/// Demi-largeur du corps.
-const HALF: f32 = 13.0;
-/// Place de départ : distance entre son milieu et le bord droit de la carte.
+/// Hauteur qu'il lui faut au-dessus d'un bord (bonnet compris).
+const TALL: f32 = 33.0;
+/// Place de départ : distance entre son milieu et le bout droit du bord.
 const HOME: f32 = 40.0;
-/// Distance minimale aux deux bouts de la carte (la queue comprise).
+/// Distance minimale aux deux bouts du bord (la queue comprise).
 const MARGIN: f32 = 24.0;
+/// Fenêtre trop basse pour lui laisser une place au-dessus d'une saisie.
+const MIN_HEIGHT: f32 = 520.0;
+
+/// Sa place : le bord haut d'une carte, ou un îlot à elle.
+#[derive(Clone, Copy, Debug)]
+pub struct Seat {
+    edge: Rect,
+    size: f32,
+    /// Distance de départ au bout droit, à sa taille.
+    home: f32,
+    level: Level,
+    /// Un îlot sous ses pieds : elle peut aller d'un bout à l'autre.
+    island: bool,
+    /// Simple image : ni clic ni glissement (l'endroit sert à autre chose).
+    fixed: bool,
+}
+
+impl Seat {
+    fn edge(edge: Rect, level: Level) -> Self {
+        Seat { edge, size: 1.0, home: HOME, level, island: false, fixed: false }
+    }
+
+    /// Sur la carte de la saisie principale ; elle y revient toujours.
+    pub fn composer(card: Rect) -> Self {
+        Self::edge(card, Level::Page)
+    }
+
+    /// Sur le bord haut d'une carte d'accueil.
+    pub fn card(card: Rect) -> Self {
+        Self::edge(card, Level::Hero)
+    }
+
+    /// Hors concours : montrée même s'il y en a une autre (planches des tests).
+    pub fn free(card: Rect) -> Self {
+        Self::edge(card, Level::Free)
+    }
+
+    /// Petite image posée sur le bas de `rect`, à la place d'un témoin d'activité.
+    pub fn badge(rect: Rect, size: f32) -> Self {
+        let edge = Rect::from_min_max(rect.left_bottom(), rect.right_bottom());
+        Seat { size, home: rect.width() / size / 2.0, fixed: true, ..Self::edge(edge, Level::Hero) }
+    }
+
+    /// Longueur du bord, à sa taille.
+    fn width(&self) -> f32 {
+        self.edge.width() / self.size
+    }
+
+    /// Point du bord à la distance `x` de son bout droit.
+    fn at(&self, x: f32) -> Pos2 {
+        pos2(self.edge.right() - x * self.size, self.edge.top())
+    }
+
+    /// Distances permises.
+    fn reach(&self) -> (f32, f32) {
+        if self.fixed { (self.home, self.home) } else { (MARGIN, (self.width() - MARGIN).max(MARGIN)) }
+    }
+
+    /// Bout gauche de ses promenades : la moitié droite d'une carte, tout son îlot.
+    fn far(&self) -> f32 {
+        if self.island { self.reach().1 } else { (self.width() * 0.5).max(MARGIN) }
+    }
+
+    /// Y a-t-il la place de la dessiner ?
+    fn fits(&self, ctx: &Context) -> bool {
+        let screen = ctx.content_rect();
+        match self.level {
+            Level::Page | Level::Urgent => screen.height() >= MIN_HEIGHT,
+            Level::Dialog => self.edge.top() - screen.top() >= TALL * self.size,
+            _ => true,
+        }
+    }
+}
+
+/// Réserve sa place : à appeler juste avant de dessiner la carte d'une saisie.
+pub fn reserve(ui: &mut Ui) {
+    if shown() && ui.ctx().content_rect().height() >= MIN_HEIGHT {
+        ui.add_space(BAND);
+    }
+}
+
+/// La montre à cette place si elle y est (à appeler après avoir dessiné la carte).
+pub fn show(ui: &mut Ui, id: Id, seat: Seat, scene: &Scene<'_>) {
+    let ctx = ui.ctx().clone();
+    if !shown() || !seat.fits(&ctx) {
+        return;
+    }
+    let mut level = seat.level;
+    if level == Level::Page {
+        stage::set_page(&ctx, scene);
+        if scene.mood == Mood::Waiting {
+            level = Level::Urgent;
+        }
+    }
+    if let Some(mut b) = stage::claim(&ctx, id, level) {
+        b.show(ui, &seat, id, scene);
+        stage::give_back(&ctx, id, b);
+    }
+}
+
+/// Sur le bord haut d'une fenêtre ; elle y suit ce que fait Hector en dessous.
+pub fn on_window(ui: &mut Ui, id: Id, frame: Rect) {
+    let page = stage::page(ui.ctx());
+    let mood = if page.mood.busy() { page.mood } else { Mood::Idle };
+    show(ui, id, Seat::edge(frame, Level::Dialog), &Scene { key: page.key.as_deref(), mood, end: page.end });
+}
+
+/// Sur la saisie d'un panneau de côté, quand l'utilisateur y agit : `area` est le panneau,
+/// `card` la saisie, `focused` vrai si elle a le focus.
+pub fn on_panel(ui: &mut Ui, id: Id, area: Rect, card: Rect, focused: bool, scene: &Scene<'_>) {
+    let inside = ui.input(|i| i.pointer.any_pressed().then(|| i.pointer.interact_pos()).flatten()).map(|p| area.contains(p));
+    if stage::touch_panel(ui.ctx(), id, inside, focused) {
+        show(ui, id, Seat::edge(card, Level::Panel), scene);
+    }
+}
+
+/// Lui fait de la place au-dessus de la saisie du panneau `id` tant qu'elle y est. La saisie est
+/// en bas du panneau : elle ne bouge pas, c'est la liste du dessus qui s'écarte.
+pub fn reserve_panel(ui: &mut Ui, id: Id) {
+    let here = shown() && stage::panel(ui.ctx()) == Some(id);
+    let t = motion::toward(ui.ctx(), id.with("room"), here, motion::ENTER);
+    if t > 0.0 {
+        ui.add_space(BAND * t);
+    }
+}
+
+/// Taille de la créature dans les accueils.
+pub const HERO: f32 = 2.2;
+
+/// Son îlot, `size` fois plus grand que sur une saisie, avec elle dessus. Rend faux sans rien
+/// dessiner si elle est masquée : à l'appelant de mettre autre chose.
+pub fn hero(ui: &mut Ui, id: Id, size: f32, scene: &Scene<'_>) -> bool {
+    hero_at(ui, id, size, Level::Hero, scene)
+}
+
+/// L'aperçu des réglages.
+pub fn preview(ui: &mut Ui, id: Id, size: f32) -> bool {
+    hero_at(ui, id, size, Level::Preview, &Scene::default())
+}
+
+fn hero_at(ui: &mut Ui, id: Id, size: f32, level: Level, scene: &Scene<'_>) -> bool {
+    if !shown() {
+        return false;
+    }
+    // De la pointe du parasol au bas de l'îlot.
+    let (above, below) = (43.0, 8.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(2.0 * ISLAND + 8.0, above + below) * size, Sense::hover());
+    let ground = rect.center_top() + vec2(0.0, above * size);
+    draw::island(&Ink::new(ui.painter(), ground, size), season());
+    let half = vec2(ISLAND * size, 0.0);
+    let edge = Rect::from_min_max(ground - half, ground + half);
+    show(ui, id, Seat { size, home: ISLAND, island: true, ..Seat::edge(edge, level) }, scene);
+    true
+}
+
+/// Portrait immobile, sans tenue, pieds en `at` : l'icône de l'application. `tail` : avec la
+/// queue (elle disparaît aux petites tailles).
+pub fn portrait(p: &Painter, at: Pos2, size: f32, tail: bool) {
+    draw::creature(&Ink::new(p, at, size), &Pose::default(), if tail { 1.0 } else { 0.0 }, Season::Plain);
+}
+
+/// Gestes de saison, dans l'ordre de [`plate`] (planches des tests).
+pub const PLATES: [(&str, Season); 9] = [
+    ("frisson", Season::Winter),
+    ("neige", Season::Winter),
+    ("glissade", Season::Winter),
+    ("chocolat", Season::Winter),
+    ("lunettes", Season::Summer),
+    ("ballon", Season::Summer),
+    ("surf", Season::Summer),
+    ("glace", Season::Summer),
+    ("fête", Season::Summer),
+];
+
+/// Un geste de [`PLATES`] à l'avancement `t` (planches des tests).
+pub fn plate(p: &Painter, at: Pos2, size: f32, index: usize, t: f32) {
+    let act = [Act::Shiver, Act::Snowfall, Act::Skate { from: 40.0, to: 120.0 }, Act::Cocoa, Act::Shades, Act::Ball, Act::Surf { from: 40.0, to: 120.0 }, Act::Cone, Act::Cheer][index];
+    draw::creature(&Ink::new(p, at, size), &gesture(Pose::default(), act, t), 1.0, PLATES[index].1);
+}
+
+// ---------------------------------------------------------------------------
+// Conduite
+
 /// Sans rien faire pendant ce temps, elle s'endort (secondes).
 const REST: f64 = 45.0;
 /// Elle regarde le pointeur ou le curseur pendant ce temps après leur dernier mouvement.
 const NOTICE: f64 = 2.5;
 /// Le pointeur la réveille à cette distance.
 const NEAR: f32 = 90.0;
-/// Durée de la montée des « z ».
-const ZZZ: f32 = 4.0;
 /// Délai entre deux images d'un geste.
 const FRAME: Duration = Duration::from_millis(16);
-/// Fenêtre trop basse pour lui laisser une place.
-const MIN_HEIGHT: f32 = 520.0;
-
-/// Y a-t-il une créature à dessiner dans cette fenêtre ?
-fn present(ctx: &Context) -> bool {
-    shown() && ctx.content_rect().height() >= MIN_HEIGHT
-}
-
-/// Réserve sa place : à appeler juste avant de dessiner la carte de saisie.
-pub fn reserve(ui: &mut Ui) {
-    if present(ui.ctx()) {
-        ui.add_space(BAND);
-    }
-}
+/// Part des gestes de saison parmi les gestes spontanés.
+const SEASONAL: f32 = 0.24;
+/// Trajet minimal d'une glissade ou d'une vague.
+const RIDE: f32 = 60.0;
 
 /// Valeurs qui rejoignent leur cible en douceur.
 #[derive(Clone, Copy, Debug, Default)]
@@ -428,10 +370,14 @@ struct Eased {
     side: f32,
 }
 
-/// La créature d'une zone de saisie.
-pub struct Buddy {
-    /// Première image dessinée ?
+/// Elle, à une place.
+struct Buddy {
+    /// A-t-elle déjà été montrée ici ?
     born: bool,
+    /// Y était-elle à l'image précédente ? Sinon, elle arrive.
+    here: bool,
+    /// Garde sa place et son état quand elle est ailleurs (saisies principales).
+    keeps: bool,
     key: Option<String>,
     mood: Mood,
     /// Début de l'humeur.
@@ -444,7 +390,7 @@ pub struct Buddy {
     pointer_at: f64,
     typed_at: f64,
     asleep: Option<f64>,
-    /// Distance entre son milieu et le bord droit de la carte.
+    /// Distance entre son milieu et le bout droit du bord, à sa taille.
     x: f32,
     /// Côté de la queue, à l'opposé de sa marche.
     side: f32,
@@ -458,6 +404,8 @@ impl Default for Buddy {
     fn default() -> Self {
         Buddy {
             born: false,
+            here: false,
+            keeps: false,
             key: None,
             mood: Mood::Idle,
             since: 0.0,
@@ -490,6 +438,28 @@ impl Buddy {
         self.act = Some((act, now));
     }
 
+    /// Arrive à une place : l'humeur du moment, sans fêter ce qui s'est passé sans elle.
+    fn arrive(&mut self, seat: &Seat, scene: &Scene<'_>, now: f64) {
+        if !self.born {
+            self.born = true;
+            self.x = seat.home;
+        }
+        // Pas toujours la même suite de gestes d'une fenêtre à l'autre.
+        self.seed = (self.seed ^ (now * 977.0) as u32).max(1);
+        self.here = true;
+        self.keeps = matches!(seat.level, Level::Page);
+        self.key = scene.key.map(str::to_owned);
+        self.mood = scene.mood;
+        (self.since, self.active_at, self.held) = (now, now, false);
+        self.next = now + 2.6;
+        self.asleep = (scene.mood == Mood::Off).then_some(now);
+        self.act = match (seat.level, scene.mood) {
+            (Level::Free, _) => None,
+            (_, Mood::Waiting) => Some((Act::Alert, now)),
+            _ => Some((Act::Arrive, now)),
+        };
+    }
+
     /// Prend l'humeur de la scène ; la fin d'un tour se fête, un échec se voit.
     fn feel(&mut self, scene: &Scene<'_>, now: f64) {
         let same = self.key.as_deref() == scene.key;
@@ -518,38 +488,71 @@ impl Buddy {
         }
     }
 
-    /// Geste spontané suivant. `width` : largeur de la carte.
-    fn fidget(&mut self, now: f64, width: f32) {
+    /// Geste spontané suivant. `span` : distances de ses promenades.
+    fn fidget(&mut self, now: f64, span: (f32, f32), season: Season) {
         let typing = now - self.typed_at < NOTICE;
-        let pick = self.chance();
         let act = match self.mood {
-            Mood::Waiting if now - self.since < REST => Act::Alert,
-            Mood::Idle if !typing => match pick {
-                p if p < 0.42 => Act::Blink,
-                p if p < 0.52 => Act::Flutter,
-                p if p < 0.64 => Act::Glance(if self.chance() < 0.5 { -1.0 } else { 1.0 }),
-                p if p < 0.74 => Act::Twitch,
-                p if p < 0.84 => Act::Wag,
-                p if p < 0.90 => Act::Hop,
-                _ => self.stroll(width),
-            },
+            m if m.holds() && now - self.since >= REST => return,
+            Mood::Waiting => Act::Alert,
+            Mood::Idle if !typing => {
+                let dressed = season != Season::Plain && self.chance() < SEASONAL;
+                if dressed { self.seasonal(span, season) } else { self.casual(span) }
+            }
             _ => Act::Blink,
         };
-        if let Act::Stroll { from, to } = act {
-            self.side = (to - from).signum();
+        if let Some((from, to)) = act.travel() {
+            self.side = if to < from { -1.0 } else { 1.0 };
         }
         self.play(act, now);
         let pause = if self.mood == Mood::Waiting { 5.0 } else { 1.8 + 3.0 * self.chance() };
         self.next = now + (act.duration() + pause) as f64;
     }
 
-    /// Une courte promenade sur la moitié droite de la carte.
-    fn stroll(&mut self, width: f32) -> Act {
-        let far = (width * 0.5).max(MARGIN);
+    /// Un geste de toute l'année.
+    fn casual(&mut self, span: (f32, f32)) -> Act {
+        match self.chance() {
+            p if p < 0.42 => Act::Blink,
+            p if p < 0.52 => Act::Flutter,
+            p if p < 0.64 => Act::Glance(if self.chance() < 0.5 { -1.0 } else { 1.0 }),
+            p if p < 0.74 => Act::Twitch,
+            p if p < 0.84 => Act::Wag,
+            p if p < 0.90 => Act::Hop,
+            _ if span.0 < span.1 => self.stroll(span),
+            _ => Act::Blink,
+        }
+    }
+
+    /// Un geste d'été ou d'hiver.
+    fn seasonal(&mut self, span: (f32, f32), season: Season) -> Act {
+        let pick = self.chance();
+        let ride = self.ride(span);
+        match (season, ride) {
+            (Season::Winter, Some((from, to))) if pick < 0.28 => Act::Skate { from, to },
+            (Season::Summer, Some((from, to))) if pick < 0.28 => Act::Surf { from, to },
+            (Season::Winter, _) if pick < 0.5 => Act::Snowfall,
+            (Season::Winter, _) if pick < 0.74 => Act::Shiver,
+            (Season::Winter, _) => Act::Cocoa,
+            (_, _) if pick < 0.5 => Act::Ball,
+            (_, _) if pick < 0.76 => Act::Shades,
+            _ => Act::Cone,
+        }
+    }
+
+    /// Une courte promenade.
+    fn stroll(&mut self, (near, far): (f32, f32)) -> Act {
         let step = 24.0 + 60.0 * self.chance();
-        let left = self.x + step <= far && (self.x - step < MARGIN || self.chance() < 0.5);
+        let left = self.x + step <= far && (self.x - step < near || self.chance() < 0.5);
         let to = if left { self.x + step } else { self.x - step };
-        Act::Stroll { from: self.x, to: to.clamp(MARGIN, far) }
+        Act::Stroll { from: self.x, to: to.clamp(near, far) }
+    }
+
+    /// Une longue traversée, du côté où il y a de la place.
+    fn ride(&mut self, (near, far): (f32, f32)) -> Option<(f32, f32)> {
+        let left = far - self.x >= self.x - near;
+        let room = if left { far - self.x } else { self.x - near };
+        let far_enough = room >= RIDE;
+        let run = (RIDE + 80.0 * self.chance()).min(room);
+        far_enough.then_some((self.x, if left { self.x + run } else { self.x - run }))
     }
 
     /// Relève ce que fait l'utilisateur ; renvoie le point qu'elle regarde.
@@ -581,39 +584,34 @@ impl Buddy {
         pointer.filter(|_| now - self.pointer_at < NOTICE)
     }
 
-    /// La dessine sur le bord haut de la carte `card` (à appeler après la carte). Renvoie vrai
-    /// quand l'utilisateur demande à la masquer : à l'appelant d'enregistrer [`PREF_KEY`].
-    pub fn show(&mut self, ui: &mut Ui, card: Rect, id: Id, scene: &Scene<'_>) -> bool {
+    /// La dessine à sa place (à appeler après ce qui la porte).
+    fn show(&mut self, ui: &mut Ui, seat: &Seat, id: Id, scene: &Scene<'_>) {
         let ctx = ui.ctx().clone();
-        if !present(&ctx) {
-            return false;
-        }
         let now = motion::now(&ctx);
-        if !self.born {
-            self.born = true;
-            self.key = scene.key.map(str::to_owned);
-            self.mood = scene.mood;
-            self.since = now;
-            self.active_at = now;
-            self.next = now + 1.5;
-            self.asleep = (scene.mood == Mood::Off).then_some(now);
+        if !self.here {
+            self.arrive(seat, scene, now);
         }
         self.feel(scene, now);
+        if self.mood != Mood::Waiting && stage::take_cheer(&ctx, now) {
+            self.play(Act::Cheer, now);
+        }
         let still = !motion::enabled();
-        let far = (card.width() - MARGIN).max(MARGIN);
-        self.x = self.x.clamp(MARGIN, far);
+        let season = season();
+        let size = seat.size;
+        let (near, far) = seat.reach();
+        self.x = self.x.clamp(near, far);
 
-        let base = |x: f32| pos2(card.right() - x, card.top());
-        let zone = Rect::from_min_max(base(self.x) + vec2(-HALF - 3.0, -26.0), base(self.x) + vec2(HALF + 3.0, 1.0));
+        let head = |x: f32| seat.at(x) - vec2(0.0, 13.0 * size);
+        let zone = Rect::from_min_max(seat.at(self.x) + vec2(-HALF - 3.0, -26.0) * size, seat.at(self.x) + vec2((HALF + 3.0) * size, 1.0));
         // Sans focus : la touche Tab passe de la saisie aux boutons, pas par le décor.
-        let resp = ui.interact(zone, id, Sense::CLICK | Sense::DRAG);
+        let resp = ui.interact(zone, id, if seat.fixed { Sense::hover() } else { Sense::CLICK | Sense::DRAG });
         resp.widget_info(|| WidgetInfo::labeled(Role::Image, true, LABEL));
-        let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+        let resp = if seat.fixed { resp } else { resp.on_hover_cursor(CursorIcon::PointingHand) };
 
-        let target = self.watch(&ctx, base(self.x) + vec2(0.0, -13.0), now);
+        let target = self.watch(&ctx, head(self.x), now);
         if resp.dragged() {
             ctx.set_cursor_icon(CursorIcon::Grabbing);
-            self.x = (self.x - resp.drag_delta().x).clamp(MARGIN, far);
+            self.x = (self.x - resp.drag_delta().x / size).clamp(near, far);
             if resp.drag_delta().x.abs() > 0.5 {
                 self.side = -resp.drag_delta().x.signum();
             }
@@ -633,8 +631,8 @@ impl Buddy {
         if let Some((act, start)) = self.act
             && (still && !matches!(act, Act::Cheer | Act::Droop | Act::Pat) || (now - start) as f32 >= act.duration())
         {
-            if let Act::Stroll { to, .. } = act {
-                self.x = to.clamp(MARGIN, far);
+            if let Some((_, to)) = act.travel() {
+                self.x = to.clamp(near, far);
             }
             self.act = None;
             if act == Act::Yawn {
@@ -648,8 +646,8 @@ impl Buddy {
                 } else {
                     self.play(Act::Yawn, now);
                 }
-            } else if !still && now >= self.next && !(self.mood == Mood::Waiting && now - self.since >= REST) {
-                self.fidget(now, card.width());
+            } else if !still && now >= self.next {
+                self.fidget(now, (near, seat.far().max(near)), season);
             }
         }
 
@@ -660,8 +658,8 @@ impl Buddy {
             && !self.mood.busy()
             && let Some(p) = target
         {
-            let d = p - (base(self.x) + vec2(0.0, -13.0));
-            pose.look = d / d.length().max(70.0);
+            let d = p - head(self.x);
+            pose.look = d / d.length().max(70.0 * size);
         }
         if let Some((act, start)) = self.act {
             let t = ((now - start) as f32 / act.duration()).clamp(0.0, 1.0);
@@ -670,9 +668,8 @@ impl Buddy {
             if still {
                 (pose.lift, pose.shake) = (0.0, 0.0);
             }
-            if let Act::Stroll { from, to } = act {
-                // Départ et arrivée doux, pas réguliers entre les deux.
-                self.x = lerp(from, to, lerp(ease::in_out_cubic(t), t, 0.6));
+            if let Some(x) = act.place(t) {
+                self.x = x;
             }
         }
         if self.held {
@@ -681,21 +678,35 @@ impl Buddy {
         let moving = self.settle(&mut pose, now, still);
         self.drawn_at = now;
 
-        let clip = ui.clip_rect().union(Rect::from_min_max(card.left_top() - vec2(0.0, 60.0), card.right_top()));
-        draw(&ui.painter().with_clip_rect(clip), base(self.x), &pose, self.eased.side);
+        let feet = seat.at(self.x);
+        let mut clip = ui.clip_rect();
+        if !seat.island && !seat.fixed {
+            // Au-dessus de la carte, même quand son panneau s'arrête à elle.
+            clip = clip.union(Rect::from_min_max(seat.edge.left_top() - vec2(0.0, 60.0), seat.edge.right_top()));
+        }
+        if pose.lift < 0.0 {
+            // Encore derrière le bord.
+            clip.max.y = clip.max.y.min(feet.y);
+        }
+        // `with_clip_rect` ne sait que rétrécir.
+        let mut painter = ui.painter().clone();
+        painter.set_clip_rect(clip);
+        let ((), painted) = motion::record(ui, 1.0, |_| draw::creature(&Ink::new(&painter, feet, size), &pose, self.eased.side, season));
+        if matches!(seat.level, Level::Page | Level::Panel) {
+            stage::hold(&ctx, painted.take(&ctx));
+        }
         self.wake_up_later(&ctx, now, moving, still);
 
-        let mut hide = false;
+        if seat.fixed {
+            return;
+        }
         egui::Popup::context_menu(&resp).width(210.0).frame(widgets::popup_frame()).show(|ui| {
             if widgets::menu_item(ui, Some("eye-off"), "Masquer Hector Buddy", false).clicked() {
-                hide = true;
+                ctx.data_mut(|d| d.insert_temp(hidden_key(), true));
+                set_shown(&ctx, false);
                 ui.close();
             }
         });
-        if hide {
-            set_shown(&ctx, false);
-        }
-        hide
     }
 
     /// Rapproche regard, oreilles et inclinaison de leur cible ; vrai s'il en reste à faire.
@@ -747,7 +758,7 @@ impl Buddy {
         } else if matches!(self.mood, Mood::Thinking | Mood::Working | Mood::Listening) {
             motion::ambient(ctx);
         } else {
-            let quiet = self.mood == Mood::Waiting && now - self.since >= REST;
+            let quiet = self.mood.holds() && now - self.since >= REST;
             let moments = [(!quiet).then_some(self.next), Some(self.pointer_at + NOTICE), Some(self.typed_at + NOTICE), (self.mood == Mood::Idle).then_some(self.active_at + REST)];
             if let Some(at) = moments.into_iter().flatten().filter(|at| *at > now).min_by(f64::total_cmp) {
                 ctx.request_repaint_after(Duration::from_secs_f64((at - now).max(FRAME.as_secs_f64())));
@@ -756,223 +767,11 @@ impl Buddy {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Dessin
-
-/// Repère de la créature : pieds à l'origine, penchée, écrasée, soulevée.
-struct Body {
-    at: Pos2,
-    scale: Vec2,
-    sin: f32,
-    cos: f32,
-}
-
-impl Body {
-    fn new(at: Pos2, p: &Pose) -> Self {
-        let (sin, cos) = p.lean.sin_cos();
-        Body { at: at + vec2(p.shake, -p.lift), scale: vec2(1.0 + p.squash * 0.8, 1.0 - p.squash), sin, cos }
-    }
-
-    fn at(&self, x: f32, y: f32) -> Pos2 {
-        let (x, y) = (x * self.scale.x, y * self.scale.y);
-        self.at + vec2(x * self.cos - y * self.sin, x * self.sin + y * self.cos)
-    }
-
-    fn fill(&self, p: &Painter, pts: impl IntoIterator<Item = (f32, f32)>, color: Color32) {
-        p.add(Shape::convex_polygon(pts.into_iter().map(|(x, y)| self.at(x, y)).collect(), color, Stroke::NONE));
-    }
-
-    fn line(&self, p: &Painter, pts: impl IntoIterator<Item = (f32, f32)>, width: f32, color: Color32) {
-        let pts: Vec<Pos2> = pts.into_iter().map(|(x, y)| self.at(x, y)).collect();
-        // Bouts ronds.
-        for end in [pts.first(), pts.last()].into_iter().flatten() {
-            p.circle_filled(*end, width / 2.0, color);
-        }
-        p.add(Shape::line(pts, Stroke::new(width, color)));
-    }
-}
-
-fn ellipse(cx: f32, cy: f32, rx: f32, ry: f32) -> impl Iterator<Item = (f32, f32)> {
-    (0..20).map(move |i| {
-        let (s, c) = (i as f32 / 20.0 * TAU).sin_cos();
-        (cx + rx * c, cy + ry * s)
-    })
-}
-
-/// Rectangle arrondi (`r` : rayon), dans le sens des aiguilles d'une montre.
-fn slab(left: f32, top: f32, right: f32, bottom: f32, r: f32) -> Vec<(f32, f32)> {
-    let corners = [(right - r, top + r, -0.25), (right - r, bottom - r, 0.0), (left + r, bottom - r, 0.25), (left + r, top + r, 0.5)];
-    corners
-        .into_iter()
-        .flat_map(|(cx, cy, turn)| {
-            (0..=6).map(move |i| {
-                let (s, c) = ((turn + i as f32 / 24.0) * TAU).sin_cos();
-                (cx + r * c, cy + r * s)
-            })
-        })
-        .collect()
-}
-
-/// Arc de cercle aplati : `up` vrai pour « ∩ », faux pour « ∪ ».
-fn bow(cx: f32, cy: f32, rx: f32, ry: f32, up: bool) -> impl Iterator<Item = (f32, f32)> {
-    (0..=8).map(move |i| {
-        let a = PI * i as f32 / 8.0;
-        (cx - rx * a.cos(), if up { cy - ry * a.sin() } else { cy + ry * a.sin() })
-    })
-}
-
-fn draw(p: &Painter, at: Pos2, pose: &Pose, side: f32) {
-    let b = Body::new(at, pose);
-    let (skin, edge, ink) = (*ACCENT, *ACCENT_EDGE, *ON_ACCENT);
-
-    // Queue : derrière le corps, relevée au bout.
-    let sway = pose.tail * 3.2;
-    let tail = (0..=10).map(|i| {
-        let t = i as f32 / 10.0;
-        let u = 1.0 - t;
-        let (x1, y1, x2, y2) = (HALF + 6.5, -3.0, HALF + 5.5 + sway, -15.0);
-        (side * (u * u * (HALF - 3.0) + 2.0 * u * t * x1 + t * t * x2), u * u * -5.5 + 2.0 * u * t * y1 + t * t * y2)
-    });
-    b.line(p, tail, 3.0, edge);
-
-    // Oreilles.
-    for s in [-1.0f32, 1.0] {
-        let turn = -0.30 * pose.ears * s + if s > 0.0 { pose.twitch } else { 0.0 };
-        let (sin, cos) = turn.sin_cos();
-        let tall = 1.0 + 0.16 * pose.ears.min(1.0);
-        // Pivot au pied de l'oreille.
-        let ear = |x: f32, y: f32| {
-            let (x, y) = (x * s, y * tall);
-            (s * 8.0 + x * cos - y * sin, -20.0 + x * sin + y * cos)
-        };
-        b.fill(p, [ear(-4.4, 2.4), ear(-0.5, -5.2), ear(0.4, -6.2), ear(1.5, -6.4), ear(2.4, -5.6), ear(3.6, 2.6)], skin);
-        b.fill(p, [ear(-1.7, 0.0), ear(0.6, -4.0), ear(1.4, -4.1), ear(2.4, 0.0)], edge);
-    }
-
-    // Pieds.
-    for (i, s) in [-1.0f32, 1.0].into_iter().enumerate() {
-        b.fill(p, ellipse(s * 6.4, -1.6 - pose.feet[i], 3.6, 2.0), edge);
-    }
-
-    // Corps : la face d'une touche sur sa tranche.
-    b.fill(p, slab(-HALF, -18.6, HALF, -2.2, 6.0), edge);
-    b.fill(p, slab(-HALF, -21.6, HALF, -4.8, 6.0), skin);
-    p.line_segment([b.at(-HALF + 6.0, -21.0), b.at(HALF - 6.0, -21.0)], Stroke::new(1.0, SHEEN));
-
-    // Visage : il glisse un peu dans le sens du regard.
-    let (fx, fy) = (pose.look.x * 1.9, pose.look.y * 1.3);
-    for s in [-1.0f32, 1.0] {
-        b.fill(p, ellipse(s * 8.6 + fx * 0.6, -9.6 + fy * 0.6, 2.0, 1.3), ACCENT_HOVER.gamma_multiply(0.75));
-        let (x, y) = (s * 4.9 + fx, -13.0 + fy);
-        match pose.eyes {
-            Eyes::Open(o) if o > 0.25 => {
-                b.fill(p, ellipse(x, y, 1.75 * o.max(1.0), 2.5 * o), ink);
-                if o > 0.6 {
-                    b.fill(p, ellipse(x + 0.55, y - 0.95 * o, 0.62, 0.62), *ON_COLOR);
-                }
-            }
-            Eyes::Open(_) => b.line(p, [(x - 1.7, y + 0.4), (x + 1.7, y + 0.4)], 1.2, ink),
-            Eyes::Happy => b.line(p, bow(x, y + 0.9, 2.1, 2.2, true), 1.4, ink),
-            Eyes::Closed => b.line(p, bow(x, y + 0.3, 2.0, 1.4, false), 1.3, ink),
-        }
-    }
-    let (mx, my) = (fx, -9.2 + fy);
-    match pose.mouth {
-        Mouth::Cat => {
-            b.line(p, bow(mx - 1.35, my, 1.35, 1.2, false), 1.0, ink);
-            b.line(p, bow(mx + 1.35, my, 1.35, 1.2, false), 1.0, ink);
-        }
-        Mouth::Flat => b.line(p, [(mx - 1.3, my + 0.5), (mx + 1.3, my + 0.5)], 1.1, ink),
-        Mouth::Round(r) => b.fill(p, ellipse(mx, my + 0.6, r * 0.9, r), ink),
-        Mouth::Sad => b.line(p, bow(mx, my + 1.4, 1.9, 1.4, true), 1.1, ink),
-    }
-
-    // Pattes avant, qui tapotent le bord de la carte.
-    if let Some(taps) = pose.paws {
-        for (i, s) in [-1.0f32, 1.0].into_iter().enumerate() {
-            let y = -2.4 - taps[i];
-            b.fill(p, ellipse(s * 4.6, y + 0.9, 2.9, 2.1), edge);
-            b.fill(p, ellipse(s * 4.6, y, 2.9, 2.0), skin);
-        }
-    }
-    extra(p, at, pose.extra, side);
-}
-
-/// Points, « ! », « z », étincelles, cœurs : à côté d'elle, du côté opposé à la queue.
-fn extra(p: &Painter, at: Pos2, extra: Extra, side: f32) {
-    let s = if side < 0.0 { 1.0 } else { -1.0 };
-    let beside = |x: f32, y: f32| at + vec2(s * (HALF + x), y);
-    match extra {
-        Extra::None => {}
-        Extra::Dots(phase) => {
-            for i in 0..3 {
-                let lit = (phase - i as f32).clamp(0.0, 1.0) * (4.0 - phase).clamp(0.0, 1.0);
-                p.circle_filled(beside(5.0 + 4.4 * i as f32, -15.0 - 2.6 * i as f32), 1.3 + 0.35 * i as f32, MUTED.gamma_multiply(0.3 + 0.7 * lit));
-            }
-        }
-        Extra::Mark(t) => {
-            let e = motion::firm(t);
-            let c = STATUS_WAIT.gamma_multiply((t * 2.0).min(1.0));
-            let y = -9.0 + 4.0 * (1.0 - e);
-            p.line_segment([beside(7.0, y - 11.0 * e), beside(7.0, y - 3.4)], Stroke::new(2.8, c));
-            p.circle_filled(beside(7.0, y - 11.0 * e), 1.4, c);
-            p.circle_filled(beside(7.0, y - 3.4), 1.4, c);
-            p.circle_filled(beside(7.0, y + 1.0), 1.6, c);
-        }
-        Extra::Zzz(t) => {
-            for i in 0..2 {
-                let u = (t / 2.0 + 0.3 + i as f32 * 0.45).fract();
-                let size = 1.9 + 1.6 * u;
-                let c = beside(3.0 + 9.0 * u, -12.0 - 12.0 * u);
-                let w = [vec2(-size, -size), vec2(size, -size), vec2(-size, size), vec2(size, size)].map(|v| c + v);
-                p.add(Shape::line(w.to_vec(), Stroke::new(1.3, MUTED.gamma_multiply((u * PI).sin().max(0.0)))));
-            }
-        }
-        Extra::Sparks(t) => {
-            for i in 0..6 {
-                let u = ((t - 0.06 * i as f32) * 2.0).clamp(0.0, 1.0);
-                if u <= 0.0 || u >= 1.0 {
-                    continue;
-                }
-                let a = PI * (0.06 + 0.176 * i as f32);
-                let c = at + vec2(0.0, -11.0) + vec2(-a.cos() * 1.35, -a.sin() * 0.85) * (15.0 + 9.0 * ease::out_cubic(u));
-                let r = 2.6 * (u * PI).sin();
-                let color = if i % 2 == 0 { *METER_WARN } else { *ACCENT_HOVER };
-                p.line_segment([c - vec2(r, 0.0), c + vec2(r, 0.0)], Stroke::new(1.4, color));
-                p.line_segment([c - vec2(0.0, r), c + vec2(0.0, r)], Stroke::new(1.4, color));
-            }
-        }
-        Extra::Hearts(t) => {
-            for (i, x) in [-19.0f32, 18.0, -23.0].into_iter().enumerate() {
-                let u = (t * 1.5 - 0.22 * i as f32).clamp(0.0, 1.0);
-                if u > 0.0 && u < 1.0 {
-                    heart(p, at + vec2(x + 1.5 * (u * TAU).sin(), -9.0 - 15.0 * ease::out_cubic(u)), 2.6 + 0.5 * i as f32, DANGER.gamma_multiply((4.0 * (1.0 - u)).min(1.0)));
-                }
-            }
-        }
-    }
-}
-
-/// Un cœur de demi-largeur `r`.
-fn heart(p: &Painter, c: Pos2, r: f32, color: Color32) {
-    let n = 22;
-    let at = |i: usize| {
-        let a = i as f32 / n as f32 * TAU;
-        let (s, co) = a.sin_cos();
-        let y = 13.0 * co - 5.0 * (2.0 * a).cos() - 2.0 * (3.0 * a).cos() - (4.0 * a).cos();
-        c + vec2(16.0 * s * s * s, -y) * (r / 16.0)
-    };
-    // Forme creuse en haut : deux moitiés convexes autour du creux.
-    for half in [0..=n / 2, n / 2..=n] {
-        p.add(Shape::convex_polygon(half.map(at).collect(), color, Stroke::NONE));
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const ACTS: [Act; 13] = [
+    const ACTS: [Act; 22] = [
         Act::Blink,
         Act::Flutter,
         Act::Glance(1.0),
@@ -986,6 +785,15 @@ mod tests {
         Act::Droop,
         Act::Pat,
         Act::Land,
+        Act::Arrive,
+        Act::Shiver,
+        Act::Snowfall,
+        Act::Skate { from: 40.0, to: 140.0 },
+        Act::Cocoa,
+        Act::Shades,
+        Act::Ball,
+        Act::Surf { from: 140.0, to: 40.0 },
+        Act::Cone,
     ];
 
     fn scene(key: &str, mood: Mood, end: End) -> Scene<'_> {
@@ -993,7 +801,7 @@ mod tests {
     }
 
     fn awake(key: &str, mood: Mood) -> Buddy {
-        Buddy { born: true, key: Some(key.into()), mood, ..Buddy::default() }
+        Buddy { born: true, here: true, key: Some(key.into()), mood, ..Buddy::default() }
     }
 
     fn act(b: &Buddy) -> Option<Act> {
@@ -1033,16 +841,58 @@ mod tests {
     }
 
     #[test]
-    fn strolls_stay_on_the_card() {
-        for width in [200.0f32, 420.0, 760.0] {
-            let mut b = awake("a", Mood::Idle);
-            for _ in 0..400 {
-                let Act::Stroll { from, to } = b.stroll(width) else { panic!("une promenade") };
-                assert_eq!(from, b.x);
-                assert!(to >= MARGIN && to <= (width * 0.5).max(MARGIN), "{to} sur {width}");
-                b.x = to;
+    fn it_never_leaves_its_edge() {
+        for width in [60.0f32, 200.0, 420.0, 760.0] {
+            let seat = Seat::composer(Rect::from_min_size(Pos2::ZERO, vec2(width, 50.0)));
+            let (near, far) = (seat.reach().0, seat.far());
+            for season in [Season::Plain, Season::Summer, Season::Winter] {
+                let mut b = awake("a", Mood::Idle);
+                b.x = b.x.min(far);
+                let mut rides = 0;
+                for i in 0..600 {
+                    b.fidget(i as f64 * 10.0, (near, far), season);
+                    let a = act(&b).expect("un geste");
+                    rides += matches!(a, Act::Skate { .. } | Act::Surf { .. }) as usize;
+                    if let Some((from, to)) = a.travel() {
+                        assert_eq!(from, b.x);
+                        assert!((near..=far).contains(&to), "{to} sur {width}");
+                        for k in 0..=20 {
+                            let x = a.place(k as f32 / 20.0).unwrap();
+                            assert!(x >= from.min(to) - 0.01 && x <= from.max(to) + 0.01, "{a:?} : {x}");
+                        }
+                        b.x = to;
+                    }
+                }
+                assert_eq!(rides > 0, season != Season::Plain && far - near >= RIDE, "{season:?} sur {width} : {rides}");
             }
         }
+    }
+
+    #[test]
+    fn seasonal_gestures_stay_a_minority() {
+        for (season, most) in [(Season::Plain, 0.0), (Season::Summer, 0.32), (Season::Winter, 0.32)] {
+            let mut b = awake("a", Mood::Idle);
+            let mut n = 0;
+            for i in 0..2000 {
+                b.fidget(i as f64 * 10.0, (24.0, 300.0), season);
+                n += matches!(act(&b), Some(Act::Shiver | Act::Snowfall | Act::Skate { .. } | Act::Cocoa | Act::Shades | Act::Ball | Act::Surf { .. } | Act::Cone)) as usize;
+            }
+            let share = n as f32 / 2000.0;
+            assert!(share <= most && (most == 0.0 || share > 0.16), "{season:?} : {share}");
+        }
+    }
+
+    #[test]
+    fn coming_back_celebrates_nothing() {
+        let seat = Seat::composer(Rect::from_min_size(Pos2::ZERO, vec2(600.0, 50.0)));
+        let mut b = Buddy { here: false, x: 90.0, ..awake("a", Mood::Working) };
+        b.arrive(&seat, &scene("a", Mood::Idle, End::Done), 10.0);
+        b.feel(&scene("a", Mood::Idle, End::Done), 10.0);
+        assert_eq!(act(&b), Some(Act::Arrive));
+        assert_eq!(b.x, 90.0, "elle retrouve sa place");
+        // Une demande en attente se voit tout de suite.
+        b.arrive(&seat, &scene("a", Mood::Waiting, End::Done), 12.0);
+        assert_eq!(act(&b), Some(Act::Alert));
     }
 
     #[test]
@@ -1050,18 +900,24 @@ mod tests {
         for a in ACTS {
             for t in [0.0, 1.0] {
                 let p = gesture(Pose::default(), a, t);
-                assert!(p.lift.abs() < 0.01 && p.squash.abs() < 0.01 && p.shake.abs() < 0.01, "{a:?} à {t} : {p:?}");
+                // À l'arrivée, elle part de derrière le bord.
+                let down = p.lift.abs() < 0.01 || a == Act::Arrive && t == 0.0 && p.lift <= -30.0;
+                assert!(down && p.squash.abs() < 0.01 && p.shake.abs() < 0.01 && p.shades.abs() < 0.01, "{a:?} à {t} : {p:?}");
             }
+            let mut last = gesture(Pose::default(), a, 0.0).lift;
             for i in 0..=100 {
                 let p = gesture(Pose::default(), a, i as f32 / 100.0);
-                assert!((0.0..=8.5).contains(&p.lift) && p.squash.abs() < 0.25, "{a:?} : {p:?}");
+                let low = if a == Act::Arrive { -32.0 } else { 0.0 };
+                assert!((low..=8.5).contains(&p.lift) && p.squash.abs() < 0.25, "{a:?} : {p:?}");
+                assert!((p.lift - last).abs() < 5.0, "{a:?} : un saut trop brusque à {i} ({last} puis {})", p.lift);
+                last = p.lift;
             }
         }
     }
 
     #[test]
     fn without_animations_a_posture_does_not_depend_on_time() {
-        for mood in [Mood::Idle, Mood::Off, Mood::Thinking, Mood::Working, Mood::Waiting, Mood::Listening] {
+        for mood in [Mood::Idle, Mood::Off, Mood::Thinking, Mood::Working, Mood::Waiting, Mood::Listening, Mood::Sorry] {
             for asleep in [None, Some(1.0)] {
                 assert_eq!(posture(mood, asleep, 1.23, 0.1, true), posture(mood, asleep.map(|t| t + 2.0), 77.7, 9.0, true), "{mood:?}");
             }

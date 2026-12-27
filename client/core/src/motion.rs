@@ -398,6 +398,23 @@ impl Painted {
     }
 }
 
+impl Painted {
+    /// Retire les formes de leur place, pour les redessiner plus tard.
+    pub fn take(self, ctx: &Context) -> Vec<ClippedShape> {
+        let mut out = Vec::with_capacity(self.end.saturating_sub(self.start));
+        ctx.graphics_mut(|g| {
+            let list = g.entry(self.layer);
+            for i in self.start..self.end {
+                list.mutate_shape(ShapeIdx(i), |c| {
+                    let shape = std::mem::replace(&mut c.shape, Shape::Noop);
+                    out.push(ClippedShape { shape, ..c.clone() });
+                });
+            }
+        });
+        out
+    }
+}
+
 /// Mise à l'échelle `s` autour d'un point.
 pub fn scale_about(anchor: Pos2, s: f32) -> TSTransform {
     TSTransform::new(anchor.to_vec2() * (1.0 - s), s)
