@@ -50,6 +50,50 @@ class GitError extends Error {
 
 const SAFE = ['-c', 'core.quotepath=false', '-c', 'color.ui=false', '-c', 'core.fsmonitor=false', '-c', 'log.showSignature=false', '-c', 'advice.detachedHead=false', ...(isWin ? ['-c', 'core.longpaths=true'] : [])]
 
+// Le dépôt ouvert vient peut-être d'ailleurs (dossier téléchargé, `.git/config` compris) et son
+// état est lu dès l'ouverture de la session. Une lecture ne doit donc rien lancer de ce qu'il
+// configure. Pas de réseau non plus : un clone partiel irait chercher ce qui lui manque avec
+// ses propres commandes (`core.sshCommand`, `uploadpack`).
+const READ_ENV = { GIT_OPTIONAL_LOCKS: '0', GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: 'none' }
+
+// Sous-module : ses modifications internes ne se commitent pas d'ici, et les lire lancerait git
+// avec sa configuration à lui. Seul le commit qu'il désigne est comparé.
+const TREE = ['--ignore-submodules=dirty']
+
+// Commandes de Git LFS telles que `git lfs install --local` les écrit : connues, donc permises.
+const LFS_RE = /^git-lfs (?:clean -- %f|smudge (?:--skip )?-- %f|filter-process(?: --skip)?)$/
+
+/**
+ * Options à placer avant `status` ou un `diff` des fichiers du dossier : coupent les filtres
+ * (`filter.*.clean`, `process`…) que le dépôt définit lui-même, que git lancerait pour comparer
+ * un fichier modifié. Ceux de l'utilisateur (Git LFS…) restent, sauf si le dépôt leur ajoute des
+ * commandes (`lfs.extension.*`). Réglages illisibles : la lecture est refusée.
+ */
+async function filterGuards(cwd) {
+  const r = await run(cwd, ['config', '--show-scope', '-z', '--get-regexp', '^(filter|lfs)\\..*$'])
+  if (r.code === 1) return []
+  if (!r.ok) throw failure(r, 'Git ne peut pas lire la configuration de ce dépôt.')
+  const all = new Set()
+  const cut = new Set()
+  let extended = false
+  const records = r.stdout.split('\0')
+  for (let i = 0; i + 1 < records.length; i += 2) {
+    const own = !['system', 'global', 'command'].includes(records[i])
+    const nl = records[i + 1].indexOf('\n')
+    const key = nl < 0 ? records[i + 1] : records[i + 1].slice(0, nl)
+    const value = nl < 0 ? '' : records[i + 1].slice(nl + 1)
+    if (own && /^lfs\.extension\./i.test(key)) extended = true
+    const m = /^filter\.([\s\S]*)\.(clean|smudge|process|required)$/.exec(key)
+    if (!m) continue
+    all.add(m[1])
+    if (own && m[2] !== 'required' && !LFS_RE.test(value)) cut.add(m[1])
+  }
+  const names = [...(extended ? all : cut)]
+  // `-c` coupe au premier « = » : un tel nom échapperait à la protection.
+  if (names.some((n) => n.includes('='))) throw new GitError('refused', 'Ce dépôt définit un filtre au nom inhabituel : par prudence, HectorLLM ne le lit pas.')
+  return names.flatMap((n) => ['clean=', 'smudge=', 'process=', 'required=false'].flatMap((v) => ['-c', `filter.${n}.${v}`]))
+}
+
 /** Lance git sans jamais lever : { ok, code, stdout, stderr }. `input` : entrée standard. */
 function run(cwd, args, { input = null, timeoutMs = QUERY_MS, signal = null, env = {}, write = false } = {}) {
   return new Promise((resolve) => {
@@ -73,8 +117,8 @@ function run(cwd, args, { input = null, timeoutMs = QUERY_MS, signal = null, env
           GIT_SEQUENCE_EDITOR: 'true',
           LC_ALL: 'C.UTF-8',
           LANGUAGE: 'en',
-          // Une lecture ne prend pas le verrou de l'index (le modèle travaille peut-être).
-          ...(write ? {} : { GIT_OPTIONAL_LOCKS: '0' }),
+          // Une lecture ne prend pas non plus le verrou de l'index (le modèle travaille peut-être).
+          ...(write ? {} : READ_ENV),
           ...env,
         },
       }, (err, stdout, stderr) => {
@@ -108,6 +152,7 @@ const FAILURES = [
   [/index\.lock|Another git process seems to be running/i, 'locked', 'Une autre commande git travaille dans ce dépôt. Réessayez dans un instant.'],
   [/Please tell me who you are|unable to auto-detect email|empty ident name|user\.useConfigOnly/i, 'identity', 'Git ne sait pas qui signe ce commit : indiquez votre nom et votre adresse e-mail.'],
   [/Permission denied \(publickey|Authentication failed|could not read (?:Username|Password)|Invalid username or (?:password|token)|HTTP Basic: Access denied|terminal prompts disabled/i, 'auth', 'Le dépôt distant a refusé la connexion. Vérifiez vos identifiants (gestionnaire d’identifiants de Git, clé SSH ou jeton d’accès).'],
+  [/lazy fetching disabled|promisor remote/i, 'partial', 'Ce dépôt est un clone partiel : ces versions ne sont pas sur cet ordinateur. Affichez-les une fois depuis un terminal (git show) pour les télécharger.'],
   [/Repository not found|does not appear to be a git repository|repository '.*' not found/i, 'remote', 'Dépôt distant introuvable : vérifiez son adresse et vos droits.'],
   [/Could not resolve host|unable to access|Connection (?:refused|timed out|reset)|Network is unreachable|Could not read from remote repository/i, 'network', 'Le dépôt distant est injoignable. Vérifiez votre connexion et l’adresse du dépôt.'],
   [/Host key verification failed/i, 'auth', 'Le serveur SSH n’est pas encore connu de cet ordinateur : connectez-vous-y une fois depuis un terminal pour accepter sa clé.'],
@@ -349,12 +394,13 @@ function lineCount(text) {
 }
 
 async function rawStatus(root) {
-  const args = (untracked) => ['status', '--porcelain=v2', '-z', '--branch', `--untracked-files=${untracked}`, '--find-renames']
+  const guards = await filterGuards(root)
+  const args = (untracked) => [...guards, 'status', '--porcelain=v2', '-z', '--branch', `--untracked-files=${untracked}`, '--find-renames', ...TREE]
   let r = await run(root, args('all'))
   // Dossier énorme oublié du .gitignore (node_modules…) : les dossiers nouveaux en un seul nom.
   if (!r.ok && ['EMAXBUFFER', 'ETIMEDOUT'].includes(r.code)) r = await run(root, args('normal'))
   if (!r.ok) throw failure(r, 'Git ne peut pas lire l’état de ce dépôt.')
-  return parseStatus(r.stdout)
+  return { ...parseStatus(r.stdout), guards }
 }
 
 /**
@@ -372,7 +418,7 @@ async function status(dir, { stats = true } = {}) {
   }
   if (!repo) return { available: true, isRepo: false }
   const { root } = repo
-  const { head, files } = await rawStatus(root)
+  const { head, files, guards } = await rawStatus(root)
   const rank = (f) => (f.status === 'conflict' ? 0 : 1)
   files.sort((a, b) => rank(a) - rank(b) || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
   const operation = await operationOf(repo)
@@ -395,7 +441,7 @@ async function status(dir, { stats = true } = {}) {
   if (!stats) return { ...out, files: undefined }
   const base = await headOrEmpty(root, head.oid)
   const [numstat, remotes, name, email, last] = await Promise.all([
-    run(root, ['diff', '--numstat', '-z', '--find-renames', '--no-ext-diff', '--no-textconv', base]),
+    run(root, [...guards, 'diff', '--numstat', '-z', '--find-renames', '--no-ext-diff', '--no-textconv', ...TREE, base]),
     remotesOf(root),
     config(root, 'user.name'),
     config(root, 'user.email'),
@@ -479,7 +525,8 @@ function parseDiff(text) {
   return { hunks: hunks.filter((h) => h.lines.length), added, removed, truncated }
 }
 
-const DIFF_ARGS = ['diff', '--no-ext-diff', '--no-textconv', '--find-renames', '--unified=3']
+// `--submodule=short` : le réglage `diff.submodule` du dépôt lancerait un diff dans le sous-module.
+const DIFF_ARGS = ['diff', '--no-ext-diff', '--no-textconv', '--submodule=short', ...TREE, '--find-renames', '--unified=3', '--no-relative', '--src-prefix=a/', '--dst-prefix=b/']
 
 /** Chemin relatif au dépôt, tel que git le donne (sans sortir du dépôt). */
 function relPath(root, p) {
@@ -499,7 +546,7 @@ async function fileDiff(dir, { path: p, commit = null }) {
     const r = await must(root, [...DIFF_ARGS, base, commit, '--', ...(f.oldPath ? [f.oldPath] : []), rel], {}, 'Diff indisponible.')
     return parseDiff(r.stdout)
   }
-  const { head, files } = await rawStatus(root)
+  const { head, files, guards } = await rawStatus(root)
   const f = files.find((x) => x.path === rel)
   if (!f) return { hunks: [], added: 0, removed: 0, truncated: false }
   if (f.status === 'untracked') {
@@ -507,7 +554,7 @@ async function fileDiff(dir, { path: p, commit = null }) {
     return content.binary ? { hunks: [], added: 0, removed: 0, truncated: false, binary: true } : computeDiff('', content.text, { maxLines: MAX_DIFF_LINES })
   }
   const base = await headOrEmpty(root, head.oid)
-  const r = await run(root, [...DIFF_ARGS, base, '--', ...(f.oldPath ? [f.oldPath] : []), rel])
+  const r = await run(root, [...guards, ...DIFF_ARGS, base, '--', ...(f.oldPath ? [f.oldPath] : []), rel])
   if (!r.ok) {
     if (r.code === 'EMAXBUFFER') return { hunks: [], added: 0, removed: 0, truncated: true, binary: true }
     throw failure(r, 'Diff indisponible.')
@@ -552,7 +599,7 @@ async function commitFiles(root, hash) {
   const p = await run(root, ['rev-list', '--parents', '--max-count=1', hash])
   if (!p.ok) throw new GitError('not_found', 'Commit introuvable.', { status: 404 })
   const base = p.stdout.trim().split(' ')[1] || await emptyTree(root)
-  const args = ['diff', '-z', '--find-renames', '--no-ext-diff', '--no-textconv']
+  const args = ['diff', '-z', '--find-renames', '--no-ext-diff', '--no-textconv', '--no-relative', ...TREE]
   const [names, numstat] = await Promise.all([
     must(root, [...args, '--name-status', base, hash], {}, 'Commit illisible.'),
     must(root, [...args, '--numstat', base, hash], {}, 'Commit illisible.'),
@@ -866,6 +913,10 @@ module.exports = {
   requireRepo,
   rawStatus,
   headOrEmpty,
+  filterGuards,
+  READ_ENV,
+  DIFF_ARGS,
+  TREE,
   readNew,
   looksSecret,
   hideCredentials,

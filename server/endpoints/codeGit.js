@@ -75,7 +75,10 @@ function writing(fn, { quiet = false, note = null } = {}) {
         result = (await fn(t, req.body || {})) ?? null
       } catch (err) {
         // Un conflit laisse l'opération en cours : le modèle doit le savoir aussi.
-        if (err?.code === 'conflict' && quiet) remember(t.session, `The user started a git operation from the Git panel and it stopped on conflicts: ${oneLine(err.detail).slice(0, 300)}`)
+        if (err?.code === 'conflict' && quiet) {
+          const n = (await git.status(t.dir, { stats: false }).catch(() => null))?.conflicts
+          if (n) remember(t.session, `The user started a git operation from the Git panel and it stopped on conflicts in ${n} file(s). Run git status to see them.`)
+        }
         throw err
       }
       const text = note?.(result, req.body || {})
@@ -87,8 +90,10 @@ function writing(fn, { quiet = false, note = null } = {}) {
   }
 }
 
-const oneLine = (s) => String(s || '').replace(/\s+/g, ' ').trim()
-const listed = (paths) => (paths.length > 12 ? `${paths.slice(0, 12).join(', ')} and ${paths.length - 12} more` : paths.join(', '))
+// Noms venus du dépôt (fichiers, branches, sujets) : entre guillemets, courts, sans rien qui
+// puisse fermer le <system-reminder> où la note est placée ni passer pour une consigne à part.
+const quoted = (s) => JSON.stringify(String(s || '').replace(/[<>\p{C}\p{Z}]+/gu, ' ').trim().slice(0, 200))
+const listed = (paths) => `${paths.slice(0, 12).map(quoted).join(', ')}${paths.length > 12 ? ` and ${paths.length - 12} more` : ''}`
 
 /** Note pour le modèle, livrée au début du prochain tour (utils/code/engine.js). Claude Code,
  * lui, regarde l'état de git tout seul. */
@@ -112,9 +117,9 @@ router.post('/:id/identity', writing(({ dir }, b) => git.setIdentity(dir, b)))
 router.post('/:id/remote', writing(({ dir }, b) => git.addRemote(dir, b)))
 router.post('/:id/fetch', writing(({ dir }) => git.fetch(dir)))
 router.post('/:id/commit', writing(({ dir }, b) => git.commit(dir, { message: b.message, all: b.all === true }), {
-  note: (r) => `The user committed changes: ${r.short} "${oneLine(r.subject)}".`,
+  note: (r) => `The user committed changes: ${r.short} ${quoted(r.subject)}.`,
 }))
-router.post('/:id/push', writing(({ dir }) => git.push(dir), { note: (r) => `The user pushed the branch ${r.branch} to ${r.to}.` }))
+router.post('/:id/push', writing(({ dir }) => git.push(dir), { note: (r) => `The user pushed the branch ${quoted(r.branch)} to ${quoted(r.to)}.` }))
 router.post('/:id/pull', writing(({ dir }, b) => git.pull(dir, { how: b.how }), {
   quiet: true,
   note: (r) => (r.changed ? `The user pulled ${r.commits} commit(s) from the remote repository: files on disk may have changed, read them again before you edit them.` : null),
@@ -122,8 +127,8 @@ router.post('/:id/pull', writing(({ dir }, b) => git.pull(dir, { how: b.how }), 
 router.post('/:id/switch', writing(({ dir }, b) => git.switchTo(dir, { branch: b.branch, create: b.create === true }), {
   quiet: true,
   note: (r, b) => (b.create
-    ? `The user created the branch ${r.branch} from ${r.from || 'the current state'} and switched to it.`
-    : `The user switched from ${r.from || 'the previous state'} to the branch ${r.branch}: files on disk may have changed, read them again before you edit them.`),
+    ? `The user created the branch ${quoted(r.branch)} from ${r.from ? quoted(r.from) : 'the current state'} and switched to it.`
+    : `The user switched from ${r.from ? quoted(r.from) : 'the previous state'} to the branch ${quoted(r.branch)}: files on disk may have changed, read them again before you edit them.`),
 }))
 router.post('/:id/discard', writing(({ dir }, b) => git.discard(dir, { paths: b.paths, all: b.all === true }), {
   quiet: true,

@@ -16,31 +16,39 @@ const GENERATED_RE = /(?:^|\/)(?:package-lock\.json|npm-shrinkwrap\.json|yarn\.l
 
 const VERB = { added: 'added', untracked: 'added', deleted: 'deleted', renamed: 'renamed', copied: 'copied' }
 
-/** Découpe un diff de plusieurs fichiers : [{ path, text }]. */
-function splitDiff(text) {
-  return text.split(/^(?=diff --git )/m).filter((p) => p.startsWith('diff --git ')).map((part) => {
-    const to = /^\+\+\+ (?:"?b\/)(.+?)"?\t?$/m.exec(part)
-    const from = /^--- (?:"?a\/)(.+?)"?\t?$/m.exec(part)
-    const head = /^diff --git "?a\/(.+?)"? "?b\/(.+?)"?$/m.exec(part)
-    return { path: (to || from)?.[1] || head?.[2] || '', text: part.trimEnd() }
+/** Le contenu de ce fichier peut-il être donné au modèle ? (l'ancien nom compte aussi) */
+const readable = (f) => [f.path, f.oldPath].every((p) => !p || (!git.looksSecret(p) && !GENERATED_RE.test(p)))
+
+/**
+ * Découpe un diff de plusieurs fichiers : [{ path, text }]. Seuls restent ceux de `files`
+ * reconnus à leur en-tête et lisibles : un morceau dont on ne sait pas de quel fichier il vient
+ * pourrait être un fichier à secrets, il est laissé de côté.
+ */
+function splitDiff(text, files) {
+  const known = new Map(files.map((f) => [f.path, f]))
+  return text.split(/^(?=diff --git )/m).filter((p) => p.startsWith('diff --git ')).flatMap((part) => {
+    const head = part.split(/^@@ /m)[0]
+    const name = /^\+\+\+ b\/(.+?)\t?\r?$/m.exec(head) || /^--- a\/(.+?)\t?\r?$/m.exec(head)
+    const f = name && known.get(name[1])
+    return f && readable(f) ? [{ path: f.path, text: part.trimEnd() }] : []
   })
 }
 
 /** Changements qui partiraient dans le commit : { files, parts } (cochés, sinon tous). */
 async function pendingChanges(dir) {
   const { root } = await git.requireRepo(dir)
-  const { head, files } = await git.rawStatus(root)
+  const { head, files, guards } = await git.rawStatus(root)
   const staged = files.filter((f) => f.staged !== 'none')
   const list = staged.length ? staged : files
   if (!list.length) throw new git.GitError('nothing', 'Il n’y a aucun changement à décrire.')
   const base = await git.headOrEmpty(root, head.oid)
-  const args = ['diff', '--no-ext-diff', '--no-textconv', '--find-renames', '--unified=3', ...(staged.length ? ['--cached'] : []), base]
+  const args = [...guards, ...git.DIFF_ARGS, ...(staged.length ? ['--cached'] : []), base]
   const r = await git.run(root, args)
   if (!r.ok && r.code !== 'EMAXBUFFER') throw git.failure(r, 'Les changements sont illisibles.')
-  const parts = r.ok ? splitDiff(r.stdout) : []
+  const parts = r.ok ? splitDiff(r.stdout, list) : []
   if (!staged.length) {
     for (const f of files.filter((x) => x.status === 'untracked' && !x.folder).slice(0, MAX_LISTED)) {
-      if (git.looksSecret(f.path) || GENERATED_RE.test(f.path)) continue
+      if (!readable(f)) continue
       const content = await git.readNew(root, f.path)
       if (content.text) parts.push({ path: f.path, text: `new file ${f.path}\n${content.text.slice(0, MAX_FILE_CHARS * 2).split(/\r?\n/).map((l) => `+${l}`).join('\n')}` })
     }

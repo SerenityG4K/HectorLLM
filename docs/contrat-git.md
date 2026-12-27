@@ -63,7 +63,8 @@ le flux arrête la rédaction.
 - Le prompt (`utils/code/gitMessage.js`) contient la branche, les derniers messages de commit
   (langue et style à suivre), les quatre dernières demandes de l'utilisateur, la liste des
   fichiers et leurs diffs (cochés, ou tous si rien n'est coché), dans un budget tiré du contexte
-  du modèle. Les fichiers à secrets et les fichiers générés sont nommés **sans leur contenu**.
+  du modèle. Les fichiers à secrets (ancien nom compris) et les fichiers générés sont nommés **sans
+  leur contenu** ; un morceau de diff dont le fichier n'est pas reconnu est laissé de côté.
 - Pas pour les sessions Claude Code (400, `no_model`) : le bouton n'y est pas affiché.
 
 ### 1.4 Erreurs
@@ -75,7 +76,7 @@ Codes : `missing`, `refused`, `locked`, `identity`, `auth`, `remote`, `network`,
 `behind`, `diverged`, `dirty`, `elsewhere`, `exists`, `conflict`, `nothing`, `timeout`,
 `aborted`, `too_large`, `failed`, `not_a_repo`, `bad_path`, `stale`, `submodule`, `no_message`,
 `bad_branch`, `not_found`, `no_remote`, `no_upstream`, `detached`, `bad_url`, `bad_commit`,
-`busy`, `no_model`. Un code inconnu du client s'affiche comme une erreur ordinaire.
+`busy`, `no_model`, `partial`. Un code inconnu du client s'affiche comme une erreur ordinaire.
 
 ## 2. État du dépôt
 
@@ -102,8 +103,15 @@ Codes : `missing`, `refused`, `locked`, `identity`, `auth`, `remote`, `network`,
 
 - `execFile` sans shell, chemins littéraux (`--literal-pathspecs`) et passés par l'entrée
   standard ; chemin hors du dépôt refusé.
-- **Lire un dépôt n'exécute rien de sa configuration** : `fsmonitor`, diff externe et `textconv`
-  coupés. Les hooks de commit et d'envoi, eux, s'exécutent, comme dans un terminal.
+- **Lire un dépôt n'exécute rien de sa configuration** : le dossier peut venir d'ailleurs, et son
+  état est lu dès l'ouverture de la session. `fsmonitor`, diff externe et `textconv` sont coupés,
+  ainsi que les filtres (`filter.*`) que le dépôt définit lui-même (`filterGuards`). Ceux de
+  l'utilisateur restent (Git LFS), sauf si le dépôt leur ajoute des commandes (`lfs.extension.*`).
+  L'intérieur des sous-modules n'est pas lu : seul le commit qu'ils désignent est comparé. Aucun
+  accès au réseau (`READ_ENV`) : dans un clone partiel, une version absente donne l'erreur
+  `partial`. `gitSnapshot` (`utils/code/prompt.js`, premier message) a la même protection.
+- Les **écritures** demandées par l'utilisateur (cocher, commiter, récupérer, pousser…) lancent les
+  filtres et les hooks du dépôt, comme dans un terminal.
 - Une écriture à la fois par dépôt (worktrees compris). Les lectures ne prennent pas le verrou de
   l'index (`GIT_OPTIONAL_LOCKS=0`) : elles ne gênent pas un git lancé par le modèle.
 - Délais : 30 s pour une lecture, 10 min pour une écriture.
@@ -118,7 +126,9 @@ Codes : `missing`, `refused`, `locked`, `identity`, `auth`, `remote`, `network`,
 Après une opération qui change le dépôt, une note en anglais est rangée dans l'état de la session
 (`state.gitNotes`, 20 au plus). Le moteur les joint une seule fois, en `<system-reminder>`, au
 prochain message de l'utilisateur : le modèle sait qu'il doit relire les fichiers, ou ne pas
-refaire ce qui a été abandonné. Cocher un fichier n'en produit pas. Pas de note pour une session
+refaire ce qui a été abandonné. Les noms venus du dépôt (fichiers, branches, sujets) y sont
+entre guillemets, sans `<`, `>` ni retour à la ligne, et la sortie de git n'y entre jamais. Cocher
+un fichier ne produit pas de note. Pas de note pour une session
 Claude Code, qui regarde l'état de git elle-même.
 
 ## 5. Client

@@ -72,6 +72,7 @@ function gitExecutable() {
  * sortie partielle d'un échec (délai dépassé, tampon plein).
  * core.fsmonitor=false : la config locale d'un dossier téléchargé (.git/config)
  * ne doit pas pouvoir faire exécuter une commande à un simple `git status` ;
+ * les filtres du dépôt sont coupés pour la même raison (`filterGuards`, utils/code/git.js) ;
  * log.showSignature=false : pas d'appel à gpg (lent, voire bloquant) pour `git log`.
  */
 function runGit(args, cwd) {
@@ -86,7 +87,7 @@ function runGit(args, cwd) {
         maxBuffer: 1024 * 1024,
         encoding: 'utf8',
         // Pas de verrou d'index pour un simple `status`, jamais d'invite interactive.
-        env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', GIT_PAGER: 'cat' },
+        env: { ...process.env, ...require('./git').READ_ENV, GIT_TERMINAL_PROMPT: '0', GIT_PAGER: 'cat' },
       }, (err, stdout, stderr) => {
         const out = { stdout: String(stdout || ''), stderr: String(stderr || '') }
         if (!err) return resolve({ ok: true, ...out, code: 0 })
@@ -149,10 +150,14 @@ async function gitSnapshot(root) {
     }
     if (probe.stdout.trim() !== 'true') return empty
 
+    let guards = null
+    let refused = ''
+    try { guards = await require('./git').filterGuards(root) } catch (err) { refused = err?.detail || 'the repository configuration could not be read' }
+
     // Tout en parallèle : chaque appel a son propre délai de 3 s.
     const [branchRes, statusRes, logRes, originHead, refs] = await Promise.all([
       runGit(['symbolic-ref', '--quiet', '--short', 'HEAD'], root),
-      runGit(['status', '--short'], root),
+      guards ? runGit([...guards, 'status', '--short', '--ignore-submodules=dirty'], root) : { ok: false, stdout: '', stderr: refused, code: 1 },
       runGit(['log', '--oneline', '--no-decorate', '-n', '5'], root),
       runGit(['symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD'], root),
       runGit(['for-each-ref', '--format=%(refname:short)',
