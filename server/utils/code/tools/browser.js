@@ -1123,6 +1123,8 @@ const STOPPED = {
   stalled: 'the player stopped sending sound',
   changed: 'the player moved on to another video',
   navigated: 'the page changed',
+  looped: 'the page kept moving the player back',
+  slow: 'the page played it too slowly',
 }
 
 const NO_WORDS = {

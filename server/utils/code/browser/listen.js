@@ -18,7 +18,8 @@
  *
  * `transcript.state` : comme utils/media ('ok', 'silent', 'no_audio', 'not_installed',
  * 'unsupported', 'failed'). `more` : il reste de la vidéo après `end`. `stopped` : pourquoi
- * l'écoute s'est arrêtée avant ('paused', 'stalled', 'changed', 'navigated'), ou null.
+ * l'écoute s'est arrêtée avant ('paused', 'stalled', 'changed', 'navigated', 'looped',
+ * 'slow'), ou null.
  * Une vidéo impossible à écouter lève une Error dont `code` dit pourquoi.
  */
 
@@ -41,6 +42,11 @@ const STALL_MS = 30000
 /** Publicité qui n’en finit pas. */
 const AD_MS = 240000
 const POLL_MS = 400
+/**
+ * La page peut ramener son lecteur en arrière ou le ralentir sans fin : le son gardé et le temps
+ * passé ont leurs propres bornes, au-delà de la durée demandée (secondes). Remplaçables par les tests.
+ */
+const limits = { sound: 60, time: 10 * 60 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const failure = (code, message) => Object.assign(new Error(message || code), { code })
@@ -160,7 +166,8 @@ const REFUSED = {
 async function capture(page, player, { start, end, span, signal, onStage, touch }) {
   const recording = new Recording()
   let state = null
-  let last = Date.now()
+  const began = Date.now()
+  let last = began
   let stopped = null
   let was = null
   signal?.throwIfAborted()
@@ -185,8 +192,12 @@ async function capture(page, player, { start, end, span, signal, onStage, touch 
         stopped = 'stalled'
         break
       }
-      touch?.()
       const total = state.live ? span : Math.min(end, state.duration ?? end) - start
+      if (recording.length > (total + limits.sound) * RATE || Date.now() - began > (total * 1.25 + limits.time) * 1000) {
+        stopped = recording.length > (total + limits.sound) * RATE ? 'looped' : 'slow'
+        break
+      }
+      touch?.()
       const done = state.origin === null ? 0 : state.time - (state.live ? state.origin : start)
       onStage?.(state.state === 'ad' ? 'ad' : 'listen', total > 0 && Number.isFinite(total) ? Math.max(0, Math.min(1, done / total)) : null)
     }
@@ -295,4 +306,4 @@ function explain(err, player) {
   return `This ${player.kind} cannot be listened to: ${REFUSED[err.code] || err.message}`
 }
 
-module.exports = { players, listen, explain, LIVE_MAX, _heard: heard, _resample: resample, _Recording: Recording }
+module.exports = { players, listen, explain, LIVE_MAX, _limits: limits, _heard: heard, _resample: resample, _Recording: Recording }

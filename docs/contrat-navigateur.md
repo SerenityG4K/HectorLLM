@@ -220,7 +220,7 @@ BrowserAction, BrowserFormInput, BrowserPageText, BrowserListen, BrowserTabs. `s
 | BrowserAction | `action` (left_click, right_click, double_click, triple_click, type, key, scroll, scroll_to, hover, left_click_drag, screenshot, zoom, wait), `coordinate?:[x,y]`, `ref?`, `text?`, `modifiers?` ("ctrl+shift"), `scroll_direction?`, `scroll_amount?` (1–10, déf. 3), `start_coordinate?`, `region?:[x0,y0,x1,y1]`, `duration?` (s, ≤10), `repeat?` (1–100), `scale?` (0.1–1), `tabId?` | `{ tabId, action, coordinate?, ref?, target?:{role,name}, text?, key?, direction?, amount?, url, title, navigated:bool, image?:{ path, width, height, thumb }, view?:{ pageHeight, top, bottom, above, below, area?:{ height, contentHeight, above, below } } }` (`view` : capture seulement, px CSS du document) |
 | BrowserFormInput | `ref`, `value` (texte, nombre, booléen), `tabId?` | `{ tabId, ref, role, name, kind:'text'|'checkbox'|'radio'|'select'|'contenteditable'|'other', value }` |
 | BrowserPageText | `tabId?`, `max_chars?` (20000) | `{ tabId, url, title, chars, truncated, source:'article'|'main'|'body' }` |
-| BrowserListen | `ref?` (lecteur), `time?` (« 1:00-3:30 », comme Read), `tabId?` | en cours : `{ tabId, url, title, kind:'video'|'audio', stage:'load'|'listen'|'ad'|'transcribe', progress:number|null }` ; fini : `{ tabId, url, title, kind, state:'ok'|'silent'|'no_audio'|'not_installed'|'unsupported'|'no_player', language, live:bool, durationMs|null, part:{ start, end }|null, stopped:'paused'|'stalled'|'changed'|'navigated'|null, lines }` |
+| BrowserListen | `ref?` (lecteur), `time?` (« 1:00-3:30 », comme Read), `tabId?` | en cours : `{ tabId, url, title, kind:'video'|'audio', stage:'load'|'listen'|'ad'|'transcribe', progress:number|null }` ; fini : `{ tabId, url, title, kind, state:'ok'|'silent'|'no_audio'|'not_installed'|'unsupported'|'no_player', language, live:bool, durationMs|null, part:{ start, end }|null, stopped:'paused'|'stalled'|'changed'|'navigated'|'looped'|'slow'|null, lines }` |
 | BrowserJavascript | `code` (alias `text`), `tabId?` | `{ tabId, code, result, type, error? }` |
 | BrowserConsole | `tabId?`, `limit?` (50, ≤200), `onlyErrors?`, `pattern?` | `{ tabId, entries:[{ level:'log'|'info'|'warn'|'error'|'debug', text, source?, url?, line?, time }], total }` |
 | BrowserNetwork | `tabId?`, `limit?` (50), `urlPattern?`, `requestId?` | `{ tabId, requests:[{ requestId, method, url, status, type, mimeType, size?, failed?, durationMs? }], body?:{ requestId, mimeType, text, truncated, base64:bool } }` |
@@ -338,6 +338,9 @@ disque : le son vient de la page, les paroles sont reconnues par `utils/speech`
 - **Après l'écoute**, le lecteur retrouve sa position, sa vitesse et son volume, en pause. YouTube
   relance la lecture quand on quitte la fin de la vidéo : le son n'est rendu qu'une fois le lecteur
   resté en pause.
+- **Page qui ramène ou ralentit son lecteur** : le serveur borne le son gardé (durée demandée plus
+  1 min, `looped`) et le temps passé (1,25 fois la durée demandée plus 10 min, `slow`). Sans cela, une
+  page piégée ferait durer l'écoute et remplirait la mémoire sans fin.
 - **Limites** : 30 min de vidéo par appel ; direct, 1 min par défaut et 5 au plus ; vidéo protégée
   (DRM) refusée. Une page qui remet aussitôt en pause (bandeau de cookies de YouTube) : l'erreur
   dit de traiter d'abord ce qu'elle demande.

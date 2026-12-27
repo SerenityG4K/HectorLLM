@@ -195,6 +195,9 @@ describe('Edge sans fenêtre : écoute d’un lecteur', { skip: NO_EDGE }, () =>
       // Page qui bloque son fil 0,35 s sur 0,5 : le son attend dans la file avant d'être lu.
       '/lente': page('<audio src="/son.wav" controls></audio><script>setInterval(() => { const t = performance.now(); while (performance.now() - t < 350); }, 500)</script>'),
       '/boucle': page('<audio src="/son.wav" loop controls></audio>'),
+      // Pages qui font durer l'écoute : retour en arrière sans fin, lecture au ralenti.
+      '/recul': page('<audio src="/son.wav" controls></audio><script>const a = document.querySelector("audio"); setInterval(() => { if (a.currentTime > 2) a.currentTime = 0.5 }, 30)</script>'),
+      '/ralenti': page('<audio src="/son.wav" controls></audio><script>const a = document.querySelector("audio"); setInterval(() => { if (!a.paused) a.playbackRate = 0.1 }, 5)</script>'),
       '/pub.wav': wav(2),
       '/rien': page('<p>Rien à entendre.</p>'),
       '/decor': page('<video src="/son.wav" autoplay muted loop width="900" height="500"></video>'),
@@ -311,6 +314,25 @@ describe('Edge sans fenêtre : écoute d’un lecteur', { skip: NO_EDGE }, () =>
     assert.ok(r.display.part.end >= 2.5 && r.display.part.end <= 5, JSON.stringify(r.display.part))
     assert.match(r.output, /^Listening stopped at 0:0[234]: the player stopped sending sound\.$/m)
     assert.match(r.output, /This browser runs without a window[^\n]*ask the user to open the HectorLLM window[^\n]*Then go on with time: "0:0[234]-"\.$/m)
+  })
+
+  test('page qui ramène ou ralentit son lecteur : l’écoute finit, le son gardé est borné', async () => {
+    const before = { ...L._limits }
+    try {
+      Object.assign(L._limits, { sound: 3, time: 60 })
+      await open('/recul')
+      const back = await listen({ time: '0:00-0:05' })
+      assert.equal(back.display.stopped, 'looped', back.output)
+      assert.ok(seconds(state.calls[0]) < 8 + 4, String(seconds(state.calls[0])))
+      assert.match(back.output, /^Listening stopped at 0:0\d: the page kept moving the player back\.$/m)
+      Object.assign(L._limits, { sound: 3, time: 4 })
+      await open('/ralenti')
+      const start = Date.now()
+      const slow = await listen({ time: '0:00-0:05' }).catch((err) => err)
+      assert.ok(Date.now() - start < 20000, `${Date.now() - start} ms`)
+      if (slow instanceof Error) assert.match(slow.message, /cannot be listened to/)
+      else assert.equal(slow.display.stopped, 'slow', slow.output)
+    } finally { Object.assign(L._limits, before) }
   })
 
   test('sans lecteur, vidéo de décor, lecteur d’un autre site dans un cadre', async () => {
