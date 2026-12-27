@@ -724,7 +724,7 @@ données de la discussion dedans. La règle est une liste de sources ; tout le r
 |---|---|
 | Messages de l'utilisateur | toutes, dans toutes ses discussions (`userGave` : une adresse notée en mémoire s'ouvre s'il l'a écrite un jour) ; pas la question du modèle à laquelle il répond ni l'option qu'il choisit (seule sa réponse libre compte), ni une discussion mentionnée |
 | Web, météo, lieux, sports | toutes, sauf la requête répétée |
-| Connecteurs, navigateur | toutes, sauf celles d'un site nommé par le modèle dans ses demandes ; plus aucune d'un connecteur où il a écrit, ni du navigateur après une saisie ou du JavaScript |
+| Connecteurs, navigateur | toutes, sauf celles d'un site nommé par le modèle dans ses demandes ; plus aucune là où il a pu écrire (voir plus bas) |
 | `view` | fichiers de `uploads/`, `web/` et `tool-results/`, sauf ceux que le modèle a modifiés |
 | `run_code` | celles d'une pièce jointe |
 | `read_conversation`, `conversation_search` | celles qui étaient déjà ouvrables dans la discussion citée |
@@ -734,9 +734,11 @@ données de la discussion dedans. La règle est une liste de sources ; tout le r
   `tool_history` ; `openTurn` la relit et `withoutProvenance` l'ôte de ce que le modèle reçoit.
   Sans elle (discussion d'avant la version 0.2.1), l'origine se déduit du nom de l'outil.
 - **Après une écriture :** le modèle peut composer une adresse dans le désordre, par remplacement
-  ou dans un texte déjà là ; aucune comparaison ne le retrouve. La source n'apprend donc plus rien
-  pour le reste de la discussion. Ce qu'elle avait montré avant reste ouvrable, et le navigateur
-  peut ouvrir le reste avec l'accord de l'utilisateur.
+  ou dans un texte déjà là ; aucune comparaison ne le retrouve. Un connecteur où il a écrit
+  n'apprend donc plus rien pour le reste de la discussion, le navigateur non plus (il peut ouvrir
+  ce texte) ; une saisie ou du JavaScript dans le navigateur ferme aussi tous les connecteurs. Ce
+  qui avait été montré avant reste ouvrable, et le navigateur peut ouvrir le reste avec l'accord de
+  l'utilisateur.
 - **Fichiers :** ceux que le modèle modifie dans un de ces trois dossiers sont notés dans
   `.extracted/.written.json`. `.extracted/` ne s'écrit pas et une branche le recopie. Un long
   résultat qui ne vient pas entièrement du dehors va dans `own-results/`.
@@ -746,7 +748,8 @@ données de la discussion dedans. La règle est une liste de sources ; tout le r
 - **Navigateur :** l'accord se donne par site. Une page `data:` et une action dans un onglet vide
   y échapperaient : le Chat les refuse, Hector Code les demande (`docs/contrat-navigateur.md` §2.5).
 - **Limites :** une page piégée peut proposer une liste de liens dont le choix trahit quelque
-  chose, et un connecteur peut rendre, dans une autre discussion, un texte que le modèle y a écrit.
+  chose, et un connecteur peut rendre, dans une autre discussion, un texte que le modèle y a écrit
+  (avec l'accord de l'utilisateur, qui voit ce texte, sauf s'il a toujours autorisé l'outil).
 
 Tests : `test/url-trust.test.js` (chaque détour joué sur de vrais tours, et les usages qui doivent
 rester ouverts).
@@ -1638,8 +1641,11 @@ machine du serveur et sur le processeur, sans service en ligne. L'utilisateur ch
 dans l'application ; le plus léger est proposé par défaut (sa décision).
 
 **Client :**
-- Bouton micro de la saisie ou Ctrl+Maj+D ; Échap annule. Le texte reconnu arrive au curseur et
-  n'est jamais envoyé tout seul.
+- Bouton micro de la saisie ou Ctrl+Maj+D ; Échap annule. Le texte s'écrit au curseur pendant
+  qu'on parle et n'est jamais envoyé tout seul. L'enregistrement est redonné au serveur environ
+  une fois par seconde ; les phrases finies se figent pour que la suite reste rapide (`live.rs`).
+  Le texte provisoire est tenu par `draft.rs` : une seule étape d'annulation, frappe de
+  l'utilisateur respectée.
 - Première utilisation : un panneau propose les trois modèles, le plus léger déjà choisi.
 - Le micro n'est ouvert que pendant l'écoute (WASAPI, mode partagé, 16 kHz mono), 10 min au plus.
 - Si la transcription échoue, l'enregistrement reste en mémoire : « Transcrire à nouveau » ou
@@ -1654,6 +1660,9 @@ dans l'application ; le plus léger est proposé par défaut (sa décision).
   taille et son empreinte vérifiées.
 - `engine.js` : un processus par morceau d'audio, un seul à la fois. La file rend la main après
   chaque morceau : une dictée passe entre deux morceaux d'une longue vidéo.
+- `warm.js` : pendant une dictée avec Parakeet, un seul processus garde le modèle chargé d'un
+  extrait à l'autre (contrat, §1.6). Il s'arrête 30 s après le dernier. Les modèles Whisper n'ont
+  pas ce mode : un processus par aperçu, donc un texte qui avance plus lentement.
 - `parse.js` : tout ce qui dépend de la présentation des sorties de `parakeet-cli` et
   `whisper-cli`. C'est le fichier à reprendre si une version la change.
 - `wav.js` : WAV PCM 16 bits, mono, 16 kHz ; niveau sonore, découpe aux silences.
@@ -1666,6 +1675,8 @@ dans l'application ; le plus léger est proposé par défaut (sa décision).
 - `parakeet-cli` sort avec le code 0 même quand il n'a pas pu lire le fichier : l'erreur se lit
   sur sa sortie d'erreur.
 - Les modèles inventent du texte dans le silence : un morceau muet ne leur est pas donné.
+- Un modèle de langage sur le processeur affame le moteur vocal : la dictée tourne avec une
+  priorité au-dessus de la normale.
 - L'audio de travail (`<données>/speech/tmp/`) est effacé après chaque appel, et au lancement
   suivant si le serveur a été tué.
 

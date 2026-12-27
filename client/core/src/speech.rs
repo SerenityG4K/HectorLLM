@@ -8,9 +8,12 @@
 //! (fenêtre réduite, écran remplacé) : on n'écoute jamais sans le montrer.
 
 mod dictation;
+mod draft;
+mod live;
 
 use std::collections::VecDeque;
 use std::io;
+use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -24,7 +27,7 @@ use crate::http::{self, Cancel, Request};
 use crate::prefs::Prefs;
 use crate::task::{self, Task};
 
-pub use dictation::{BAR_MIN, Dictation, MIC_SIZE, insert, level_bars, model_title, progress};
+pub use dictation::{BAR_MIN, Dictation, MIC_SIZE, Written, layout, level_bars, model_title, progress};
 
 /// Échantillons par seconde attendus par la reconnaissance vocale (mono, 16 bits).
 pub const SAMPLE_RATE: usize = 16_000;
@@ -240,6 +243,17 @@ impl Recorder {
         self.capture.end.lock().clone()
     }
 
+    /// Une copie de ces échantillons.
+    fn copy(&self, range: Range<usize>) -> Vec<i16> {
+        self.capture.track.lock().samples.get(range).unwrap_or_default().to_vec()
+    }
+
+    /// Tous les niveaux et le nombre d'échantillons.
+    fn with_levels<R>(&self, f: impl FnOnce(&[f32], usize) -> R) -> R {
+        let t = self.capture.track.lock();
+        f(&t.levels, t.samples.len())
+    }
+
     fn discarded(&self) -> bool {
         self.capture.discarded.load(Ordering::SeqCst)
     }
@@ -247,7 +261,7 @@ impl Recorder {
     /// Arrête l'écoute et garde ce qu'elle a enregistré.
     pub fn finish(self) -> Take {
         self.capture.stop(false);
-        Take { capture: self.capture.clone() }
+        Take { capture: self.capture.clone(), from: 0 }
     }
 }
 
@@ -261,9 +275,16 @@ impl Drop for Recorder {
 #[derive(Clone)]
 pub struct Take {
     capture: Arc<Capture>,
+    /// Ce qui précède a déjà été transcrit.
+    from: usize,
 }
 
 impl Take {
+    /// La suite seulement, à partir de cet échantillon.
+    fn after(self, from: usize) -> Self {
+        Take { from, ..self }
+    }
+
     /// Une copie des échantillons, une fois le micro refermé (bloquant : sur un fil de travail).
     /// Un pilote qui ne répond plus ne retient pas ce qui est déjà enregistré.
     pub fn samples(&self) -> Vec<i16> {
@@ -271,7 +292,7 @@ impl Take {
         while self.capture.end.lock().is_none() && Instant::now() < limit {
             std::thread::sleep(Duration::from_millis(5));
         }
-        self.capture.track.lock().samples.clone()
+        self.capture.track.lock().samples.get(self.from..).unwrap_or_default().to_vec()
     }
 }
 
@@ -601,15 +622,34 @@ pub fn listen_only(take: Take) -> Heard {
 /// moteur du serveur).
 pub fn transcribe(store: &Store, take: Take, cancel: &Cancel) -> ApiResult<Heard> {
     let samples = take.samples();
+    drop(take);
     if samples.len() < MIN_SAMPLES {
         return Ok(Heard::Nothing);
     }
     if is_silent(&samples) {
         return Ok(Heard::Silence);
     }
-    let body = wav(&samples);
-    drop(samples);
-    let path = format!("/api/speech/transcribe?language={}", http::enc(&store.language()));
+    let text = recognize(store, &samples, cancel, "final")?.text;
+    Ok(if text.is_empty() { Heard::Nothing } else { Heard::Text(text) })
+}
+
+/// Une phrase reconnue ; secondes depuis le début de l'audio envoyé.
+struct Segment {
+    start: f32,
+    end: f32,
+    text: String,
+}
+
+struct Reply {
+    text: String,
+    segments: Vec<Segment>,
+}
+
+/// Envoie de l'audio au serveur (bloquant). `live` : `partial` pour un aperçu pendant l'écoute,
+/// `final` pour la fin d'une dictée ; le serveur garde le modèle chargé de l'un à l'autre.
+fn recognize(store: &Store, samples: &[i16], cancel: &Cancel, live: &str) -> ApiResult<Reply> {
+    let body = wav(samples);
+    let path = format!("/api/speech/transcribe?live={live}&language={}", http::enc(&store.language()));
     // Pas de délai : dix minutes de parole sur un petit processeur en demandent plusieurs.
     let req = Request { method: "POST", path: &path, body: Some(&body), accept: "application/json", idle_timeout: None, cancel: Some(cancel) };
     let failed = |e: io::Error| if cancel.is_cancelled() { ApiError::cancelled() } else { ApiError::network(e) };
@@ -620,8 +660,15 @@ pub fn transcribe(store: &Store, take: Take, cancel: &Cancel) -> ApiResult<Heard
         let message = data.opt_str("error").unwrap_or("La transcription a échoué.").to_owned();
         return Err(ApiError { status, message, data: Some(data) });
     }
-    let text = data.str_of("text").trim();
-    Ok(if text.is_empty() { Heard::Nothing } else { Heard::Text(text.to_owned()) })
+    let secs = |s: &Value, k: &str| s.get(k).and_then(Value::as_f64).unwrap_or(0.0) as f32;
+    let segments = data.arr_of("segments").iter().map(|s| Segment { start: secs(s, "start"), end: secs(s, "end"), text: s.str_of("text").to_owned() }).collect();
+    Ok(Reply { text: data.str_of("text").trim().to_owned(), segments })
+}
+
+/// Une dictée commence : le serveur charge le modèle pendant les premiers mots.
+fn warm_up(ctx: &egui::Context, store: &Store) {
+    let api = store.api();
+    drop(Task::spawn(ctx, move || api.post("/api/speech/warm", &json!({})).is_ok()));
 }
 
 #[cfg(test)]

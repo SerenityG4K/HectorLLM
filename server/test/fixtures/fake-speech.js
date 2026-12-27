@@ -9,26 +9,53 @@
 //   FAKE_SPEECH_LANGUAGE  langue annoncée par whisper-cli avec -l auto (défaut : fr)
 //   FAKE_SPEECH_DELAY_MS  attente avant de répondre
 //   FAKE_SPEECH_MODE      load-fail (code 1), read-fail (erreur, mais code 0), plain (texte sans segments)
-//   FAKE_SPEECH_LOG       fichier où noter chaque appel (une ligne JSON)
+//   FAKE_SPEECH_LOG       fichier où noter chaque appel (une ligne JSON par WAV lu)
+//   FAKE_SPEECH_CRASH     parakeet-cli : s'arrête net au énième fichier lu
+// Sans -f, parakeet-cli traite l'un après l'autre les fichiers de la fin de sa ligne de commande.
 
 const fs = require('node:fs')
 
 const [program, ...args] = process.argv.slice(2)
 const value = (...names) => { const i = args.findIndex((a) => names.includes(a)); return i < 0 ? null : args[i + 1] }
 
-const wav = fs.readFileSync(value('-f'))
-const seconds = (wav.length - 44) / 32000
-const text = (process.env.FAKE_SPEECH_TEXT ?? 'Bonjour, ceci est un essai. L’été, il fait très chaud !').replaceAll('{s}', String(Math.round(seconds)))
 const mode = process.env.FAKE_SPEECH_MODE || ''
+let seconds = 0
+let text = ''
 
-if (process.env.FAKE_SPEECH_LOG) {
-  fs.appendFileSync(process.env.FAKE_SPEECH_LOG, `${JSON.stringify({ program, args, cwd: process.cwd(), seconds, pid: process.pid, header: wav.toString('latin1', 0, 4) })}\n`)
+function read(file) {
+  const wav = fs.readFileSync(file)
+  if (!wav.length) throw new Error('vide')
+  seconds = (wav.length - 44) / 32000
+  text = (process.env.FAKE_SPEECH_TEXT ?? 'Bonjour, ceci est un essai. L’été, il fait très chaud !').replaceAll('{s}', String(Math.round(seconds)))
+  if (process.env.FAKE_SPEECH_LOG) {
+    fs.appendFileSync(process.env.FAKE_SPEECH_LOG, `${JSON.stringify({ program, args, cwd: process.cwd(), seconds, pid: process.pid, header: wav.toString('latin1', 0, 4) })}\n`)
+  }
 }
 
 /** Écrit octet par octet autour des accents : une lecture peut couper un caractère. */
 function write(stream, s) {
   const b = Buffer.from(s, 'utf8')
   for (let i = 0; i < b.length; i += 5) stream.write(b.subarray(i, i + 5))
+}
+
+const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+
+/** Plusieurs fichiers : écrits aussitôt, comme le vrai (sorties non bloquantes sous Windows sinon). */
+function parakeetList(files) {
+  const say = (s) => fs.writeSync(2, s)
+  say(`Loading Parakeet model from: ${value('-m')}\n`)
+  if (mode === 'load-fail') { say(`error: failed to load Parakeet model from '${value('-m')}'\n`); return 1 }
+  say('Successfully loaded Parakeet model\n')
+  let done = 0
+  for (const file of files) {
+    say(`\nProcessing file: ${file}\n`)
+    try { read(file) } catch { say(`error: failed to read audio file '${file}'\n`); continue }
+    if (++done === Number(process.env.FAKE_SPEECH_CRASH)) process.exit(3)
+    pause(Number(process.env.FAKE_SPEECH_DELAY_MS) || 0)
+    say(`\nSegments (${text ? 1 : 0}):\n`)
+    if (text) say(`Segment 0: [0 -> ${Math.round(seconds * 100)}] "${text}"\nTokens [0]:\n`)
+  }
+  return 0
 }
 
 function parakeet() {
@@ -79,4 +106,7 @@ function whisper() {
   return 0
 }
 
-setTimeout(() => { process.exitCode = program === 'whisper-cli' ? whisper() : parakeet() }, Number(process.env.FAKE_SPEECH_DELAY_MS) || 0)
+if (value('-f')) {
+  read(value('-f'))
+  setTimeout(() => { process.exitCode = program === 'whisper-cli' ? whisper() : parakeet() }, Number(process.env.FAKE_SPEECH_DELAY_MS) || 0)
+} else process.exitCode = parakeetList(args.slice(args.indexOf('--print-segments') + 1))

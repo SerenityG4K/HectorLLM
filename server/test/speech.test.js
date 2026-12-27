@@ -630,7 +630,7 @@ test('route transcribe : texte, langue, durées ; vide ; pas installé ; trop gr
   const r = await api('POST', '/transcribe?language=fr', { type: 'audio/wav', body: wav([2, 6000]) })
   assert.equal(r.status, 200)
   const body = await r.json()
-  assert.deepEqual(Object.keys(body), ['text', 'language', 'durationMs', 'elapsedMs'])
+  assert.deepEqual(Object.keys(body), ['text', 'segments', 'language', 'durationMs', 'elapsedMs'])
   assert.deepEqual([body.text, body.language, body.durationMs], ['Ça marche.', null, 2000])
   assert.ok(Number.isInteger(body.elapsedMs))
   const silent = await api('POST', '/transcribe', { type: 'audio/x-wav', body: wav([2, 0]) })
@@ -640,6 +640,69 @@ test('route transcribe : texte, langue, durées ; vide ; pas installé ; trop gr
   const huge = await api('POST', '/transcribe', { type: 'audio/wav', body: Buffer.alloc(64 * 1024 * 1024 + 1) })
   assert.equal(huge.status, 413)
   assert.match((await huge.json()).error, /64 Mo au plus/)
+})
+
+test('dictée en cours : le modèle reste chargé d’un extrait à l’autre, puis rend sa mémoire', { skip: !isWin }, async (t) => {
+  t.after(() => engine.cool())
+  useFake({ FAKE_SPEECH_TEXT: 'Extrait de {s} secondes, voilà.', FAKE_SPEECH_DELAY_MS: '150' })
+  parakeet()
+  const live = async (seconds, query = 'live=partial') => (await (await api('POST', `/transcribe?${query}`, { type: 'audio/wav', body: wav([seconds, 6000]) })).json())
+  assert.equal((await api('POST', '/warm')).status, 204)
+  for (const s of [2, 3, 5]) assert.equal((await live(s)).text, `Extrait de ${s} secondes, voilà.`)
+  const { segments } = await live(4)
+  assert.deepEqual(segments, [{ start: 0, end: 4, text: 'Extrait de 4 secondes, voilà.' }])
+  assert.equal((await live(2, 'language=fr')).text, 'Extrait de 2 secondes, voilà.')
+  assert.equal((await live(6)).text, 'Extrait de 6 secondes, voilà.')
+  const pids = calls().map((c) => c.pid)
+  assert.deepEqual(pids.map((p) => p === pids[0]), [true, true, true, true, false, true], 'un seul processus pour la dictée, un autre pour le reste')
+  assert.equal(leftovers().length, 0, 'rien de la voix sur le disque')
+  assert.equal(os.getPriority(pids[0]), os.constants.priority.PRIORITY_ABOVE_NORMAL, 'avant un modèle de langage qui occupe le processeur')
+  // Un silence n'appelle pas le moteur ; une demande abandonnée ne fait pas recharger le modèle.
+  assert.equal((await (await api('POST', '/transcribe?live=partial', { type: 'audio/wav', body: wav([2, 0]) })).json()).text, '')
+  const gone = new AbortController()
+  const left = fetch(`${origin}/api/speech/transcribe?live=partial`, { method: 'POST', headers: { 'content-type': 'audio/wav' }, body: wav([7, 6000]), signal: gone.signal }).catch((e) => e)
+  await until(() => calls().length === 7)
+  gone.abort()
+  assert.equal((await left).name, 'AbortError')
+  assert.equal((await live(8)).text, 'Extrait de 8 secondes, voilà.')
+  assert.equal(calls().at(-1).pid, pids[0])
+  // Plus rien à transcrire, ou modèle changé : le processus s'arrête.
+  t.mock.property(engine.limits, 'warmIdleMs', 150)
+  await live(2)
+  await until(() => !alive(pids[0]), 'processus encore là')
+  await live(2)
+  await api('PATCH', '/', json({ model: 'whisper-small-q5' }))
+  await until(() => !alive(calls().at(-1).pid), 'ancien modèle encore chargé')
+})
+
+test('dictée en cours : programme arrêté en route, extrait trop long, moteur sans attente', { skip: !isWin }, async (t) => {
+  t.after(() => engine.cool())
+  useFake({ FAKE_SPEECH_TEXT: 'Toujours là.', FAKE_SPEECH_CRASH: '2' })
+  parakeet()
+  const live = (signal) => speech.transcribeFile(wav([2, 6000]), { live: true, signal })
+  for (let i = 0; i < 4; i++) assert.equal((await live()).text, 'Toujours là.', `extrait ${i + 1} : repris par un autre processus`)
+  await engine.cool()
+  // Abandonné pendant un extrait qui dure : le programme n'occupe pas la file.
+  t.mock.property(engine.limits, 'graceMs', 100)
+  Object.assign(process.env, { FAKE_SPEECH_CRASH: '', FAKE_SPEECH_DELAY_MS: '20000' })
+  const before = calls().length
+  const gone = new AbortController()
+  const left = live(gone.signal).catch((e) => e)
+  await until(() => calls().length === before + 1)
+  gone.abort()
+  assert.equal((await left).name, 'AbortError')
+  await until(() => !alive(calls().at(-1).pid), 'processus encore là')
+  await until(() => leftovers().length === 0, 'audio encore là')
+  process.env.FAKE_SPEECH_DELAY_MS = '0'
+  assert.equal((await live()).text, 'Toujours là.')
+  // Whisper n'a pas ce mode : un processus par extrait. Une panne du modèle se dit toujours.
+  settings.saveSettings({ speech: { model: 'whisper-small-q5' } })
+  assert.equal((await live()).text, 'Toujours là.')
+  assert.equal(calls().at(-1).program, 'whisper-cli')
+  parakeet()
+  await engine.cool()
+  process.env.FAKE_SPEECH_MODE = 'load-fail'
+  await assert.rejects(live(), /failed to load Parakeet model/)
 })
 
 test('route transcribe : client parti, le processus est arrêté ; rien de la voix dans les journaux', async (t) => {

@@ -408,10 +408,16 @@ Hector Code ; `Shared::speech` (`speech::Store`) garde l'état de `/api/speech`.
 - Dans une saisie :
   - `keys` à chaque image du mode, avant ce qui lit Échap ou Entrée, même si la saisie n'est
     pas dessinée : c'est ce qui annule l'écoute laissée par l'autre mode ;
-  - `update` rend le texte reconnu une fois, `insert` le pose au curseur (une étape
-    d'annulation) ;
+  - `update` avant de dessiner la zone de texte : elle écrit elle-même dans la saisie ce qui
+    vient d'être compris, et rend `Written::Partial` pendant l'écoute, `Written::Final` à la fin ;
+  - `tentative` donne la fin qui peut encore changer, et `speech::layout` (metteur en page du
+    `TextEdit`) la dessine plus pâle ;
   - `bar` remplace la rangée de boutons quand `active()`, sinon `button` ;
   - `leave` au changement de discussion ou de session.
+- Texte au fil de la parole : `speech/live.rs` décide quoi redemander au serveur et quelles
+  phrases se figent ; `speech/draft.rs` tient le texte provisoire dans la saisie (annulation en
+  une étape, frappe de l'utilisateur autour ou dedans). Un aperçu qui échoue ne se dit pas : la fin
+  de la dictée transcrit tout ce qui reste.
 - Un enregistrement dont la transcription échoue est gardé (`kept`) : le bouton propose alors de
   le transcrire à nouveau ou de le jeter.
 - L'interface n'attend jamais : micro, liste des appareils et serveur passent par des fils.

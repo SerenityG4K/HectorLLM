@@ -39,6 +39,8 @@ enum Behavior {
     /// Débranché au bout de tant d'échantillons.
     LostAfter(usize),
     Panics,
+    /// Un enregistrement, à la vitesse réelle, puis du silence.
+    Plays(std::sync::Arc<Vec<i16>>),
 }
 
 struct Mic {
@@ -101,13 +103,17 @@ impl Microphone for FakeMic {
         OPENED.fetch_add(1, Ordering::SeqCst);
         let _held = Held;
         capture.opened();
-        let mut n = 0;
+        let (mut n, began) = (0, Instant::now());
         while capture.running() {
             if behavior == Behavior::Panics {
                 panic!("incident simulé du micro (attendu)");
             }
             std::thread::sleep(Duration::from_millis(5));
-            let chunk: Vec<i16> = (n..n + speed * 5).map(|i| if behavior == Behavior::Muted { 0 } else { voice(i) }).collect();
+            let chunk: Vec<i16> = match &behavior {
+                Behavior::Muted => vec![0; speed * 5],
+                Behavior::Plays(sound) => (n..began.elapsed().as_millis() as usize * SAMPLE_RATE / 1000).map(|i| sound.get(i).copied().unwrap_or(0)).collect(),
+                _ => (n..n + speed * 5).map(voice).collect(),
+            };
             capture.push(&chunk);
             n += chunk.len();
             mic().lock().samples = n;
@@ -417,6 +423,109 @@ fn leaving_or_cancelling_releases_the_microphone() {
 }
 
 /// Pendant la transcription : l'annuler arrête le moteur ; changer de discussion ne la perd pas.
+/// Le texte s'écrit pendant qu'on parle, se corrige, puis la fin le remplace : une seule étape
+/// d'annulation. Échap rend la saisie d'avant.
+#[test]
+fn the_text_appears_while_speaking() {
+    let _gpu = gpu();
+    let (server, mut h) = chat("voice_live", true, SIZE);
+    write(&mut h, CHAT, "Voici : fin");
+    for _ in 0..4 {
+        h.key_press(Key::ArrowLeft);
+        h.step();
+    }
+    fixture(&server, json!({ "text": "Un très grand chat qui dort.", "live": [{ "text": "Un très" }, { "min": 2.0, "text": "Un très grand chat qui…" }] }));
+    shortcut(&mut h);
+    settle(&mut h, "premier aperçu", |h| text(h, CHAT) == "Voici : Un très fin");
+    assert!(open_now() == 1 && button(&h, "Terminer la dictée") && !button(&h, "Envoyer"), "l'écoute continue");
+    settle(&mut h, "aperçu suivant", |h| text(h, CHAT) == "Voici : Un très grand chat qui fin");
+    capture_now(&mut h, "voix-30-en-direct");
+    h.key_press(Key::Enter);
+    h.step();
+    settle(&mut h, "texte final", |h| text(h, CHAT) == "Voici : Un très grand chat qui dort. fin");
+    released(&mut h);
+    settle(&mut h, "au repos", |h| button(h, "Dicter"));
+    let s = seen(&server);
+    assert!(s["previews"].as_u64().unwrap() >= 2 && s["warmed"] == 1 && s["last"]["live"] == "final", "{s}");
+    h.get_by_label(CHAT).type_text(" Vraiment.");
+    h.step();
+    h.step();
+    assert_eq!(text(&h, CHAT), "Voici : Un très grand chat qui dort. Vraiment. fin");
+    for _ in 0..2 {
+        h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+        h.step();
+        h.step();
+    }
+    assert_eq!(text(&h, CHAT), "Voici : fin", "les aperçus ne sont pas des étapes d'annulation");
+
+    fixture(&server, json!({ "live": [{ "text": "À oublier" }] }));
+    shortcut(&mut h);
+    settle(&mut h, "aperçu", |h| text(h, CHAT).contains("À oublier"));
+    h.key_press(Key::Escape);
+    h.step();
+    released(&mut h);
+    settle(&mut h, "saisie rendue", |h| text(h, CHAT) == "Voici : fin" && button(h, "Dicter"));
+    assert_eq!(seen(&server)["requests"], 1);
+    assert_no_panic(&h);
+}
+
+/// Ce que l'utilisateur corrige pendant qu'il parle est à lui : la suite vient après.
+#[test]
+fn correcting_while_speaking_is_kept() {
+    let _gpu = gpu();
+    let (server, mut h) = chat("voice_correct", true, SIZE);
+    fixture(&server, json!({ "text": "et la suite.", "live": [{ "text": "Un chas" }] }));
+    shortcut(&mut h);
+    settle(&mut h, "aperçu", |h| text(h, CHAT) == "Un chas");
+    fixture(&server, json!({ "live": [{ "text": "et la" }] }));
+    // L'aperçu a pu se répéter entre-temps : le texte est le même.
+    h.key_press(Key::Backspace);
+    settle(&mut h, "la suite, après la correction", |h| text(h, CHAT) == "Un cha et la");
+    h.get_by_label(CHAT).type_text("t");
+    settle(&mut h, "la frappe reste où l'on corrige", |h| text(h, CHAT) == "Un chat et la");
+    click(&mut h, "Terminer la dictée");
+    settle(&mut h, "fin", |h| text(h, CHAT) == "Un chat et la suite." && button(h, "Dicter"));
+    released(&mut h);
+    assert_no_panic(&h);
+}
+
+/// Longue dictée : les phrases finies se figent, et la fin ne transcrit que le reste. Si elle
+/// échoue, seul ce reste est à transcrire à nouveau.
+#[test]
+fn a_long_dictation_settles_its_sentences() {
+    let _gpu = gpu();
+    let (server, mut h) = chat("voice_long", true, SIZE);
+    let long = json!([{ "text": "Une phrase" }, { "min": 8.2, "segments": [{ "start": 0.0, "end": 5.0, "text": "Une phrase finie." }, { "start": 5.4, "end": 8.2, "text": "Et la" }] }, { "text": "Et la suite" }]);
+    fixture(&server, json!({ "live": long, "text": "Et la suite, entière." }));
+    shortcut(&mut h);
+    settle(&mut h, "phrase figée", |h| text(h, CHAT) == "Une phrase finie. Et la suite");
+    capture_now(&mut h, "voix-31-longue");
+    talk(&mut h, 200);
+    let total = mic().lock().samples as f64 / f64::from(SAMPLE_RATE as u32);
+    shortcut(&mut h);
+    settle(&mut h, "fin", |h| text(h, CHAT) == "Une phrase finie. Et la suite, entière.");
+    let sent = seen(&server)["last"]["seconds"].as_f64().unwrap();
+    assert!(sent < total - 4.5, "{sent} s envoyées sur {total}");
+    released(&mut h);
+
+    settle(&mut h, "au repos", |h| button(h, "Dicter"));
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.key_press(Key::Backspace);
+    h.step();
+    h.step();
+    assert_eq!(text(&h, CHAT), "");
+    fixture(&server, json!({ "live": long, "fail": "transcribe" }));
+    shortcut(&mut h);
+    settle(&mut h, "phrase figée", |h| text(h, CHAT) == "Une phrase finie. Et la suite");
+    shortcut(&mut h);
+    settle(&mut h, "échec", |h| button(h, "Transcrire à nouveau"));
+    assert_eq!(text(&h, CHAT), "Une phrase finie.", "ce qui est sûr reste");
+    fixture(&server, json!({ "fail": null }));
+    click(&mut h, "Transcrire à nouveau");
+    settle(&mut h, "le reste", |h| text(h, CHAT) == "Une phrase finie. Et la suite, entière.");
+    assert_no_panic(&h);
+}
+
 #[test]
 fn a_transcription_can_be_cancelled_and_survives_a_change_of_conversation() {
     let _gpu = gpu();
@@ -630,7 +739,8 @@ fn dictates_through_the_real_server() {
     listening(&mut h);
     talk(&mut h, 500);
     shortcut(&mut h);
-    settle(&mut h, "texte du vrai serveur", |h| text(h, CHAT) == "Bonjour, ceci est un essai. L’été, il fait très chaud !");
+    // (un aperçu donne déjà ce texte : la fin est le retour du bouton)
+    settle(&mut h, "texte du vrai serveur", |h| button(h, "Dicter") && text(h, CHAT) == "Bonjour, ceci est un essai. L’été, il fait très chaud !");
     assert_eq!((seen(&server)["requests"].as_u64(), working()), (Some(0), 0), "le faux routeur n'a rien vu, rien ne reste sur le disque");
 
     fixture(&server, json!({ "engine": "fake", "delay": 30_000 }));
@@ -686,6 +796,36 @@ fn dictates_in_hector_code() {
     h.key_press(Key::Enter);
     h.step();
     settle(&mut h, "demande envoyée", |h| text(h, CODE).is_empty());
+    assert_no_panic(&h);
+}
+
+/// Dans Hector Code aussi, et la fin d'un long texte reste en vue.
+#[test]
+fn the_text_appears_while_speaking_in_hector_code() {
+    let _gpu = gpu();
+    let (server, mut h, _cleanup) = code("voice_code_live", SIZE);
+    let long = "Regarde le fichier de configuration du serveur et dis-moi pourquoi il refuse de démarrer. ".repeat(14);
+    fixture(&server, json!({ "text": "Corrige le test.", "live": [{ "text": "Corrige" }, { "min": 2.0, "text": long.trim() }] }));
+    write(&mut h, CODE, "S’il te plaît :");
+    shortcut(&mut h);
+    settle(&mut h, "premier aperçu", |h| text(h, CODE) == "S’il te plaît : Corrige");
+    capture_now(&mut h, "voix-32-code-en-direct");
+    settle(&mut h, "long aperçu", |h| text(h, CODE).len() > 1000);
+    talk(&mut h, 400);
+    capture_now(&mut h, "voix-33-code-long");
+    let (field, bar) = (h.get_by_label(CODE).rect(), h.query_all_by_role_and_label(Role::Button, "Terminer la dictée").next().unwrap().rect());
+    assert!(field.bottom() < bar.bottom() + 40.0, "la fin du texte est en vue : {field:?}, {bar:?}");
+    shortcut(&mut h);
+    settle(&mut h, "fin", |h| text(h, CODE) == "S’il te plaît : Corrige le test." && button(h, "Dicter"));
+    released(&mut h);
+
+    fixture(&server, json!({ "live": [{ "text": "À oublier" }] }));
+    shortcut(&mut h);
+    settle(&mut h, "aperçu", |h| text(h, CODE).contains("À oublier"));
+    h.key_press(Key::Escape);
+    h.step();
+    released(&mut h);
+    settle(&mut h, "saisie rendue", |h| text(h, CODE) == "S’il te plaît : Corrige le test." && button(h, "Dicter"));
     assert_no_panic(&h);
 }
 
@@ -853,6 +993,62 @@ fn the_settings_tab_manages_models_language_and_microphone() {
     h.query_all_by_role_and_label(Role::Button, "Supprimer").last().unwrap().click();
     h.step();
     settle(&mut h, "supprimé", |h| !button(h, "Supprimer Parakeet v3") && button(h, "Installer (396,4 Mo)"));
+    assert_no_panic(&h);
+}
+
+/// Le vrai moteur et un enregistrement à soi, joué à la vitesse réelle dans le micro simulé.
+/// `HECTOR_VOICE_ENGINE` : copie d'un dossier `<données>/speech` où Parakeet est installé ;
+/// `HECTOR_VOICE_WAV` : WAV 16 kHz mono, 16 bits. Lancer avec `--ignored --nocapture`.
+#[test]
+#[ignore = "demande un moteur installé et un enregistrement"]
+fn a_real_recording_appears_while_it_plays() {
+    let _gpu = gpu();
+    let engine = PathBuf::from(std::env::var("HECTOR_VOICE_ENGINE").expect("HECTOR_VOICE_ENGINE"));
+    let wav = std::fs::read(std::env::var("HECTOR_VOICE_WAV").expect("HECTOR_VOICE_WAV")).unwrap();
+    let sound: Vec<i16> = wav[44..].chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
+    let secs = sound.len() as f32 / SAMPLE_RATE as f32;
+    set_mic(Behavior::Plays(sound.into()));
+    let server = FixtureServer::start("voice_engine", "demo");
+    // Des liens vers les fichiers : effacer les données de l'essai n'efface pas la copie.
+    let mut dirs = vec![PathBuf::new()];
+    while let Some(dir) = dirs.pop() {
+        std::fs::create_dir_all(server.data.join("speech").join(&dir)).unwrap();
+        for e in std::fs::read_dir(engine.join(&dir)).unwrap().flatten() {
+            let to = dir.join(e.file_name());
+            if e.path().is_dir() { dirs.push(to) } else { std::fs::hard_link(e.path(), server.data.join("speech").join(to)).unwrap() }
+        }
+    }
+    server.api().patch("/api/speech", &json!({ "model": "parakeet-v3-q4k" })).unwrap();
+    let mut h = harness(&server, SIZE);
+    settle(&mut h, "mode Chat", |h| exists(h, CHAT) && button(h, "Dicter"));
+    settle(&mut h, "modèle choisi", |h| !h.get_by_role_and_label(Role::Button, "Dicter").accesskit_node().is_disabled());
+    settle(&mut h, "discussion chargée", |h| has_text(h, "Quelle heure est-il à Tokyo"));
+    shortcut(&mut h);
+    listening(&mut h);
+    let (began, mut shown, mut changes) = (Instant::now(), String::new(), 0);
+    let mut follow = |h: &Harness<'_, HectorApp>| {
+        let now = text(h, CHAT);
+        if now != shown {
+            changes += 1;
+            eprintln!("{:5.1} s  {now}", began.elapsed().as_secs_f32());
+            shown = now;
+        }
+        changes
+    };
+    while began.elapsed().as_secs_f32() < secs + 0.3 {
+        h.step();
+        std::thread::sleep(Duration::from_millis(15));
+        follow(&h);
+    }
+    let live = follow(&h);
+    let end = Instant::now();
+    shortcut(&mut h);
+    settle(&mut h, "fin", |h| button(h, "Dicter"));
+    follow(&h);
+    eprintln!("{live} aperçus en {secs:.1} s ; fin en {:.2} s", end.elapsed().as_secs_f32());
+    assert!(live as f32 >= secs / 4.0, "le texte avance pendant la parole");
+    assert!(!text(&h, CHAT).is_empty());
+    released(&mut h);
     assert_no_panic(&h);
 }
 

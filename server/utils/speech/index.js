@@ -6,11 +6,13 @@
  *   status()                       état complet (GET /api/speech/status)
  *   ready()                        moteur et modèle choisi installés ?
  *   transcribeFile(wav, options)   → { text, segments: [{ start, end, text }], language, durationMs }
+ *   warmUp()                       charge le modèle d'avance : une dictée commence
  *   install(id), cancel(), removeModel(id), configure({ model, language })
  *   sweepOnce()                    efface ce qu'un arrêt brutal a laissé (au lancement)
  *
  * `transcribeFile` : `wav` = chemin (ou octets) d'un WAV PCM 16 bits, mono, 16 kHz ; options
- * { language: 'auto'|'fr'|… (défaut : le réglage), signal: AbortSignal, onProgress: (0..1) => void } ;
+ * { language: 'auto'|'fr'|… (défaut : le réglage), signal: AbortSignal, onProgress: (0..1) => void,
+ * live: true (extrait d'une dictée en cours : le modèle reste chargé pour le suivant) } ;
  * `start` et `end` en secondes. Un audio vide ou silencieux rend un texte vide. Rejette avec
  * err.code = 'not_installed' si le moteur ou le modèle manque, 'bad_audio' si le fichier n'est pas
  * le WAV attendu, et err.name = 'AbortError' après un arrêt.
@@ -89,6 +91,7 @@ async function cancel() {
 }
 
 async function removeModel(id) {
+  await engine.cool()
   await installer.removeModel(id)
   if (setting().model === id) save({ model: null })
   return status()
@@ -107,15 +110,22 @@ function configure(patch) {
     if (!next.language) throw bad('Langue inconnue : « auto » ou un code comme « fr » ou « en ».')
   }
   if (Object.keys(next).length) save(next)
+  if (next.model !== undefined) engine.cool()
   return status()
 }
 
-async function transcribeFile(source, { language, signal, onProgress } = {}) {
+/** Ce qu'il faut au moteur pour lancer le programme d'un modèle. */
+const programOf = (model) => ({ kind: model.kind, root: installer.root(), engineDir: installer.engineDir(), model: `models/${model.file}` })
+
+function warmUp() {
+  if (ready()) engine.warmUp(programOf(currentModel()))
+}
+
+async function transcribeFile(source, { language, signal, onProgress, live = false } = {}) {
   if (!ready()) {
     throw Object.assign(new Error(installer.unsupportedReason() || 'La reconnaissance vocale n’est pas installée : installez-la dans Réglages › Voix.'), { code: 'not_installed', status: 409 })
   }
   sweepOnce()
-  const root = installer.root()
   const model = currentModel()
   const program = engine.PROGRAMS[model.kind]
   const lang = normalizeLanguage(language === undefined ? setting().language : language) || 'auto'
@@ -138,8 +148,7 @@ async function transcribeFile(source, { language, signal, onProgress } = {}) {
       let pcm = await wav.read(start, frames)
       if (pcm.length < MIN_FRAMES * 2) pcm = Buffer.concat([pcm], MIN_FRAMES * 2)
       const r = await engine.transcribeChunk({
-        kind: model.kind, root, engineDir: installer.engineDir(), model: `models/${model.file}`,
-        wav: wavs.encodeWav(pcm), seconds: frames / wavs.RATE, language: lang, signal,
+        ...programOf(model), wav: wavs.encodeWav(pcm), seconds: frames / wavs.RATE, language: lang, live, signal,
         onProgress: (p) => report(done + p * frames),
       })
       done += frames
@@ -161,4 +170,4 @@ async function transcribeFile(source, { language, signal, onProgress } = {}) {
   }
 }
 
-module.exports = { status, ready, transcribeFile, install, cancel, removeModel, configure, sweepOnce }
+module.exports = { status, ready, warmUp, transcribeFile, install, cancel, removeModel, configure, sweepOnce }

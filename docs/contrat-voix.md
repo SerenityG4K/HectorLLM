@@ -12,8 +12,11 @@ descriptions d'outils et sorties pour le modèle en anglais, commentaires du cod
 - **Sur le processeur** : la carte graphique reste au modèle de langage (`--no-gpu`).
 - Moteur : binaires officiels de whisper.cpp (`whisper-bin-x64.zip`, version b5907, 9 168 428
   octets, sha256 `ecca07b277d943e9b9f4712856a144b857271a6b333104e511e1988e80db582b`), qui
-  contiennent `whisper-cli` et `parakeet-cli`. Un appel = un processus (rien ne reste en
-  mémoire entre deux dictées), un seul à la fois, file d'attente.
+  contiennent `whisper-cli` et `parakeet-cli`. Un seul processus à la fois, file d'attente. Rien
+  ne reste en mémoire 30 s après une dictée.
+- **La dictée s'écrit pendant qu'on parle** (demande de l'utilisateur, 27 déc. 2026) : le client
+  redonne l'enregistrement environ une fois par seconde (§2.1), et le modèle Parakeet reste chargé
+  d'un extrait à l'autre (§1.6).
 - **Rien n'est téléchargé sans un clic de l'utilisateur** sur un bouton qui donne la taille.
 - **L'utilisateur choisit son modèle dans l'appli, le plus léger est proposé par défaut**
   (sa décision, 27 déc. 2026) : `whisper-small-q5`, 190 Mo. Le choix est offert dès la première
@@ -61,13 +64,18 @@ descriptions d'outils et sorties pour le modèle en anglais, commentaires du cod
 - `DELETE /api/speech/models/:id` → `status`.
 - `PATCH /api/speech` `{ "model"?, "language"? }` → `status` (réglage `speech` de `models/setting.js`).
 
-### 1.3 `POST /api/speech/transcribe?language=auto|fr|en|…`
+### 1.3 `POST /api/speech/transcribe?language=auto|fr|en|…[&live=partial|final]`
 Corps `audio/wav` (PCM 16 bits, mono, 16 kHz ; 64 Mo au plus) →
-`{ "text": "…", "language": "fr"|null, "durationMs": 8200, "elapsedMs": 900 }`.
+`{ "text": "…", "segments": [{ "start": 0, "end": 5.04, "text": "…" }], "language": "fr"|null, "durationMs": 8200, "elapsedMs": 900 }`
+(`start`, `end` : secondes). `live` : extrait d'une dictée, aperçu pendant l'écoute ou fin ; le
+modèle reste chargé pour le suivant, et le moteur passe avant les autres programmes.
 409 `{ "error": "…", "code": "not_installed" }` si le moteur ou le modèle manque. Audio vide ou
 silencieux : `text` vide, pas d'erreur. Client parti : le processus est arrêté. Le WAV temporaire
 est effacé dans tous les cas (s'il reste après un arrêt brutal du serveur, il l'est au lancement
 suivant) ; ni l'audio ni le texte ne vont dans un journal.
+
+`POST /api/speech/warm` → 204 : une dictée commence, le modèle se charge pendant les premiers mots.
+Sans effet si rien n'est installé ou si le modèle choisi ne reste pas chargé.
 
 ### 1.4 Module (`server/utils/speech/index.js`)
 `status()`, `ready()`, `transcribeFile(wavPath, { language, signal, onProgress }) → { text, segments: [{ start, end, text }], language, durationMs }`
@@ -83,6 +91,20 @@ remplace le moteur dans les tests.
 
 Moteur : `https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-x64.zip`.
 
+### 1.6 Modèle gardé chargé (`server/utils/speech/warm.js`)
+`parakeet-cli` charge son modèle une fois, puis lit ses fichiers l'un après l'autre. Il reçoit
+200 paires de noms : une barrière (tube nommé de Windows), puis un WAV qui n'existe pas encore. Il
+attend à la barrière, modèle chargé ; un extrait arrive, le WAV est écrit, la barrière s'ouvre.
+- Un extrait de 5 s : environ 0,3 s, contre 1 à 2,5 s avec un processus neuf.
+- Le programme s'arrête 30 s après le dernier extrait, et au changement ou à la suppression du
+  modèle. Entre deux extraits il ne calcule pas : une autre transcription (vidéo) peut passer.
+- Demande abandonnée : l'extrait en cours a 3 s pour finir, sinon le programme est arrêté.
+- Il s'est arrêté tout seul : l'extrait est repris par un processus ordinaire.
+- `whisper-cli` écarte au lancement les fichiers qui n'existent pas : avec un modèle Whisper,
+  chaque aperçu est un processus, et le texte avance plus lentement.
+- Priorité au-dessus de la normale : un modèle de langage qui occupe tous les cœurs rendait la
+  dictée cent fois plus lente (5 s de parole : plus de 25 s, contre 0,25 s).
+
 ## 2. Client : dictée
 
 - Bouton micro à droite de la saisie, avant « Envoyer », dans le Chat et Hector Code (même
@@ -92,7 +114,9 @@ Moteur : `https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whispe
   choisi, « Installer » / « Annuler », progression) ; **écoute** (niveau du micro
   animé, durée, « Terminer », « Annuler » ; Échap annule) ; **transcription** ; **erreur** en une
   phrase, avec quoi faire (aucun micro, accès refusé par Windows, moteur absent).
-- Le texte arrive à la place du curseur (espace ajoutée si besoin), une seule étape d'annulation.
+- Le texte s'écrit à la place du curseur (espace ajoutée si besoin) pendant l'écoute, et sa fin,
+  qui peut encore changer, est plus pâle. Toute la dictée est une seule étape d'annulation ;
+  l'annuler (Échap) rend la saisie d'avant.
 - Durée maximale d'une dictée : 10 min (arrêt et transcription d'office). Changer de discussion
   ou de mode pendant l'écoute l'annule ; pendant la transcription, le texte va à la saisie d'où il
   vient, ou est abandonné si elle n'existe plus.
@@ -100,6 +124,18 @@ Moteur : `https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whispe
   en mode partagé, converti en 16 kHz mono. Le micro n'est ouvert que pendant l'écoute.
 - Réglages › **Voix** : modèle (installer, choisir, supprimer), langue (automatique, français,
   anglais…), micro (défaut de Windows ou un appareil, préférence locale), essai du micro.
+
+### 2.1 Au fil de la parole (`core/src/speech/live.rs`, `draft.rs`)
+
+- Un aperçu à la fois : au moins 0,8 s d'audio, 0,5 s de nouveau où quelqu'un parle, puis un répit
+  de la moitié de la durée du précédent (0,2 s au moins). Deux échecs de suite : plus d'aperçu, la
+  dictée se transcrit à la fin.
+- À partir de 8 s, les phrases finies depuis 1,5 s se figent, et la suite repart après elles. À
+  20 s sans fin de phrase, coupe d'office à l'endroit le plus calme entre 10 et 20 s.
+- À la fin, seul ce qui n'est pas figé est transcrit (`live=final`), et remplace l'aperçu. En cas
+  d'échec, les phrases figées restent et « Transcrire à nouveau » donne la suite.
+- L'utilisateur écrit autour du texte dicté : sa frappe et son curseur restent en place. Il corrige
+  le texte dicté lui-même : ce texte est à lui, et la suite vient après.
 
 ## 3. Lecture audio et vidéo (`Read`)
 

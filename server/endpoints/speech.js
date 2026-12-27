@@ -6,7 +6,10 @@
 //   POST   /install       { model } → 202 et l'état ; télécharge en tâche de fond
 //   POST   /cancel        arrête l'installation, efface les fichiers partiels → état
 //   DELETE /models/:id    → état
-//   POST   /transcribe?language=auto|fr|…   corps = WAV 16 kHz mono → { text, language, durationMs, elapsedMs }
+//   POST   /warm          une dictée commence : charge le modèle d'avance → 204
+//   POST   /transcribe?language=auto|fr|…[&live=partial|final]   corps = WAV 16 kHz mono
+//          → { text, segments: [{ start, end, text }], language, durationMs, elapsedMs }
+//          live : aperçu pendant l'écoute, ou fin de la dictée ; le modèle reste chargé
 // Erreurs : { error, code? }. Ni l'audio ni le texte ne sont écrits dans un journal.
 
 const express = require('express')
@@ -53,6 +56,8 @@ router.post('/cancel', guarded(async (_req, res) => { res.json(await speech().ca
 
 router.delete('/models/:id', guarded(async (req, res) => { res.json(await speech().removeModel(req.params.id)) }))
 
+router.post('/warm', guarded((_req, res) => { speech().warmUp(); res.status(204).end() }))
+
 function audioOnly(req, res, next) {
   const type = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase()
   if (!AUDIO_TYPES.includes(type)) return res.status(415).json({ error: 'Un corps « audio/wav » est attendu.' })
@@ -67,9 +72,10 @@ router.post('/transcribe', audioOnly, express.raw({ type: () => true, limit: MAX
   try {
     const r = await speech().transcribeFile(Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0), {
       language: req.query.language || undefined,
+      live: req.query.live !== undefined,
       signal: abort.signal,
     })
-    res.json({ text: r.text, language: r.language, durationMs: r.durationMs, elapsedMs: Date.now() - started })
+    res.json({ text: r.text, segments: r.segments, language: r.language, durationMs: r.durationMs, elapsedMs: Date.now() - started })
   } catch (err) {
     if (!abort.signal.aborted) throw err
   }

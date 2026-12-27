@@ -1,7 +1,8 @@
 'use strict'
 
 /**
- * Appel des programmes de whisper.cpp : un processus par morceau d'audio, un seul à la fois.
+ * Appel des programmes de whisper.cpp : un processus par morceau d'audio, un seul à la fois. Une
+ * dictée (`live`) garde celui de Parakeet en marche d'un extrait à l'autre (warm.js).
  *
  * Les chemins passés au programme sont relatifs et en ASCII, depuis le dossier `<données>/speech` :
  * il lit ses arguments dans la page de code de Windows, puis ouvre le modèle comme s'ils étaient
@@ -15,6 +16,7 @@ const path = require('node:path')
 const crypto = require('node:crypto')
 const { spawn } = require('node:child_process')
 const parse = require('./parse')
+const { WarmProgram } = require('./warm')
 
 /** Sortie gardée au plus (un morceau de 5 min en fait environ 300 Ko). */
 const MAX_OUTPUT = 32 * 1024 * 1024
@@ -30,6 +32,7 @@ const PROGRAMS = {
     slowest: 4,
     args: ({ model, wav, threads }) => ['-m', model, '-f', wav, '-t', String(threads), '--no-gpu', '--print-segments'],
     parse: ({ stdout, stderr }) => parse.parseParakeet({ stdout, stderr }),
+    warmArgs: ({ model, threads }) => ['-m', model, '-t', String(threads), '--no-gpu', '--print-segments'],
   },
   whisper: {
     exe: 'whisper-cli.exe',
@@ -44,6 +47,10 @@ const PROGRAMS = {
 const limits = {
   /** Délai d'un appel : chargement du modèle, puis durée de l'audio. */
   timeoutMs: (program, seconds) => 120000 + seconds * 1000 * program.slowest,
+  /** Sans extrait à transcrire, le programme gardé en marche s'arrête et rend sa mémoire. */
+  warmIdleMs: 30000,
+  /** Demande abandonnée : l'extrait en cours a ce délai pour finir, sinon le programme s'arrête. */
+  graceMs: 3000,
 }
 
 function threads() {
@@ -107,6 +114,14 @@ function track(child, files) {
   })
 }
 
+/**
+ * Une dictée passe avant le reste : ses fils de calcul s'attendent les uns les autres, et un modèle
+ * de langage qui occupe tous les cœurs la ralentit cent fois (5 s de parole : 0,25 s ou plus de 25).
+ */
+function hurry(child) {
+  try { os.setPriority(child.pid, os.constants.priority.PRIORITY_ABOVE_NORMAL) } catch { /* déjà terminé */ }
+}
+
 /** Codes de sortie de Windows quand le programme n'a pas pu démarrer. */
 function crashMessage(code) {
   const status = code >>> 0
@@ -116,7 +131,7 @@ function crashMessage(code) {
   return null
 }
 
-function launch({ command, args, cwd, files, signal, timeoutMs, onProgress }) {
+function launch({ command, args, cwd, files, urgent, signal, timeoutMs, onProgress }) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(aborted())
     const notStarted = (err) => failure(err.code === 'ENOENT'
@@ -126,6 +141,7 @@ function launch({ command, args, cwd, files, signal, timeoutMs, onProgress }) {
     // Un exécutable abîmé fait lever spawn, au lieu d'émettre « error ».
     try { child = spawn(command, args, { cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }) } catch (err) { return reject(notStarted(err)) }
     track(child, files)
+    if (urgent) hurry(child)
     const out = { stdout: [], stderr: [] }
     let size = 0
     let stopped = null
@@ -164,14 +180,90 @@ function launch({ command, args, cwd, files, signal, timeoutMs, onProgress }) {
   })
 }
 
+/** Programme à lancer, ou le faux des tests. */
+function commandLine(program, engineDir, args) {
+  const fake = process.env.HECTOR_SPEECH_FAKE
+  return fake
+    ? { command: process.execPath, args: [path.resolve(fake), program.exe.replace(/\.exe$/, ''), ...args] }
+    : { command: path.join(engineDir, program.exe), args }
+}
+
+// --- Programme gardé en marche pendant une dictée ------------------------------------------------
+
+let warm = null
+
+/** Arrête le programme gardé en marche (modèle changé ou supprimé) ; tenu quand il est terminé. */
+async function cool() {
+  const old = warm
+  warm = null
+  clearTimeout(old?.idle)
+  await old?.program.stop()
+}
+
+/** Le programme de ce modèle, lancé s'il ne l'est pas. Null : ce moteur ne sait pas attendre. */
+function warmProgram({ kind, root, engineDir, model }) {
+  const program = PROGRAMS[kind]
+  if (!program.warmArgs) return null
+  const key = JSON.stringify([engineDir, model])
+  if (warm?.key !== key || !warm.program.usable) {
+    cool()
+    fs.mkdirSync(path.join(root, 'tmp'), { recursive: true })
+    // Quatre fils : au-delà, un extrait court ne va pas plus vite et le reste de la machine attend.
+    const line = commandLine(program, engineDir, program.warmArgs({ model, threads: Math.min(4, threads()) }))
+    warm = { key, idle: null, program: new WarmProgram({ ...line, cwd: root, onSpawn: (child, files) => { track(child, files); hurry(child) }, onClose: (p) => live.delete(p.child) }) }
+  }
+  clearTimeout(warm.idle)
+  warm.idle = setTimeout(cool, limits.warmIdleMs)
+  warm.idle.unref()
+  return warm.program
+}
+
+/** Charge le modèle d'avance, sans rien transcrire. */
+function warmUp(options) {
+  try { warmProgram(options) } catch { /* la transcription dira pourquoi */ }
+}
+
+/** Un extrait par le programme gardé en marche. Null s'il n'y en a pas ou s'il s'est arrêté. */
+async function transcribeWarm(options) {
+  const { kind, wav, seconds, signal } = options
+  let running
+  try { running = warmProgram(options) } catch { return null }
+  if (!running) return null
+  clearTimeout(warm.idle)
+  // L'arrêter ferait recharger le modèle à la demande suivante : l'extrait se finit, sauf s'il dure.
+  let grace
+  const onAbort = () => { grace = setTimeout(() => running.stop(), limits.graceMs) }
+  signal?.addEventListener('abort', onAbort, { once: true })
+  try {
+    const stderr = await running.run(wav, limits.timeoutMs(PROGRAMS[kind], seconds))
+    if (signal?.aborted) throw aborted()
+    const result = PROGRAMS[kind].parse({ stdout: '', stderr })
+    return parse.engineError(stderr) && !result.text ? null : result
+  } catch {
+    if (signal?.aborted) throw aborted()
+    return null
+  } finally {
+    clearTimeout(grace)
+    signal?.removeEventListener('abort', onAbort)
+    if (warm?.program === running && !running.closed) warmProgram(options)
+  }
+}
+
 /**
  * Transcrit un morceau. `wav` : octets d'un WAV complet ; `root` : `<données>/speech` ; `model` :
- * chemin du modèle relatif à `root` ; `engineDir` : dossier des programmes.
+ * chemin du modèle relatif à `root` ; `engineDir` : dossier des programmes ; `live` : d'autres
+ * suivront bientôt, le modèle reste chargé.
  * → { text, segments (secondes depuis le début du morceau), language }
  */
-async function transcribeChunk({ kind, root, engineDir, model, wav, seconds, language = 'auto', signal, onProgress }) {
+async function transcribeChunk({ kind, root, engineDir, model, wav, seconds, language = 'auto', live: again = false, signal, onProgress }) {
   const program = PROGRAMS[kind]
   await acquire(signal)
+  if (again) {
+    try {
+      const result = await transcribeWarm({ kind, root, engineDir, model, wav, seconds, signal })
+      if (result) { release(); return result }
+    } catch (err) { release(); throw err }
+  }
   const id = `${process.pid}-${crypto.randomUUID()}`
   const tmp = path.join(root, 'tmp')
   const files = [path.join(tmp, `${id}.wav`), path.join(tmp, `${id}.json`)]
@@ -179,11 +271,9 @@ async function transcribeChunk({ kind, root, engineDir, model, wav, seconds, lan
     await fsp.mkdir(tmp, { recursive: true })
     await fsp.writeFile(files[0], wav)
     const args = program.args({ model, wav: `tmp/${id}.wav`, out: `tmp/${id}`, threads: threads(), language })
-    const fake = process.env.HECTOR_SPEECH_FAKE
     const r = await launch({
-      command: fake ? process.execPath : path.join(engineDir, program.exe),
-      args: fake ? [path.resolve(fake), program.exe.replace(/\.exe$/, ''), ...args] : args,
-      cwd: root, files, signal, onProgress,
+      ...commandLine(program, engineDir, args),
+      cwd: root, files, urgent: again, signal, onProgress,
       timeoutMs: limits.timeoutMs(program, seconds),
     })
     const json = await fsp.readFile(files[1]).catch(() => null)
@@ -217,4 +307,4 @@ async function sweep(root) {
   }
 }
 
-module.exports = { PROGRAMS, limits, transcribeChunk, sweep, aborted }
+module.exports = { PROGRAMS, limits, transcribeChunk, warmUp, cool, sweep, aborted }

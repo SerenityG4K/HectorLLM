@@ -397,13 +397,12 @@ impl Composer {
         }
         self.had_pending = view.has_pending;
 
-        // Texte reconnu par la dictée : au curseur, comme un collage.
-        if let Some(text) = view.voice.and_then(|v| self.dictation.update(&ctx, v, id)) {
-            speech::insert(&ctx, id, &mut self.text, &text);
+        // Texte de la dictée, écrit au curseur au fil de la parole.
+        if let Some(written) = view.voice.and_then(|v| self.dictation.update(&ctx, v, id, &mut self.text)) {
             self.hist = None;
             self.popup = None;
             self.mention_due = None;
-            self.focus |= !view.has_pending && ctx.memory(|m| m.focused().is_none());
+            self.focus |= written == speech::Written::Final && !view.has_pending && ctx.memory(|m| m.focused().is_none());
         }
         self.focus |= self.dictation.take_focus();
 
@@ -776,15 +775,23 @@ impl Composer {
                 glyph(ui, prefix);
                 ui.add_space(8.0);
                 let placeholder = complete::placeholder(view.disabled, view.running, prefix, &view.agent);
+                let tentative = self.dictation.tentative().unwrap_or_default();
+                let layout_font = font.clone();
+                let mut layouter = |ui: &Ui, text: &dyn egui::TextBuffer, width: f32| speech::layout(ui, text.as_str(), &tentative, &layout_font, width);
                 let output = ScrollArea::vertical()
                     .id_salt("code-composer-scroll")
                     .max_width(text_w)
                     .max_height(MAX_HEIGHT)
+                    // Le texte dicté reste en vue à mesure qu'il s'allonge.
+                    .stick_to_bottom(self.dictation.active())
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
                         ui.set_width(text_w);
-                        TextEdit::multiline(&mut self.text)
-                            .id(id)
+                        let mut edit = TextEdit::multiline(&mut self.text);
+                        if !tentative.is_empty() {
+                            edit = edit.layouter(&mut layouter);
+                        }
+                        edit.id(id)
                             // (avec un cadre explicite, egui ignore `margin` : la marge va dans le cadre)
                             .frame(Frame::NONE.inner_margin(Margin::symmetric(0, pad)))
                             .font(font)

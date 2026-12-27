@@ -8,8 +8,8 @@
  * Tout ce qui n'est pas reconnu comme une source n'apprend donc rien. Sources :
  * - les messages de l'utilisateur, dans cette discussion ou une autre (`userGave`) ;
  * - les résultats du web et des services, sauf la demande répétée ;
- * - ceux d'un connecteur ou du navigateur, tant que le modèle n'y a rien écrit, et sauf ce qu'ils
- *   répètent de ses demandes (`state.sent`) ;
+ * - ceux d'un connecteur ou du navigateur, tant que le modèle n'a rien écrit là où ils lisent, et
+ *   sauf ce qu'ils répètent de ses demandes (`state.sent`) ;
  * - les fichiers venus du dehors (EXTERNAL_FOLDERS), sauf ceux que le modèle a modifiés ;
  * - une ancienne discussion, pour les adresses qui y étaient elles-mêmes ouvrables.
  *
@@ -92,9 +92,13 @@ const canOpen = (url, ctx) => !!ctx.knownUrls?.has(url) || userGave(url)
 
 // --- Ce que le modèle envoie au dehors ----------------------------------------------------------
 
-/** Textes et nombres d'un appel, avec le nom du paramètre qui les porte. */
-const strings = (value, key = '') => (typeof value === 'string' || typeof value === 'number' ? [[key, String(value)]]
-  : value && typeof value === 'object' ? Object.entries(value).flatMap(([k, v]) => strings(v, Array.isArray(value) ? key : k)) : [])
+const NAME = Symbol('nom de champ')
+/** Ce qu'un appel envoie, dans l'ordre : [champ, valeur], et [NAME, nom] pour chaque nom de champ. */
+function parts(value, key = '') {
+  if (Array.isArray(value)) return value.flatMap((v) => parts(v, key))
+  if (value && typeof value === 'object') return Object.entries(value).flatMap(([k, v]) => [[NAME, k], ...parts(v, k)])
+  return value === undefined ? [] : [[key, value]]
+}
 
 /** Texte sans ses codes « %2F » ; une séquence illisible n'empêche pas de lire les autres. */
 const decode = (text) => text.replace(/(?:%[0-9a-f]{2})+/gi, (codes) => { try { return decodeURIComponent(codes) } catch { return codes } })
@@ -114,21 +118,27 @@ const TYPING = new Set(['type', 'key', 'left_click_drag'])
 const writes = (tool, args) => (tool.connector ? !tool.connector.readOnly
   : tool.name === 'browser_javascript' || tool.name === 'browser_form_input' || (tool.name === 'browser_action' && TYPING.has(args?.action)))
 
-/** Adresse déjà ouvrable, telle quelle : la redonner n'ajoute rien. */
-function isOpenable(text, ctx) {
-  const [url, ...others] = collectUrls(text)
-  if (!url || others.length || /\s/.test(text.trim())) return false
-  try { return new URL(text).href === url && canOpen(url, ctx) } catch { return false }
+/** L'appel ne donne-t-il que des adresses déjà ouvrables, telles quelles ? Il n'ajoute alors rien. */
+function onlyOpenable(tool, args, ctx) {
+  const known = tool.inputSchema?.properties || {}
+  return parts(args).every(([key, value]) => {
+    if (key === NAME) return Object.hasOwn(known, value)
+    if (typeof value !== 'string') return typeof value !== 'number'
+    const [url, ...others] = collectUrls(value)
+    if (!url || others.length || /\s/.test(value.trim())) return false
+    try { return new URL(value).href === url && canOpen(url, ctx) } catch { return false }
+  })
 }
 
 /** Retient ce que le modèle envoie. Les textes sont mis bout à bout : il peut les couper. */
 function remember(args, state, wrote) {
   const sent = (state.sent ??= { texts: new Map(), wrote: new Set(), plain: null })
   if (wrote) sent.wrote.add(wrote)
-  const add = (key, text) => sent.texts.set(key, (sent.texts.get(key) || '') + text)
-  const parts = strings(args)
-  for (const [key, text] of parts) add(key, text)
-  add('', parts.map(([, text]) => text).join(''))
+  const add = (key, list) => sent.texts.set(key, (sent.texts.get(key) || '') + list.map(([, text]) => text).join(''))
+  const all = parts(args)
+  for (const part of all) add(part[0], [part])
+  add('', all.filter(([key]) => key !== NAME))
+  add(Symbol.for('tout'), all)
   sent.plain = null
 }
 
@@ -144,8 +154,7 @@ function noteSent(tool, args, ctx) {
   const source = sourceOf(tool)
   if (!source) return {}
   const wrote = writes(tool, args) ? source : undefined
-  const parts = strings(args)
-  if (!wrote && (!parts.length || parts.every(([, text]) => isOpenable(text, ctx)))) return {}
+  if (!wrote && onlyOpenable(tool, args, ctx)) return {}
   remember(withoutSite(tool, args), ctx.state, wrote)
   return { sent: true, ...(wrote ? { wrote } : {}) }
 }
@@ -154,7 +163,8 @@ function noteSent(tool, args, ctx) {
 function maybeOwn(url, source, state) {
   const { sent } = state
   if (!sent) return false
-  if (sent.wrote.has(source)) return true
+  // Le navigateur peut ouvrir ce qu'un connecteur a écrit, et un connecteur relire une page saisie.
+  if (sent.wrote.has(source) || sent.wrote.has('browser') || (source === 'browser' && sent.wrote.size)) return true
   const host = new URL(url).hostname
   // « 3405803777 » et « 203.0.113.1 » sont la même adresse : rien à comparer.
   if (isIP(host.replace(/^\[|\]$/g, ''))) return true
@@ -221,9 +231,9 @@ function toolNamed(name) {
   return require('./index').registry.find((t) => t.name === name) || { name, connector: /^mcp__/.test(name) ? { id: name.split('__')[1] } : undefined }
 }
 
-/** Résultat d'avant `provenance`. Rien ne dit si un connecteur a lu ou écrit : il n'apprend rien. */
+/** Résultat d'avant `provenance`. Rien ne dit si un connecteur a lu ou écrit : c'est une écriture. */
 function learnOld(tool, args, output, ctx) {
-  if (tool.connector) return remember(args, ctx.state)
+  if (tool.connector) return remember(args, ctx.state, sourceOf(tool))
   noteSent(tool, args, ctx)
   learnUrls(tool, args, output, ctx)
 }

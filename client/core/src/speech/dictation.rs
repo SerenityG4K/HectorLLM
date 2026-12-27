@@ -1,16 +1,19 @@
 //! La dictée d'une zone de saisie : bouton micro, barre d'écoute, petit panneau (installation,
-//! erreur), et insertion du texte. Chaque saisie (Chat, Hector Code) possède la sienne ; elle
-//! ne fait qu'en placer les morceaux :
+//! erreur), et texte écrit dans la saisie au fil de la parole. Chaque saisie (Chat, Hector Code)
+//! possède la sienne ; elle ne fait qu'en placer les morceaux :
 //!  1. `keys` au début de chaque image du mode, avant que quiconque lise le clavier ;
-//!  2. `update`, qui rend le texte reconnu quand il arrive (à donner à [`insert`]) ;
-//!  3. `bar` à la place des boutons si `active`, sinon `button` parmi eux.
+//!  2. `update`, qui écrit le texte reconnu dans la saisie et dit s'il a changé ;
+//!  3. `tentative` et [`layout`] pour pâlir la fin qui peut encore changer ;
+//!  4. `bar` à la place des boutons si `active`, sinon `button` parmi eux.
 
 use std::ops::Range;
 use std::sync::{Arc, Weak};
 
-use egui::text::{CCursor, CCursorRange};
-use egui::{Align, Color32, Context, CornerRadius, Event, Id, Key, Label, Layout, Modifiers, Popup, PopupCloseBehavior, Rect, RectAlign, RichText, Role, Sense, Stroke, StrokeKind, TextEdit, Ui, WidgetInfo, pos2, vec2};
+use egui::text::{LayoutJob, TextFormat};
+use egui::{Align, Color32, Context, CornerRadius, Event, FontId, Galley, Id, Key, Label, Layout, Modifiers, Popup, PopupCloseBehavior, Rect, RectAlign, RichText, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2};
 
+use super::draft::Draft;
+use super::live::{self, Live};
 use super::{Capture, Download, DownloadState, End, Heard, MicError, Recorder, SAMPLE_RATE, Status, Store, Take, UNSEEN};
 use crate::api::{ApiResult, JsonExt};
 use crate::http::Cancel;
@@ -72,6 +75,15 @@ enum Phase {
     Transcribing(Transcription),
 }
 
+/// Ce que [`Dictation::update`] vient d'écrire dans la saisie.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Written {
+    /// Pendant l'écoute : le texte changera encore.
+    Partial,
+    /// La dictée est finie.
+    Final,
+}
+
 /// La saisie qui écoute, gardée dans le contexte d'egui : quand l'autre mode se dessine, il
 /// annule cette écoute.
 #[derive(Clone)]
@@ -87,6 +99,16 @@ fn owner_id() -> Id {
 #[derive(Default)]
 pub struct Dictation {
     phase: Phase,
+    /// Ce qui a été compris jusqu'ici.
+    live: Live,
+    /// Ce que la dictée a écrit dans la saisie.
+    draft: Option<Draft>,
+    /// La dictée est annulée : la saisie redevient ce qu'elle était à la prochaine image.
+    revert: bool,
+    /// L'utilisateur a corrigé le texte dicté : la suite vient à cette place (en caractères)…
+    resume: Option<usize>,
+    /// … et ces premiers mots de la fin de la dictée y sont déjà.
+    skip: usize,
     note: Option<Note>,
     /// Enregistrement dont la transcription a échoué : personne ne redit dix minutes de parole.
     kept: Option<Take>,
@@ -116,13 +138,25 @@ impl Dictation {
     /// déjà partie se finit : son texte revient à cette saisie, la même pour toutes.
     pub fn leave(&mut self) {
         if matches!(self.phase, Phase::Listening(_) | Phase::Checking(_)) {
-            self.phase = Phase::Idle;
+            self.forget();
         }
     }
 
     fn cancel(&mut self) {
-        self.phase = Phase::Idle;
+        self.forget();
         self.focus = true;
+    }
+
+    fn forget(&mut self) {
+        self.phase = Phase::Idle;
+        self.live = Live::default();
+        self.revert = true;
+    }
+
+    /// Fin du texte dicté qui peut encore changer (octets de la saisie).
+    pub fn tentative(&self) -> Option<Range<usize>> {
+        let len = self.live.tail().len();
+        self.draft.as_ref().filter(|_| len > 0 && self.active()).map(|d| d.end_range(len))
     }
 
     /// Raccourci Ctrl+Maj+D (`enabled` : la saisie accepte du texte), Échap et Entrée pendant
@@ -204,7 +238,9 @@ impl Dictation {
         let recorder = Recorder::start(ctx, store.device());
         ctx.data_mut(|d| d.insert_temp(owner_id(), Owner { input, capture: Arc::downgrade(&recorder.capture) }));
         self.phase = Phase::Listening(recorder);
+        (self.live, self.draft, self.resume, self.skip) = (Live::default(), None, None, 0);
         self.focus = true;
+        super::warm_up(ctx, store);
     }
 
     fn finish(&mut self, ctx: &Context, store: &Store) {
@@ -213,7 +249,10 @@ impl Dictation {
 
     fn transcribe(&mut self, ctx: &Context, store: &Store, lost: bool) {
         match std::mem::take(&mut self.phase) {
-            Phase::Listening(recorder) => self.send(ctx, store, recorder.finish(), lost),
+            Phase::Listening(recorder) => {
+                self.live.hush();
+                self.send(ctx, store, recorder.finish().after(self.live.from()), lost);
+            }
             other => self.phase = other,
         }
     }
@@ -238,9 +277,14 @@ impl Dictation {
         self.tell(e.message(), offer);
     }
 
-    /// À chaque image où la saisie est à l'écran. Rend le texte reconnu, une fois.
-    pub fn update(&mut self, ctx: &Context, store: &Store, input: Id) -> Option<String> {
+    /// À chaque image où la saisie est à l'écran, avant de la dessiner : écrit dans `text` ce qui
+    /// vient d'être compris.
+    pub fn update(&mut self, ctx: &Context, store: &Store, input: Id, text: &mut String) -> Option<Written> {
         store.poll(ctx);
+        if std::mem::take(&mut self.revert) {
+            self.restore(ctx, input, text);
+        }
+        self.follow(text);
         match &mut self.phase {
             Phase::Idle => None,
             Phase::Checking(seen) => {
@@ -259,12 +303,20 @@ impl Dictation {
                 r.keep_alive();
                 motion::ambient(ctx);
                 if r.discarded() {
-                    self.phase = Phase::Idle;
+                    self.forget();
+                    self.revert = false;
+                    self.restore(ctx, input, text);
                     return None;
                 }
                 let enough = r.secs() * SAMPLE_RATE as f32 >= super::MIN_SAMPLES as f32;
                 match r.end() {
-                    None => {}
+                    None => {
+                        if self.live.step(ctx, store, r) {
+                            let said = self.live.text();
+                            self.draft.get_or_insert_with(|| Draft::new(ctx, input, text, self.resume.take())).write(ctx, input, text, &said);
+                            return Some(Written::Partial);
+                        }
+                    }
                     Some(End::Failed(e)) if !enough => {
                         self.phase = Phase::Idle;
                         self.tell_mic(&e);
@@ -277,8 +329,37 @@ impl Dictation {
                 let result = t.task.take()?;
                 let (lost, take) = (t.lost, t.take.clone());
                 self.phase = Phase::Idle;
-                self.heard(ctx, store, result, take, lost)
+                let said = self.heard(ctx, store, result, take, lost);
+                self.live = Live::default();
+                match said {
+                    Some(said) => {
+                        self.draft.take().unwrap_or_else(|| Draft::new(ctx, input, text, self.resume.take())).finish(ctx, input, text, &said);
+                        Some(Written::Final)
+                    }
+                    None => {
+                        self.restore(ctx, input, text);
+                        None
+                    }
+                }
             }
+        }
+    }
+
+    fn restore(&mut self, ctx: &Context, input: Id, text: &mut String) {
+        if let Some(d) = self.draft.take() {
+            d.restore(ctx, input, text);
+        }
+    }
+
+    /// L'utilisateur a corrigé le texte dicté : il reste tel quel, et la suite vient après.
+    fn follow(&mut self, text: &str) {
+        if self.draft.as_mut().is_none_or(|d| d.follow(text)) {
+            return;
+        }
+        self.resume = self.draft.take().and_then(|d| d.end_in(text));
+        let words = self.live.freeze();
+        if matches!(self.phase, Phase::Transcribing(_)) {
+            self.skip = words;
         }
     }
 
@@ -295,14 +376,26 @@ impl Dictation {
         }
     }
 
+    /// Fin de la dictée : tout son texte, ou rien (et pourquoi).
     fn heard(&mut self, ctx: &Context, store: &Store, result: ApiResult<Heard>, take: Take, lost: bool) -> Option<String> {
+        let skip = std::mem::take(&mut self.skip);
+        let said = match &result {
+            Ok(Heard::Text(text)) if skip > 0 => text.split_whitespace().skip(skip).collect::<Vec<_>>().join(" "),
+            Ok(Heard::Text(text)) => live::join(self.live.settled(), text),
+            // Un silence à la fin : ce qui était à l'écran suffit.
+            Ok(_) => self.live.text(),
+            // Le reste se transcrira à nouveau : seules les phrases figées sont sûres.
+            Err(_) => self.live.settled().to_owned(),
+        };
+        let understood = !said.is_empty() || skip > 0;
         match result {
-            Ok(Heard::Text(text)) => {
+            Ok(_) if understood => {
                 if lost {
                     self.tell("Le micro a été débranché. Ce qu’il avait entendu a été gardé.", Offer::None);
                 }
-                Some(text)
+                Some(said)
             }
+            Ok(Heard::Text(_)) => None,
             Ok(Heard::Nothing) => {
                 self.tell("Aucune parole reconnue. Parlez plus près du micro, puis réessayez.", Offer::Settings);
                 None
@@ -320,7 +413,7 @@ impl Dictation {
                 } else {
                     self.tell(e.message, Offer::Retry);
                 }
-                None
+                Some(said).filter(|s| !s.is_empty())
             }
         }
     }
@@ -520,6 +613,29 @@ impl Dictation {
     }
 }
 
+/// Mise en page de la saisie pendant la dictée : la fin qui peut encore changer (`tentative`) est
+/// plus pâle. Le reste est identique à celle d'egui, pour que rien ne bouge.
+pub fn layout(ui: &Ui, text: &str, tentative: &Range<usize>, font: &FontId, width: f32) -> Arc<Galley> {
+    let line_height = Some(ui.fonts_mut(|f| f.row_height(font)));
+    let mut job = LayoutJob { keep_trailing_whitespace: true, ..LayoutJob::default() };
+    job.wrap.max_width = width;
+    let mut add = |part: &str, color: Color32| {
+        if !part.is_empty() {
+            job.append(part, 0.0, TextFormat { line_height, ..TextFormat::simple(font.clone(), color) });
+        }
+    };
+    // Une frappe de cette image a pu décaler le texte.
+    match (text.get(..tentative.start), text.get(tentative.clone()), text.get(tentative.end..)) {
+        (Some(before), Some(changing), Some(after)) => {
+            add(before, *TEXT);
+            add(changing, *TEXT_DIM);
+            add(after, *TEXT);
+        }
+        _ => add(text, *TEXT),
+    }
+    ui.fonts_mut(|f| f.layout_job(job))
+}
+
 fn panel_id(input: Id) -> Id {
     input.with("voice-panel")
 }
@@ -598,91 +714,13 @@ pub fn progress(ui: &mut Ui, status: &Status, d: &Download, width: f32) {
     p.rect_stroke(rect, 3.0, Stroke::new(1.0, BORDER), StrokeKind::Inside);
 }
 
-/// Met le texte dicté à la place du curseur (ou de la sélection) de la zone `input`, comme un
-/// collage : une seule étape d'annulation. Sans curseur connu, il va à la fin.
-pub fn insert(ctx: &Context, input: Id, text: &mut String, dictated: &str) {
-    let mut state = TextEdit::load_state(ctx, input).unwrap_or_default();
-    let len = text.chars().count();
-    let before = state.cursor.char_range().unwrap_or(CCursorRange::one(CCursor::new(len)));
-    let range = before.as_sorted_char_range();
-    let (new, caret) = splice(text, range.start.0..range.end.0, dictated);
-    let after = CCursorRange::one(CCursor::new(caret));
-    let mut undo = state.undoer();
-    undo.add_undo(&(before, text.clone()));
-    *text = new;
-    undo.add_undo(&(after, text.clone()));
-    state.set_undoer(undo);
-    state.cursor.set_char_range(Some(after));
-    state.store(ctx, input);
-}
-
-/// Le texte avec `dictated` à la place de `at` (en caractères) et la position qui le suit. Une
-/// espace le sépare de ce qui l'entoure s'il en manque une.
-fn splice(text: &str, at: Range<usize>, dictated: &str) -> (String, usize) {
-    let chars: Vec<char> = text.chars().collect();
-    let (start, end) = (at.start.min(chars.len()), at.end.min(chars.len()));
-    let dictated = dictated.trim();
-    if dictated.is_empty() {
-        return (text.to_owned(), end);
-    }
-    let joins = |c: char| c.is_whitespace() || "([{«“‘'’/-".contains(c);
-    let closes = |c: char| c.is_whitespace() || ".,;:!?…)]}»”/-".contains(c);
-    let mut middle = String::new();
-    if start > 0 && !joins(chars[start - 1]) && !dictated.starts_with(['.', ',', '…', ')']) {
-        middle.push(' ');
-    }
-    middle.push_str(dictated);
-    let caret = start + middle.chars().count();
-    if end < chars.len() && !closes(chars[end]) {
-        middle.push(' ');
-    }
-    let mut out: String = chars[..start].iter().collect();
-    out.push_str(&middle);
-    out.extend(&chars[end..]);
-    (out, caret)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn dictated_text_is_spaced_like_typed_text() {
-        let s = |t: &str, at: Range<usize>| splice(t, at, " bonjour ");
-        assert_eq!(s("", 0..0), ("bonjour".into(), 7));
-        assert_eq!(s("Dis", 3..3), ("Dis bonjour".into(), 11));
-        assert_eq!(s("Dis ", 4..4), ("Dis bonjour".into(), 11));
-        assert_eq!(s("Dis toi", 4..4), ("Dis bonjour toi".into(), 11), "une espace après, le curseur avant elle");
-        assert_eq!(s("Dis  toi", 4..4), ("Dis bonjour toi".into(), 11));
-        assert_eq!(s("Dis.", 3..3), ("Dis bonjour.".into(), 11));
-        assert_eq!(s("(", 1..1), ("(bonjour".into(), 8));
-        assert_eq!(s("l’", 2..2), ("l’bonjour".into(), 9));
-        assert_eq!(s("été chaud", 4..9), ("été bonjour".into(), 11), "la sélection est remplacée");
-        assert_eq!(s("court", 40..90), ("court bonjour".into(), 13), "curseur d'un texte plus long");
-        assert_eq!(splice("Oui", 3..3, ", merci"), ("Oui, merci".into(), 10));
-        assert_eq!(splice("Oui", 1..1, "  "), ("Oui".into(), 1));
-    }
-
-    #[test]
     fn the_clock_reads_like_a_clock() {
         assert_eq!((clock(0.0), clock(7.9), clock(65.0), clock(600.0)), ("0:00".into(), "0:07".into(), "1:05".into(), "10:00".into()));
-    }
-
-    #[test]
-    fn insertion_goes_to_the_cursor_and_undoes_in_one_step() {
-        let ctx = Context::default();
-        let id = Id::unique("essai");
-        let mut text = "Bonjour monde".to_owned();
-        let mut st = egui::text_edit::TextEditState::default();
-        st.cursor.set_char_range(Some(CCursorRange::one(CCursor::new(8))));
-        st.store(&ctx, id);
-        insert(&ctx, id, &mut text, "le");
-        assert_eq!(text, "Bonjour le monde");
-        let st = TextEdit::load_state(&ctx, id).unwrap();
-        let now = st.cursor.char_range().unwrap();
-        assert_eq!(now.primary.index.0, 10);
-        let mut undo = st.undoer();
-        assert_eq!(undo.undo(&(now, text)).map(|(_, t)| t.as_str()), Some("Bonjour monde"));
     }
 
     #[test]
@@ -694,7 +732,7 @@ mod tests {
         assert!(!d.active() && !capture.running());
         // Une transcription déjà partie continue.
         let cancel = Cancel::new();
-        d.phase = Phase::Transcribing(Transcription { task: Task::ready(Ok(Heard::Text("oui".into()))), cancel: cancel.clone(), take: Take { capture: Arc::default() }, lost: false });
+        d.phase = Phase::Transcribing(Transcription { task: Task::ready(Ok(Heard::Text("oui".into()))), cancel: cancel.clone(), take: Take { capture: Arc::default(), from: 0 }, lost: false });
         d.leave();
         assert!(d.active() && !cancel.is_cancelled());
         drop(d);

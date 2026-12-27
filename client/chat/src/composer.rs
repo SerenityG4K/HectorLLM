@@ -170,10 +170,9 @@ impl Composer {
         out
     }
 
-    /// Texte reconnu par la dictée : au curseur, comme un collage.
+    /// Texte de la dictée, écrit au curseur au fil de la parole.
     fn dictated(&mut self, ctx: &egui::Context, voice: &speech::Store) {
-        if let Some(text) = self.dictation.update(ctx, voice, input_id()) {
-            speech::insert(ctx, input_id(), &mut self.text, &text);
+        if self.dictation.update(ctx, voice, input_id(), &mut self.text) == Some(speech::Written::Final) {
             self.focus |= ctx.memory(|m| m.focused().is_none());
         }
         self.focus |= self.dictation.take_focus();
@@ -431,9 +430,14 @@ impl Composer {
                 (false, false) if dragging => PLACEHOLDER_DROP,
                 (false, false) => PLACEHOLDER,
             };
+            let tentative = self.dictation.tentative().unwrap_or_default();
+            let mut layouter = |ui: &Ui, text: &dyn egui::TextBuffer, width: f32| speech::layout(ui, text.as_str(), &tentative, &body(BODY_SIZE), width);
+            let mut edit = TextEdit::multiline(&mut self.text);
+            if !tentative.is_empty() {
+                edit = edit.layouter(&mut layouter);
+            }
             let resp = ui.add(
-                TextEdit::multiline(&mut self.text)
-                    .id(id)
+                edit.id(id)
                     .frame(Frame::NONE)
                     .font(body(BODY_SIZE))
                     .text_color(*TEXT)
