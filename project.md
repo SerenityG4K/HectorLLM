@@ -724,7 +724,7 @@ données de la discussion dedans. La règle est une liste de sources ; tout le r
 |---|---|
 | Messages de l'utilisateur | toutes, dans toutes ses discussions (`userGave` : une adresse notée en mémoire s'ouvre s'il l'a écrite un jour) ; pas la question du modèle à laquelle il répond ni l'option qu'il choisit (seule sa réponse libre compte), ni une discussion mentionnée |
 | Web, météo, lieux, sports | toutes, sauf la requête répétée |
-| Connecteurs, navigateur | toutes, sauf celles d'un site nommé par le modèle dans ses demandes ; plus aucune là où il a pu écrire (voir plus bas) |
+| Connecteurs, navigateur | toutes, sauf celles d'un site nommé par le modèle dans ses demandes ; plus aucune dès qu'il a écrit avec l'un d'eux (voir plus bas) |
 | `view` | fichiers de `uploads/`, `web/` et `tool-results/`, sauf ceux que le modèle a modifiés |
 | `run_code` | celles d'une pièce jointe |
 | `read_conversation`, `conversation_search` | celles qui étaient déjà ouvrables dans la discussion citée |
@@ -734,11 +734,11 @@ données de la discussion dedans. La règle est une liste de sources ; tout le r
   `tool_history` ; `openTurn` la relit et `withoutProvenance` l'ôte de ce que le modèle reçoit.
   Sans elle (discussion d'avant la version 0.2.1), l'origine se déduit du nom de l'outil.
 - **Après une écriture :** le modèle peut composer une adresse dans le désordre, par remplacement
-  ou dans un texte déjà là ; aucune comparaison ne le retrouve. Un connecteur où il a écrit
-  n'apprend donc plus rien pour le reste de la discussion, le navigateur non plus (il peut ouvrir
-  ce texte) ; une saisie ou du JavaScript dans le navigateur ferme aussi tous les connecteurs. Ce
-  qui avait été montré avant reste ouvrable, et le navigateur peut ouvrir le reste avec l'accord de
-  l'utilisateur.
+  ou dans un texte déjà là ; aucune comparaison ne le retrouve. Une écriture par un connecteur, une
+  saisie ou du JavaScript dans le navigateur ferme donc tous les connecteurs et le navigateur pour
+  le reste de la discussion : deux d'entre eux peuvent montrer les mêmes données. Ce qui avait été
+  montré avant reste ouvrable, et le navigateur peut ouvrir le reste avec l'accord de
+  l'utilisateur. Le web reste une source : ce que `web_fetch` lit sans compte est déjà public.
 - **Fichiers :** ceux que le modèle modifie dans un de ces trois dossiers sont notés dans
   `.extracted/.written.json`. `.extracted/` ne s'écrit pas et une branche le recopie. Un long
   résultat qui ne vient pas entièrement du dehors va dans `own-results/`.

@@ -8,8 +8,8 @@
  * Tout ce qui n'est pas reconnu comme une source n'apprend donc rien. Sources :
  * - les messages de l'utilisateur, dans cette discussion ou une autre (`userGave`) ;
  * - les résultats du web et des services, sauf la demande répétée ;
- * - ceux d'un connecteur ou du navigateur, tant que le modèle n'a rien écrit là où ils lisent, et
- *   sauf ce qu'ils répètent de ses demandes (`state.sent`) ;
+ * - ceux d'un connecteur ou du navigateur, tant que le modèle n'a écrit dans aucun d'eux, et sauf
+ *   ce qu'ils répètent de ses demandes (`state.sent`) ;
  * - les fichiers venus du dehors (EXTERNAL_FOLDERS), sauf ceux que le modèle a modifiés ;
  * - une ancienne discussion, pour les adresses qui y étaient elles-mêmes ouvrables.
  *
@@ -110,11 +110,11 @@ function plain(text) {
   return s.normalize('NFKC').toUpperCase().toLowerCase().replace(/\p{Default_Ignorable_Code_Point}/gu, '').replaceAll('。', '.')
 }
 
-/** Source où le modèle peut déposer un texte puis le relire : le navigateur ou un connecteur. */
-const sourceOf = (tool) => (tool.connector ? `connector:${tool.connector.id}` : tool.group === 'browser' ? 'browser' : null)
+/** Outil par lequel le modèle peut déposer un texte puis le relire : navigateur ou connecteur. */
+const keepsText = (tool) => !!tool.connector || tool.group === 'browser'
 
 const TYPING = new Set(['type', 'key', 'left_click_drag'])
-/** L'appel peut-il laisser un texte du modèle dans cette source ? */
+/** L'appel peut-il laisser un texte du modèle quelque part ? */
 const writes = (tool, args) => (tool.connector ? !tool.connector.readOnly
   : tool.name === 'browser_javascript' || tool.name === 'browser_form_input' || (tool.name === 'browser_action' && TYPING.has(args?.action)))
 
@@ -132,8 +132,8 @@ function onlyOpenable(tool, args, ctx) {
 
 /** Retient ce que le modèle envoie. Les textes sont mis bout à bout : il peut les couper. */
 function remember(args, state, wrote) {
-  const sent = (state.sent ??= { texts: new Map(), wrote: new Set(), plain: null })
-  if (wrote) sent.wrote.add(wrote)
+  const sent = (state.sent ??= { texts: new Map(), wrote: false, plain: null })
+  if (wrote) sent.wrote = true
   const add = (key, list) => sent.texts.set(key, (sent.texts.get(key) || '') + list.map(([, text]) => text).join(''))
   const all = parts(args)
   for (const part of all) add(part[0], [part])
@@ -146,25 +146,23 @@ function remember(args, state, wrote) {
 const withoutSite = (tool, args) => (tool.group === 'browser' && typeof args?.url === 'string' ? { ...args, url: args.url.replace(/^\s*[a-z]+:\/\/[^/?#]*/i, '') } : args)
 
 /**
- * À appeler juste avant d'exécuter un outil. Une fois que le modèle a écrit dans une source, elle
- * n'apprend plus rien : il peut y composer une adresse dans le désordre, par remplacement ou dans
- * un texte déjà là, ce qu'aucune comparaison ne retrouve. Rend ce que le journal doit garder.
+ * À appeler juste avant d'exécuter un outil. Une fois que le modèle a écrit avec un connecteur ou
+ * dans le navigateur, aucun d'eux n'apprend plus rien : il peut y composer une adresse dans le
+ * désordre, par remplacement ou dans un texte déjà là, ce qu'aucune comparaison ne retrouve, et la
+ * relire par un autre branché sur le même service. Rend ce que le journal doit garder.
  */
 function noteSent(tool, args, ctx) {
-  const source = sourceOf(tool)
-  if (!source) return {}
-  const wrote = writes(tool, args) ? source : undefined
+  if (!keepsText(tool)) return {}
+  const wrote = writes(tool, args)
   if (!wrote && onlyOpenable(tool, args, ctx)) return {}
   remember(withoutSite(tool, args), ctx.state, wrote)
   return { sent: true, ...(wrote ? { wrote } : {}) }
 }
 
-/** Cette adresse, montrée par cette source, peut-elle venir du modèle ? */
-function maybeOwn(url, source, state) {
-  const { sent } = state
+/** Cette adresse, montrée par un connecteur ou le navigateur, peut-elle venir du modèle ? */
+function maybeOwn(url, { sent }) {
   if (!sent) return false
-  // Le navigateur peut ouvrir ce qu'un connecteur a écrit, et un connecteur relire une page saisie.
-  if (sent.wrote.has(source) || sent.wrote.has('browser') || (source === 'browser' && sent.wrote.size)) return true
+  if (sent.wrote) return true
   const host = new URL(url).hostname
   // « 3405803777 » et « 203.0.113.1 » sont la même adresse : rien à comparer.
   if (isIP(host.replace(/^\[|\]$/g, ''))) return true
@@ -196,7 +194,7 @@ function learnUrls(tool, args, output, ctx) {
   if (tool.name === 'view') { if (!isWritten(ctx, args.path)) trusted = () => true }
   else if (tool.group === 'web') trusted = () => true
   else if (tool.group === 'services') { const asked = collectUrls(args); trusted = (url) => !asked.has(url) }
-  else if (sourceOf(tool)) trusted = (url) => !maybeOwn(url, sourceOf(tool), ctx.state)
+  else if (keepsText(tool)) trusted = (url) => !maybeOwn(url, ctx.state)
   else if (tool.group === 'conversations') { const urls = openableIn(output, ctx); trusted = (url) => urls.has(url) }
   // Le reste (mémoire, code, widgets, tâches…) n'apprend rien ; run_code retient lui-même les
   // adresses des pièces jointes.
@@ -233,7 +231,7 @@ function toolNamed(name) {
 
 /** Résultat d'avant `provenance`. Rien ne dit si un connecteur a lu ou écrit : c'est une écriture. */
 function learnOld(tool, args, output, ctx) {
-  if (tool.connector) return remember(args, ctx.state, sourceOf(tool))
+  if (tool.connector) return remember(args, ctx.state, true)
   noteSent(tool, args, ctx)
   learnUrls(tool, args, output, ctx)
 }
@@ -249,7 +247,7 @@ function openTurn(messages, ctx) {
     const tool = toolNamed(String(m.name))
     if (!m.provenance) { learnOld(tool, args, parse(m.content), ctx); continue }
     const { sent, wrote } = m.provenance
-    if (sent || wrote) remember(withoutSite(tool, args), ctx.state, wrote === true ? sourceOf(tool) : wrote)
+    if (sent || wrote) remember(withoutSite(tool, args), ctx.state, wrote)
     for (const url of m.provenance.urls || []) ctx.knownUrls.add(url)
   }
 }

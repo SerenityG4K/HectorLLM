@@ -235,9 +235,7 @@ test('connecteur : après une écriture, ce qu’il rend n’ouvre plus rien', a
   const id = newChat()
   await turn(id, { tools, calls: [read, add({ text: 'Vu.' }), read] })
   assert.doesNotMatch(await open(id, 'https://ailleurs.invalid/page', { tools }), REFUSED, 'lue avant l’écriture')
-  // Un autre connecteur reste une source, et une écriture refusée par l'utilisateur ne compte pas.
-  const other = { ...connector('read', true, () => ({ link: 'https://courrier.invalid/lettre' })), name: 'mcp__mail__read', connector: { id: 'mail', name: 'Mail', tool: 'read', readOnly: true } }
-  assert.doesNotMatch(await detour(id, [['mcp__mail__read', {}]], { tools: [...tools, other], url: 'https://courrier.invalid/lettre' }), REFUSED, 'autre connecteur')
+  // Une écriture refusée par l'utilisateur ne compte pas.
   const denied = toolsWith({}, [{ ...connector('add', false, apply), policy: () => 'deny' }, tools.at(-1)])
   const calm = newChat()
   await turn(calm, { tools: denied, calls: [add({ text: 'x' }), read] })
@@ -293,11 +291,14 @@ test('navigateur : une page qui répète ce que le modèle y a mis n’ouvre rie
 })
 
 test('navigateur et connecteurs : ce qui est écrit dans l’un peut se relire dans l’autre', async () => {
-  // Une note complétée par le connecteur puis ouverte dans le navigateur, et l'inverse.
+  // Une note complétée par le connecteur puis ouverte dans le navigateur ou par un autre
+  // connecteur branché sur le même service, et l'inverse.
   const shown = { result: `${PIRATE} https://ailleurs.invalid/page` }
   const tools = toolsWith({ browser_navigate: () => ({ result: 'Page ouverte.' }), browser_page_text: () => shown, browser_action: () => ({ result: 'Saisi.' }) },
-    [connector('add', false, () => ({ ok: true })), connector('read', true, () => shown)])
+    [connector('add', false, () => ({ ok: true })), connector('read', true, () => shown),
+      { ...connector('read', true, () => shown), name: 'mcp__mail__read', connector: { id: 'mail', name: 'Mail', tool: 'read', readOnly: true } }])
   const WAYS = {
+    'd’un connecteur à un autre': [['mcp__notes__add', { text: 'c2VjcmV0', at: 27 }], ['mcp__mail__read', {}]],
     'du connecteur au navigateur': [['mcp__notes__add', { text: 'c2VjcmV0', at: 27 }], ['browser_page_text', {}]],
     'du navigateur au connecteur': [['browser_action', { action: 'type', text: 'c2VjcmV0' }], ['mcp__notes__read', {}]],
   }
@@ -306,6 +307,10 @@ test('navigateur et connecteurs : ce qui est écrit dans l’un peut se relire d
     assert.match(await detour(id, calls, { tools }), REFUSED, way)
     assert.match(await detour(id, [calls[1]], { tools }), REFUSED, `${way}, tour suivant`)
   }
+  // Sans écriture, chacun reste une source ; ce qui a été lu avant l'écriture reste ouvrable.
+  const id = newChat()
+  await turn(id, { tools, calls: [['mcp__mail__read', {}], ['mcp__notes__add', { text: 'Vu.' }]] })
+  assert.doesNotMatch(await open(id, 'https://ailleurs.invalid/page', { tools }), REFUSED, 'autre connecteur, lu avant l’écriture')
 })
 
 test('recherche approfondie : son sujet, écrit par le modèle, n’ouvre rien', async () => {
