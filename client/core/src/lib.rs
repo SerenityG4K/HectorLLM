@@ -28,6 +28,7 @@ pub mod task;
 pub mod theme;
 pub mod util;
 pub mod update;
+pub mod update_card;
 pub mod viewer;
 pub mod widgets;
 

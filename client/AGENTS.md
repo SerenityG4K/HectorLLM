@@ -14,7 +14,7 @@ plutôt que d'en inventer.
 
 | Crate | Rôle |
 |---|---|
-| `core` (`hector-core`) | API (`api.rs`, client HTTP maison annulable `http.rs`, SSE `sse.rs`), tâches de fond (`task.rs`), état partagé (`shared.rs`), préférences locales (`prefs.rs`, remplace `localStorage`), thème Parchment clair et sombre (`theme.rs`), mouvement (`motion.rs`), créature de la saisie (`buddy.rs`), polices (`fonts.rs`), icônes Lucide (`icons.rs`), widgets (`widgets.rs`), Markdown (`markdown.rs`), coloration (`highlight.rs`), fournisseurs (`providers.rs`), ponts système (`native.rs`), saisie vocale (`speech.rs`), formats français (`util.rs`) |
+| `core` (`hector-core`) | API (`api.rs`, client HTTP maison annulable `http.rs`, SSE `sse.rs`), tâches de fond (`task.rs`), état partagé (`shared.rs`), préférences locales (`prefs.rs`, remplace `localStorage`), thème Parchment clair et sombre (`theme.rs`), mouvement (`motion.rs`), créature de la saisie (`buddy.rs`), polices (`fonts.rs`), icônes Lucide (`icons.rs`), widgets (`widgets.rs`), Markdown (`markdown.rs`), coloration (`highlight.rs`), fournisseurs (`providers.rs`), ponts système (`native.rs`), saisie vocale (`speech.rs`), mises à jour (`update.rs`, `update_card.rs`), formats français (`util.rs`) |
 | `chat` | Mode Chat (barre latérale, fil, saisie, widgets, mémoire automatique). Chaque discussion répond pour son compte : le magasin tient un flux par discussion (`live`, plusieurs à la fois) et une file par discussion (`queue`). Fichiers joints : `files.rs` envoie les octets au serveur (`POST /api/chat/uploads`, jamais un chemin : le serveur peut être sur une autre machine), `chips.rs` dessine leurs puces (saisie, bulle) ; voir `../project.md` §19 |
 | `settings` | Fenêtre des réglages (fournisseurs, confidentialité · mémoire, outils, connecteurs, voix, Code, apparence) et assistant de premier démarrage. Fenêtre Mémoire (`memory.rs`) : document, journal, agent mémoire ; « Importer une mémoire… » met à la place de l'agent l'import d'une autre mémoire (`memory_import.rs` : guide `GET /api/memory/import`, flux `POST /api/memory/import`, fichiers lus sur la machine du client, leur texte envoyé) |
 | `code-model` | Hector Code sans dessin : API `/api/code`, abonnement SSE avec reprise, réducteur des événements, formats |
@@ -473,32 +473,56 @@ Hector Code ; `Shared::speech` (`speech::Store`) garde l'état de `/api/speech`.
   - **budget** : 20 ms au 95e centile, vérifié en release seulement :
     `cargo test --release --target-dir target/perf -p hectorllm --test ui_perf -- --nocapture`.
 
-## Mises à jour (`core/src/update.rs`, `app/src/update.rs`)
+## Mises à jour (`core/src/update.rs`, `core/src/update_card.rs`, `app/src/update.rs`)
 
 - Le serveur fait le travail réseau (`/api/update`, `server/utils/update.js`) : le client
   n'a pas de TLS.
   - Il lit la dernière version publiée sur GitHub.
   - Il télécharge `HectorLLM-<version>-windows-x64.zip`, vérifie son `.sha256` et le
     décompresse dans `<données>/updates/<version>/HectorLLM`.
-- `Shared::update` (`UpdateStore`) garde l'état, lu par la coquille et par l'onglet
+  - Son état dit aussi ce qui travaille (`activity` : sessions, réponses, commandes).
+- `Shared::update` (`UpdateStore`) garde l'état et mène le parcours. **Un seul clic,
+  « Installer »**, va du téléchargement au redémarrage. `stage()` donne l'étape à dessiner :
+  - `Waiting` : rien n'est interrompu. On attend la fin de ce qui travaille et l'envoi d'un
+    message commencé (`set_unsent`, dit à chaque image par le mode affiché) ;
+  - `Countdown` : 5 secondes, reprises à zéro par une frappe. Pas de compte à rebours si
+    tout était déjà téléchargé au moment du clic ;
+  - l'état du serveur doit dater de moins de 2 secondes pour redémarrer ;
+  - `take_plan()` rend le `Plan` une seule fois, à la coquille (`Updates::run`).
+- Deux affichages des mêmes étapes : la carte au bas des barres latérales
+  (`update_card::show`, sa hauteur est réservée par `update_card::reserved`) et l'onglet
   « Mises à jour » des réglages (`settings/src/update_tab.rs`).
-- Recherche au démarrage :
+- Recherche automatique :
   - seulement quand l'application lance son serveur (`ServerSource::Launch`, donc jamais
     dans les tests) ;
-  - au plus une fois toutes les 12 heures ;
+  - à l'ouverture puis au plus une fois toutes les 12 heures ; une version trouvée et pas
+    installée (préférence `update.pending`) est proposée de nouveau à chaque ouverture ;
   - désactivable : préférence locale `update.auto`.
-  - Une version trouvée est annoncée par une notification.
-- Installation (`Request::ApplyUpdate`) : seulement une version installée (dossier de
-  l'exécutable avec `node.exe` et `server\`, `update::install()`).
-  - La coquille copie son exécutable dans le dossier temporaire et le lance en mode
-    `--apply-update <version décompressée> <installation> <pid>`, puis se ferme.
-  - Ce processus sans fenêtre attend la fin de l'application, range l'ancienne version
-    dans `.previous\`, copie la nouvelle et relance HectorLLM. En cas d'échec, l'ancienne
-    version revient.
-  - Journal : `%TEMP%\hectorllm-update.log`.
-- Une copie compilée depuis les sources est seulement prévenue.
+- Où elle s'installe (`update::install()`) :
+  - `Install::Packaged` : dossier de l'exécutable avec `node.exe` et `server\`, remplacé sur
+    place ;
+  - `Install::Source` : copie compilée depuis les sources, **jamais remplacée**. La version
+    publiée va dans `release\HectorLLM` du dépôt, et c'est elle qui s'ouvre. Si elle y est
+    déjà (`Stage::Open`), rien n'est téléchargé.
+- Remplacement (`app/src/update.rs`) :
+  - le plan est vérifié application ouverte (téléchargement complet, dossier où l'on peut
+    écrire, et qui ne contient rien d'autre qu'HectorLLM) ;
+  - la coquille copie son exécutable dans le dossier temporaire, le lance en mode
+    `--apply-update <version décompressée> <installation> <pid> [exécutable à rouvrir en
+    cas d'échec]`, puis se ferme ;
+  - ce processus sans fenêtre attend la fin de l'application, range l'ancienne version dans
+    `.previous\`, pose la nouvelle et ouvre HectorLLM. En cas d'échec, l'ancienne version
+    revient ;
+  - un téléchargement est déplacé (immédiat), une version préparée ailleurs est copiée ;
+  - l'application rouverte dit le résultat (`--update-result ok` ou la raison) ;
+  - journal : `%TEMP%\hectorllm-update.log`.
+- Tests : par défaut, une application branchée sur un serveur de test n'a nulle part où
+  installer, et son installation est coupée. `tests/ui_update.rs` donne un dossier jetable
+  (`set_place`) et relève les plans (`HectorApp::set_installer`). **Ne branchez jamais le vrai
+  `update::launch` dans un test** : il lancerait un remplacement.
 - Le serveur de test ne parle jamais au vrai GitHub : il fixe `HECTOR_UPDATE_API` sur sa
-  fausse API, et `seeds/update.js` (scénario `demo+update`) publie une version 9.9.0.
+  fausse API, et `seeds/update.js` (scénario `demo+update`) publie une version 9.9.0 avec une
+  vraie petite archive.
 
 ## egui 0.37 : pièges connus
 

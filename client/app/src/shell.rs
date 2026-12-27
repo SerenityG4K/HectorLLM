@@ -19,6 +19,7 @@ use hector_core::computer::Rect;
 use hector_core::motion::{self, MotionPref};
 use hector_core::prefs::Prefs;
 use hector_core::theme::{self, Appearance, *};
+use hector_core::update;
 use hector_core::viewer::Viewer;
 use hector_core::widgets::{self, Btn};
 use hector_core::{Mode, Request, Shared, Task};
@@ -181,10 +182,24 @@ pub struct HectorApp {
     started: Instant,
     last_flush: Instant,
     panics: u32,
-    /// Recherche des mises à jour à faire au démarrage (application qui lance son serveur :
-    /// jamais dans les tests, qui se branchent sur un serveur de test).
-    update_check_due: bool,
+    updates: Updates,
 }
+
+/// Mises à jour côté coquille : recherche automatique et remplacement des fichiers. Tout est
+/// coupé pour une application branchée sur un serveur de test.
+struct Updates {
+    /// Recherche automatique permise (application qui lance son serveur).
+    auto: bool,
+    /// Dernière vérification de l'échéance ; `None` : l'application vient de s'ouvrir.
+    checked: Option<Instant>,
+    /// Lance le remplacement des fichiers ; l'application se ferme ensuite.
+    installer: Installer,
+    /// Résultat d'une mise à jour qui vient de rouvrir l'application.
+    result: Option<String>,
+}
+
+/// Lance le remplacement des fichiers décrit par un plan.
+pub type Installer = Box<dyn Fn(&update::Plan) -> Result<(), String>>;
 
 impl HectorApp {
     pub fn new(cc: &eframe::CreationContext<'_>, source: ServerSource, prefs: Prefs) -> Self {
@@ -219,11 +234,12 @@ impl HectorApp {
             started: Instant::now(),
             last_flush: Instant::now(),
             panics: 0,
-            update_check_due: false,
+            updates: Updates { auto: false, checked: None, installer: Box::new(|_| Err("Installation coupée : application branchée sur un serveur de test.".into())), result: None },
         };
         match source {
             ServerSource::Launch => {
-                app.update_check_due = true;
+                app.updates.auto = true;
+                app.updates.installer = Box::new(crate::update::launch);
                 app.phase = Phase::Starting(Task::spawn(&ctx, backend::start));
             }
             ServerSource::Attach(api) => app.attach(&ctx, api),
@@ -242,11 +258,25 @@ impl HectorApp {
         }
         let mut shared = Shared::new(api, ctx, prefs);
         shared.gateway = self.orch.status.clone();
+        if self.updates.auto {
+            shared.update.set_place(update::install());
+        }
         let (api, c) = (shared.api.clone(), shared.ctx.clone());
         shared.settings.load(&api, &c);
         shared.providers.reload(&api, &c);
         self.shared = Some(shared);
         self.phase = Phase::Running;
+    }
+
+    /// Résultat d'une mise à jour qui vient de rouvrir l'application (`ok` ou la raison de
+    /// l'échec), dit une fois l'interface prête.
+    pub fn set_update_result(&mut self, result: Option<String>) {
+        self.updates.result = result;
+    }
+
+    /// Remplace l'installation des mises à jour (tests : aucun fichier remplacé).
+    pub fn set_installer(&mut self, installer: Installer) {
+        self.updates.installer = installer;
     }
 
     /// État partagé (tests).
@@ -402,20 +432,7 @@ impl HectorApp {
         }
         self.onboarding = None;
 
-        // Mises à jour : recherche au démarrage (au plus une fois toutes les 12 heures, si la
-        // préférence le permet), état suivi, nouvelle version annoncée une fois.
-        if std::mem::take(&mut self.update_check_due) && hector_core::update::auto_check_due(&shared.prefs, hector_core::util::now_ms()) {
-            shared.prefs.set(hector_core::update::LAST_CHECK_PREF, hector_core::util::now_ms());
-            let (api, c) = (shared.api.clone(), shared.ctx.clone());
-            shared.update.check(&c, &api, true);
-        }
-        {
-            let (api, c) = (shared.api.clone(), shared.ctx.clone());
-            shared.update.poll(&c, &api);
-        }
-        if let Some(v) = shared.update.announce.take() {
-            shared.toast(format!("HectorLLM {v} est disponible : Réglages › Mises à jour."));
-        }
+        self.updates.run(&ctx, shared);
 
         // Visionneuse : elle prend le clavier avant l'écran en dessous.
         self.viewer.begin(&ctx);
@@ -459,17 +476,6 @@ impl HectorApp {
                     let (api, c) = (shared.api.clone(), shared.ctx.clone());
                     shared.providers.reload(&api, &c);
                 }
-                Request::ApplyUpdate(staged) => match hector_core::update::install() {
-                    hector_core::update::Install::Packaged(dir) => match crate::update::launch(&staged, &dir) {
-                        // Le remplacement attend la fin de l'application, puis la relance.
-                        Ok(()) => {
-                            shared.prefs.flush();
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                        }
-                        Err(e) => shared.toast_error(e),
-                    },
-                    hector_core::update::Install::Development => shared.toast_error("Cette copie est compilée depuis les sources : mettez-la à jour depuis le dépôt."),
-                },
             }
         }
         paint_toasts(&ctx, shared);
@@ -479,6 +485,43 @@ impl HectorApp {
             self.last_flush = Instant::now();
         }
         screen
+    }
+}
+
+impl Updates {
+    /// À chaque image : recherche automatique (à l'ouverture puis au plus toutes les 12 heures,
+    /// si la préférence le permet), état suivi, plan exécuté quand le parcours y arrive.
+    fn run(&mut self, ctx: &egui::Context, shared: &mut Shared) {
+        match self.result.take().as_deref() {
+            Some("ok") => shared.toast(format!("HectorLLM est à jour : version {}.", update::VERSION)),
+            Some(e) => shared.toast_error(format!("La mise à jour n’a pas pu s’installer, rien n’a changé. {e}")),
+            None => {}
+        }
+        let api = shared.api.clone();
+        if self.auto && self.checked.is_none_or(|t| t.elapsed() > Duration::from_secs(60)) {
+            let now = hector_core::util::now_ms();
+            if update::auto_check_due(&shared.prefs, now, self.checked.is_none()) {
+                shared.prefs.set(update::LAST_CHECK_PREF, now);
+                shared.update.check(ctx, &api);
+            }
+            self.checked = Some(Instant::now());
+        }
+        shared.update.poll(ctx, &api);
+        if let Some(v) = shared.update.latest().map(|l| l.version.clone()) {
+            if shared.prefs.str(update::PENDING_PREF) != Some(v.as_str()) {
+                shared.prefs.set(update::PENDING_PREF, v);
+            }
+        }
+        if let Some(plan) = shared.update.take_plan() {
+            match (self.installer)(&plan) {
+                // Le remplacement attend la fin de l'application, puis la rouvre.
+                Ok(()) => {
+                    shared.prefs.flush();
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                Err(e) => shared.update.fail(e),
+            }
+        }
     }
 }
 

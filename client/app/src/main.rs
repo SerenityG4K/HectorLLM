@@ -76,6 +76,11 @@ fn main() -> ExitCode {
     if args.first().map(String::as_str) == Some(hectorllm::media_extract::ARG) {
         return hectorllm::media_extract::main(&args[1..]);
     }
+    // Application rouverte après une mise à jour : elle en dit le résultat.
+    let updated = match args.as_slice() {
+        [flag, result, ..] if flag == hector_core::update::RESULT_ARG => Some(result.clone()),
+        _ => None,
+    };
     // Fenêtres du bureau pour les mentions « @ » (liste et capture).
     #[cfg(windows)]
     hector_core::desktop::install(Box::new(hectorllm::platform::WinDesktop));
@@ -116,11 +121,15 @@ fn main() -> ExitCode {
             viewport = viewport.with_position(pos).with_active(false);
         }
         let options = eframe::NativeOptions { viewport, renderer, centered: position.is_none(), ..Default::default() };
-        let path = prefs_path.clone();
+        let (path, updated) = (prefs_path.clone(), updated.clone());
         let outcome = eframe::run_native(
             "HectorLLM",
             options,
-            Box::new(move |cc| Ok(Box::new(HectorApp::new(cc, ServerSource::Launch, Prefs::load(path))))),
+            Box::new(move |cc| {
+                let mut app = HectorApp::new(cc, ServerSource::Launch, Prefs::load(path));
+                app.set_update_result(updated);
+                Ok(Box::new(app))
+            }),
         );
         match outcome {
             Ok(()) => return ExitCode::SUCCESS,

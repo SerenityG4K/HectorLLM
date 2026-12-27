@@ -177,6 +177,7 @@ impl ChatMode {
         self.composer.dictation.keys(ui.ctx(), &shared.speech, composer::input_id(), provider.is_some() && model.is_some() && !closed, true);
 
         // --- Barre latérale ---
+        shared.update.set_unsent(false, !self.composer.text.trim().is_empty());
         let side = egui::Panel::left("chat-sidebar")
             .exact_size(SIDEBAR_WIDTH)
             .resizable(false)

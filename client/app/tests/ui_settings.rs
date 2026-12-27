@@ -602,8 +602,8 @@ fn dark_onboarding() {
 
 /// Réglages › Mises à jour contre la fausse API GitHub du serveur de test : aucune version
 /// publiée d'abord (scénario `demo`), puis une version 9.9.0 (scénario `demo+update`) avec
-/// ses notes. Les tests tournent depuis les sources : l'application prévient sans proposer
-/// de télécharger. La recherche au démarrage se désactive.
+/// ses notes. Aucune installation n'est donnée au serveur de test : l'application prévient sans proposer
+/// d'installer (parcours complet : `ui_update.rs`). La recherche automatique se désactive.
 #[test]
 fn updates_tab_reads_github_releases() {
     let _gpu = gpu();
@@ -628,13 +628,13 @@ fn updates_tab_reads_github_releases() {
     click_button(&mut h, "Rechercher des mises à jour");
     settle(&mut h, "version disponible", |h| has_text(h, "La version 9.9.0 est disponible") && has_text(h, "Nouveautés de la version 9.9.0"));
     assert!(has_text(&h, "Interface plus fluide sur les longues discussions"), "notes de version");
-    assert!(has_text(&h, "compilée depuis les sources"), "copie de développement : prévenue");
-    assert!(!has_button(&h, "Télécharger la mise à jour"), "rien à télécharger depuis les sources");
+    assert!(has_text(&h, "compilée depuis les sources"), "copie sans dépôt : prévenue");
+    assert!(!has_button(&h, "Installer la mise à jour"), "nulle part où l'installer");
     pause(&mut h, 300);
     capture(&mut h, "settings-60-mises-a-jour");
 
-    // Recherche au démarrage : désactivable (préférence locale).
-    let switch = "Rechercher les mises à jour au démarrage";
+    // Recherche automatique : désactivable (préférence locale).
+    let switch = "Rechercher les mises à jour automatiquement";
     assert_eq!(h.state().shared().and_then(|s| s.prefs.bool(hector_core::update::AUTO_PREF)), None, "active par défaut");
     scroll_click(&mut h, Role::Switch, switch);
     settle(&mut h, "recherche automatique coupée", |h| h.state().shared().and_then(|s| s.prefs.bool(hector_core::update::AUTO_PREF)) == Some(false));

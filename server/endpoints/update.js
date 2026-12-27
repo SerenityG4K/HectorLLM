@@ -1,7 +1,8 @@
 'use strict'
 
 // Mises à jour par GitHub Releases (utils/update.js) :
-//   GET  /api/update            état (version courante, dernière publiée, téléchargement)
+//   GET  /api/update            état (version courante, dernière publiée, téléchargement,
+//                               et ce qui travaille encore : sessions, chats, commandes)
 //   POST /api/update/check      { current } : lit la dernière version publiée
 //   POST /api/update/download   télécharge, vérifie (SHA-256) et décompresse la mise à jour
 // Le remplacement des fichiers se fait application fermée (HectorLLM.exe --apply-update).

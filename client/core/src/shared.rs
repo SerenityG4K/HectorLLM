@@ -46,9 +46,6 @@ pub enum Request {
     SwitchMode(Mode),
     /// La liste des fournisseurs a changé (création, modification, suppression).
     ProvidersChanged,
-    /// Installer la mise à jour décompressée dans ce dossier : la coquille lance le
-    /// remplacement des fichiers et ferme l'application.
-    ApplyUpdate(std::path::PathBuf),
 }
 
 /// Notification éphémère en bas de fenêtre.
@@ -239,7 +236,7 @@ pub struct Shared {
     pub prefs: crate::prefs::Prefs,
     /// Passerelle MCP de l'orchestrateur (état tenu par la coquille, lu par les réglages).
     pub gateway: crate::gateway::SharedGateway,
-    /// Mises à jour (recherche au démarrage, onglet des réglages).
+    /// Mises à jour (recherche au démarrage, carte des barres latérales, onglet des réglages).
     pub update: crate::update::UpdateStore,
     /// Reconnaissance vocale (les deux saisies et l'onglet « Voix »).
     pub speech: crate::speech::Store,

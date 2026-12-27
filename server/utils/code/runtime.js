@@ -508,6 +508,13 @@ function isBusy(sessionId) {
   return !!getRun(sessionId)
 }
 
+/** Sessions dont un tour est en cours (une mise à jour attend leur fin). */
+function busyCount() {
+  let n = 0
+  for (const sessionId of sessions.keys()) if (isBusy(sessionId)) n++
+  return n
+}
+
 /** Événement hors tour (titre, mode…) ; passe par le tour actif s'il existe (ordre des jetons). */
 function emit(sessionId, event) {
   const run = getRun(sessionId)
@@ -631,6 +638,7 @@ module.exports = {
   startRun,
   getRun,
   isBusy,
+  busyCount,
   emit,
   broadcast,
   respond,

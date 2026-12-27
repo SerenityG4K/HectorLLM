@@ -454,6 +454,13 @@ function peek(sessionId) {
   return registries.get(String(sessionId || 'default')) || null
 }
 
+/** Tâches en cours, toutes sessions confondues (une mise à jour attend leur fin). */
+function runningCount() {
+  let n = 0
+  for (const reg of registries.values()) n += reg.running().length
+  return n
+}
+
 /** Arrête les tâches de la session et oublie son registre. */
 function dispose(sessionId) {
   const key = String(sessionId || 'default')
@@ -469,4 +476,4 @@ function disposeAll() {
   for (const key of [...registries.keys()]) dispose(key === 'default' ? null : key)
 }
 
-module.exports = { KINDS, STATUSES, SessionTasks, forSession, peek, dispose, disposeAll, onAnyNotify, formatNote, formatNotes, displayNotes, setDeps, oneLine }
+module.exports = { KINDS, STATUSES, SessionTasks, forSession, peek, runningCount, dispose, disposeAll, onAnyNotify, formatNote, formatNotes, displayNotes, setDeps, oneLine }

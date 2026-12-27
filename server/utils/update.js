@@ -71,6 +71,25 @@ const state = {
   download: { state: 'idle', received: 0, total: 0, error: null, dir: null, version: null },
 }
 
+/** Un compteur qui échoue ne bloque jamais une mise à jour. */
+function count(read) {
+  try { return Number(read()) || 0 } catch { return 0 }
+}
+
+/**
+ * Ce que la fermeture de l'application interromprait : tours d'Hector Code, réponses du
+ * chat, commandes en cours (tâches de fond et terminaux). Le client attend que tout soit à
+ * zéro avant de redémarrer. Modules lus ici : aucun n'est nécessaire pour chercher une mise
+ * à jour.
+ */
+function activity() {
+  return {
+    sessions: count(() => require('./code/runtime').busyCount()),
+    chats: count(() => require('./runtimeState').chatCount()),
+    commands: count(() => require('./code/background').runningCount()) + count(() => require('./code/terminal').list().filter((t) => t.running && t.busy).length),
+  }
+}
+
 function snapshot() {
   const latest = state.latest
   return {
@@ -82,6 +101,7 @@ function snapshot() {
     latest: latest ? { version: latest.version, tag: latest.tag, name: latest.name, notes: latest.notes, url: latest.url, publishedAt: latest.publishedAt, asset: latest.asset ? { name: latest.asset.name, size: latest.asset.size } : null } : null,
     available: !!latest && !!latest.asset && compareVersions(latest.version, state.current) > 0,
     download: { ...state.download },
+    activity: activity(),
   }
 }
 
@@ -224,4 +244,4 @@ async function download() {
   return snapshot()
 }
 
-module.exports = { check, download, snapshot, compareVersions, parseVersion, _state: state }
+module.exports = { check, download, snapshot, activity, compareVersions, parseVersion, _state: state }

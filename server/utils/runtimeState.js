@@ -14,6 +14,10 @@ module.exports = {
   endChat() {
     chatStreaming = Math.max(0, chatStreaming - 1)
   },
+  /** Réponses de chat en cours d'écriture. */
+  chatCount() {
+    return chatStreaming
+  },
   isChatStreaming() {
     return chatStreaming > 0
   },

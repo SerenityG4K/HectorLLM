@@ -72,17 +72,21 @@ Versions are published on GitHub, under
 
 - **Install:** unzip `HectorLLM-<version>-windows-x64.zip` wherever you like, then run
   `HectorLLM\HectorLLM.exe`. Node.js ships with the archive.
-- **Update:** go to **Réglages › Mises à jour** (Settings › Updates). HectorLLM asks
-  GitHub for its latest version at startup, at most once every 12 hours. Only that
-  question is sent; the check can be turned off in the same tab.
-  - An update is downloaded, then its SHA-256 fingerprint is checked.
-  - « Redémarrer et mettre à jour » (Restart and update) closes the application,
-    replaces its files and starts it again.
+- **Update:** when a new version is out, a card appears at the bottom of the sidebar. Click
+  « Installer » (Install) and HectorLLM does the rest: it downloads the version, checks its
+  SHA-256 fingerprint, then closes and reopens in the new version.
+  - Nothing is cut short: the restart waits for running sessions, replies and commands, and
+    for a message you have started to write. « Installer maintenant » (Install now) skips
+    the wait, « Plus tard » (Later) cancels.
+  - The same button is in **Réglages › Mises à jour** (Settings › Updates), with the release
+    notes.
+  - HectorLLM asks GitHub for its latest version when it opens, then at most once every
+    12 hours. Only that question is sent; the check can be turned off in the same tab.
   - The previous version stays in `HectorLLM\.previous\`. If the replacement fails, it
     is put back in place and started again.
   - Your data (`~/.hectorllm`) is never touched.
-- **A copy built from source** is only told that a new version exists. It is updated
-  through the repository.
+- **A copy built from source** is never overwritten: the published version is installed next
+  to it, in the repository's `release\HectorLLM`, and that copy opens.
 
 ### Publish a version
 

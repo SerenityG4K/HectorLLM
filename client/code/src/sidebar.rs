@@ -13,7 +13,7 @@ use hector_code_model::{PendingKind, SessionInfo, path_key};
 use hector_core::motion::{self, Glide};
 use hector_core::theme::*;
 use hector_core::widgets::{Btn, focus_ring, selection_shape};
-use hector_core::{Shared, icons};
+use hector_core::{Shared, icons, update_card};
 use serde_json::{Value, json};
 
 use crate::paint::{self, Ghost, Status};
@@ -227,13 +227,14 @@ impl SidebarState {
         if !view.sessions.is_empty() {
             self.search(ui, view, &mut actions);
         }
-        let scroll_h = (ui.available_height() - USER_AREA_H).max(40.0);
+        let scroll_h = (ui.available_height() - USER_AREA_H - update_card::reserved(ui)).max(40.0);
         ScrollArea::vertical().id_salt("code-sidebar-scroll").max_height(scroll_h).auto_shrink([false, false]).show(ui, |ui| {
             Frame::new().inner_margin(Margin { left: 8, right: 8, top: 4, bottom: 8 }).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 self.groups(ui, shared, view, &mut actions);
             });
         });
+        update_card::show(ui, shared);
         user_area(ui, view.user_name, &mut actions);
         actions
     }

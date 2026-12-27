@@ -1577,7 +1577,8 @@ publie la version :
 
 **Serveur** (`server/utils/update.js`, routes `/api/update`) : le travail réseau, car le
 client n'a pas de TLS.
-- `GET /` donne l'état.
+- `GET /` donne l'état, et ce que fermer l'application interromprait (`activity` : tours
+  d'Hector Code, réponses du chat, tâches de fond et commandes de terminal en cours).
 - `POST /check { current }` lit `releases/latest` (ni brouillon ni pré-version) et compare
   les versions (majeure.mineure.correctif).
 - `POST /download` télécharge l'archive et l'empreinte en tâche de fond :
@@ -1589,27 +1590,35 @@ client n'a pas de TLS.
 - Variables : `HECTOR_UPDATE_REPO`, `HECTOR_UPDATE_API` (tests).
 
 **Client** :
-- **Recherche au démarrage** : au plus une fois toutes les 12 heures, désactivable dans
-  Réglages › Mises à jour (préférence locale `update.auto`). Une nouvelle version est
-  annoncée par une notification.
-- **Onglet « Mises à jour »** : version courante, dernière publiée et ses notes,
-  téléchargement et son avancement, puis « Redémarrer et mettre à jour ».
+- **Recherche automatique** : à l'ouverture puis au plus une fois toutes les 12 heures,
+  désactivable dans Réglages › Mises à jour (préférence locale `update.auto`). Une version
+  trouvée et pas encore installée est proposée de nouveau à chaque ouverture.
+- **Installer d'un clic** : une carte au bas de la barre latérale (Chat et Code) et l'onglet
+  « Mises à jour » proposent « Installer ». HectorLLM télécharge, vérifie, puis se ferme et se
+  rouvre dans sa nouvelle version.
+  - Rien n'est interrompu : le redémarrage attend la fin des sessions, des réponses et des
+    commandes en cours, et l'envoi d'un message commencé. « Installer maintenant » passe outre.
+  - Un compte à rebours de 5 secondes précède le redémarrage ; écrire le relance, « Plus
+    tard » l'annule.
+  - Un échec est dit dans la carte, avec « Réessayer ».
 - **Remplacement des fichiers** (`HectorLLM.exe --apply-update`, `app/src/update.rs`),
   application fermée : tant qu'elle tourne, l'exécutable, Node et ses modules natifs sont
   verrouillés.
+  - Le dossier d'installation est vérifié avant de fermer l'application.
   - L'ancienne version est rangée dans `<installation>\.previous\` et revient en cas
     d'échec.
-  - La nouvelle est copiée, puis relancée.
-- **Copie compilée depuis les sources** : elle est seulement prévenue, et ses fichiers ne
-  sont jamais remplacés.
+  - La nouvelle est déplacée depuis le téléchargement, puis ouverte ; elle dit le résultat.
+- **Copie compilée depuis les sources** : ses fichiers ne sont jamais remplacés. La version
+  publiée s'installe à côté, dans `release\HectorLLM` du dépôt, et c'est elle qui s'ouvre. Si
+  elle y est déjà, la carte propose de l'ouvrir.
 
 **Tests** :
 - `server/test/update.test.js` : fausse API GitHub locale ; versions, téléchargement,
-  empreinte fausse refusée, aucune version publiée.
-- Tests unitaires de `core/src/update.rs` et `app/src/update.rs` : remplacement et
-  sauvegarde, refus d'une copie compilée depuis les sources.
-- `client/app/tests/ui_settings.rs` : onglet contre la fausse API du serveur de test
-  (complément `seeds/update.js`).
+  empreinte fausse refusée, aucune version publiée, activité en cours.
+- Tests unitaires de `core/src/update.rs` et `app/src/update.rs` : étapes du parcours,
+  remplacement et sauvegarde, retour en arrière, dossier d'installation refusé.
+- `client/app/tests/ui_update.rs` : parcours complet dans l'application, contre la fausse API
+  du serveur de test (complément `seeds/update.js`) ; `ui_settings.rs` : l'onglet.
 
 ## 21. Visionneuse d'images et de vidéos
 

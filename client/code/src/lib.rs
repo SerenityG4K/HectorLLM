@@ -316,6 +316,7 @@ impl CodeMode {
         self.global_keys(&ctx);
 
         // --- Barre latérale ---
+        shared.update.set_unsent(true, !self.composer.text.trim().is_empty());
         let user_name = shared.user_name();
         let sessions = self.store.sessions();
         let agent = self.store.agent();
