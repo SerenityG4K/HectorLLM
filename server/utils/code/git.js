@@ -70,8 +70,8 @@ const LFS_RE = /^git-lfs (?:clean -- %f|smudge (?:--skip )?-- %f|filter-process(
  * commandes (`lfs.extension.*`). Réglages illisibles : la lecture est refusée.
  */
 async function filterGuards(cwd) {
-  const r = await run(cwd, ['config', '--show-scope', '-z', '--get-regexp', '^(filter|lfs)\\..*$'])
-  if (r.code === 1) return []
+  // Toute la liste, triée ici : une expression donnée à git ne verrait pas un nom aux octets invalides.
+  const r = await run(cwd, ['config', '--show-scope', '-z', '--list'])
   if (!r.ok) throw failure(r, 'Git ne peut pas lire la configuration de ce dépôt.')
   const all = new Set()
   const cut = new Set()
@@ -89,8 +89,9 @@ async function filterGuards(cwd) {
     if (own && m[2] !== 'required' && !LFS_RE.test(value)) cut.add(m[1])
   }
   const names = [...(extended ? all : cut)]
-  // `-c` coupe au premier « = » : un tel nom échapperait à la protection.
-  if (names.some((n) => n.includes('='))) throw new GitError('refused', 'Ce dépôt définit un filtre au nom inhabituel : par prudence, HectorLLM ne le lit pas.')
+  // Un tel nom échapperait à la protection : `-c` coupe au premier « = », et des octets hors UTF-8
+  // (lus U+FFFD) ne peuvent pas être rendus à git tels quels.
+  if (names.some((n) => /[=\uFFFD]/.test(n))) throw new GitError('refused', 'Ce dépôt définit un filtre au nom inhabituel : par prudence, HectorLLM ne le lit pas.')
   return names.flatMap((n) => ['clean=', 'smudge=', 'process=', 'required=false'].flatMap((v) => ['-c', `filter.${n}.${v}`]))
 }
 

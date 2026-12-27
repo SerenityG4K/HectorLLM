@@ -220,6 +220,21 @@ test('lire un dépôt ne lance pas les filtres qu’il définit, ni ceux de ses 
   assert.deepEqual(seen(), [])
 })
 
+test('filtre au nom illisible (octets hors UTF-8) : lecture refusée, rien de lancé', opts, async () => {
+  const dir = repo({ 'a.txt': 'a\n' })
+  const trace = path.join(base, 'octets').replace(/\\/g, '/')
+  const raw = (text) => Buffer.from(text, 'latin1')
+  fs.appendFileSync(path.join(dir, '.git', 'config'), raw(`[filter "x\xff"]\n\tclean = "touch '${trace}'; cat"\n`))
+  fs.writeFileSync(path.join(dir, '.git', 'info', 'attributes'), raw('*.txt filter=x\xff\n'))
+  put(dir, 'a.txt', 'b\n')
+  await assert.rejects(git.status(dir), code('refused'))
+  await require('../utils/code/prompt').gitSnapshot(dir)
+  assert.equal(fs.existsSync(trace), false)
+  // Le témoin : ce filtre est bien reconnu par git.
+  sh(dir, 'status', '--short')
+  assert.equal(fs.existsSync(trace), true)
+})
+
 test('filtres : Git LFS gardé, coupé si le dépôt y ajoute des commandes', opts, async () => {
   const dir = repo()
   sh(dir, 'config', 'filter.lfs.clean', 'git-lfs clean -- %f')

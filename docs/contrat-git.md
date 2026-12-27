@@ -107,6 +107,7 @@ Codes : `missing`, `refused`, `locked`, `identity`, `auth`, `remote`, `network`,
   état est lu dès l'ouverture de la session. `fsmonitor`, diff externe et `textconv` sont coupés,
   ainsi que les filtres (`filter.*`) que le dépôt définit lui-même (`filterGuards`). Ceux de
   l'utilisateur restent (Git LFS), sauf si le dépôt leur ajoute des commandes (`lfs.extension.*`).
+  Un filtre au nom impossible à couper (`=`, octets hors UTF-8) fait refuser la lecture (`refused`).
   L'intérieur des sous-modules n'est pas lu : seul le commit qu'ils désignent est comparé. Aucun
   accès au réseau (`READ_ENV`) : dans un clone partiel, une version absente donne l'erreur
   `partial`. `gitSnapshot` (`utils/code/prompt.js`, premier message) a la même protection.
