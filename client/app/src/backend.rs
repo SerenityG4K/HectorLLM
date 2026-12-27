@@ -189,7 +189,11 @@ fn find_entry(exe_dir: Option<&Path>) -> Option<PathBuf> {
         }
     }
     // Compilé depuis le dépôt : client/app → ../../server.
-    candidates.push(Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("server").join("index.js"));
+    // Copie compilée depuis les sources seulement : un paquet distribué a son dossier `server`
+    // et ne doit pas porter le chemin de la machine qui l'a construit (scripts/package.ps1).
+    if option_env!("HECTOR_PACKAGE").is_none() {
+        candidates.push(Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("server").join("index.js"));
+    }
     candidates.into_iter().find(|p| p.is_file() && p.with_file_name("app.js").is_file()).map(|p| p.canonicalize().map(strip_verbatim).unwrap_or(p))
 }
 

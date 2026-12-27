@@ -18,13 +18,24 @@ $ErrorActionPreference = 'Stop'
 $root = Resolve-Path (Join-Path $PSScriptRoot '..\..')
 $client = Join-Path $root 'client'
 $out = Join-Path $root 'release\HectorLLM'
+# Ce dossier est refait à neuf : pas pendant que l'application y tourne.
+if (Get-Process HectorLLM -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith("$out\", [StringComparison]::OrdinalIgnoreCase) }) { throw "HectorLLM tourne depuis $out : fermez-le d'abord." }
 
 Write-Host '1/4  Compilation du client (release)…'
+# L'exécutable est public : les chemins de cette machine (et le nom de son utilisateur), que le
+# compilateur met dans les messages d'erreur, sont remplacés. Le dernier préfixe l'emporte.
+$env:CARGO_ENCODED_RUSTFLAGS = @("--remap-path-prefix=$env:USERPROFILE=~", "--remap-path-prefix=$root=HectorLLM") -join [char]0x1f
+$env:HECTOR_PACKAGE = '1'
 Push-Location $client
 try {
     cargo build --release -p hectorllm --target-dir target\package
     if ($LASTEXITCODE -ne 0) { throw 'La compilation du client a échoué.' }
-} finally { Pop-Location }
+} finally {
+    Pop-Location
+    Remove-Item Env:CARGO_ENCODED_RUSTFLAGS, Env:HECTOR_PACKAGE
+}
+$exeText = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes((Join-Path $client 'target\package\release\HectorLLM.exe')))
+if ($exeText.IndexOf($env:USERPROFILE, [StringComparison]::OrdinalIgnoreCase) -ge 0) { throw "L'exécutable contient le chemin du dossier personnel ($env:USERPROFILE)." }
 
 Write-Host '2/4  Préparation du dossier…'
 if (Test-Path $out) { Remove-Item -Recurse -Force $out }
