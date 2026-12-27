@@ -1,7 +1,7 @@
 'use strict'
 const { randomUUID } = require('node:crypto')
 const { definition, validateArguments } = require('./index')
-const { canEcho, noteSent, learnUrls, resultFolder, provenance, openTurn, withoutProvenance } = require('./urlTrust')
+const { noteSent, learnUrls, resultFolder, provenance, openTurn, withoutProvenance } = require('./urlTrust')
 const { discoverConnectors } = require('./mcp')
 const approvals = require('./approvals')
 const { saveArtifact } = require('./storage')
@@ -135,6 +135,7 @@ async function runChat({ provider, messages, sources = messages, tools, context 
         const tool = pool.get(call.name)
         const entry = { id: call.id, name: call.name, label: tool?.label || call.name, status: 'running', startedAt: Date.now() }
         let output
+        let sent = {}
         try {
           signal?.throwIfAborted()
           if (halt) throw new Error('Appel différé : le tour attend l’utilisateur ou la conversation est clôturée.')
@@ -145,7 +146,6 @@ async function runChat({ provider, messages, sources = messages, tools, context 
           const args = validateArguments(tool, call.arguments)
           // Secrets donnés par le modèle (clé d'API d'un connecteur…) masqués à l'affichage.
           entry.arguments = typeof tool.redact === 'function' ? tool.redact(args) : args
-          if (canEcho(tool)) noteSent(tool.name, args, state)
           // Outil d'un connecteur : politique « demander » = accord de l'utilisateur avant l'appel.
           if (typeof tool.policy === 'function') {
             const policy = tool.policy(cfg || {})
@@ -189,6 +189,7 @@ async function runChat({ provider, messages, sources = messages, tools, context 
             signal?.throwIfAborted()
             // update : état intermédiaire de l'appel montré à l'interface (connexion d'un compte…).
             const update = (patch) => { Object.assign(entry, patch); emit(entry) }
+            sent = noteSent(tool, args, trust)
             output = await tool.execute(args, { ...context, settings: cfg, state, knownUrls, discoverTools, canUse, signal, toolCallId: call.id, approval: approved, update })
             if (tool.cache !== false) cache.set(key, output)
           }
@@ -224,7 +225,7 @@ async function runChat({ provider, messages, sources = messages, tools, context 
           forModel = { truncated: true, preview: JSON.stringify(forModel).slice(0, 12000), completeResult: file, note: 'Use view to read the complete result.' }
         }
         const result = { role: 'tool', tool_call_id: call.id, name: call.name, content: JSON.stringify(forModel) }
-        history.push(result); journal.push({ ...result, provenance: provenance(tool, result.content, trust) }); emit(entry)
+        history.push(result); journal.push({ ...result, provenance: provenance(result.content, trust, sent) }); emit(entry)
       }
       history.push(...images); journal.push(...images)
       if (abortError) throw abortError

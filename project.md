@@ -722,17 +722,21 @@ données de la discussion dedans. La règle est une liste de sources ; tout le r
 
 | Source | Adresses retenues |
 |---|---|
-| Messages de l'utilisateur | toutes, dans toutes ses discussions (`userGave` : une adresse notée en mémoire s'ouvre s'il l'a écrite un jour) ; pas la question du modèle à laquelle il répond, ni une discussion mentionnée |
+| Messages de l'utilisateur | toutes, dans toutes ses discussions (`userGave` : une adresse notée en mémoire s'ouvre s'il l'a écrite un jour) ; pas la question du modèle à laquelle il répond ni l'option qu'il choisit (seule sa réponse libre compte), ni une discussion mentionnée |
 | Web, météo, lieux, sports | toutes, sauf la requête répétée |
-| Connecteurs, navigateur | toutes, sauf celles d'un site que le modèle y a écrit (saisie, note, fin d'adresse) ; plus aucune du navigateur après `browser_javascript` |
+| Connecteurs, navigateur | toutes, sauf celles d'un site nommé par le modèle dans ses demandes ; plus aucune d'un connecteur où il a écrit, ni du navigateur après une saisie ou du JavaScript |
 | `view` | fichiers de `uploads/`, `web/` et `tool-results/`, sauf ceux que le modèle a modifiés |
 | `run_code` | celles d'une pièce jointe |
 | `read_conversation`, `conversation_search` | celles qui étaient déjà ouvrables dans la discussion citée |
 | Mémoire, réponses et appels du modèle, widgets, tâches, autres fichiers | aucune |
 
-- **D'un tour à l'autre :** chaque résultat d'outil porte `provenance: { urls, wrote? }` dans
+- **D'un tour à l'autre :** chaque résultat d'outil porte `provenance: { urls, sent?, wrote? }` dans
   `tool_history` ; `openTurn` la relit et `withoutProvenance` l'ôte de ce que le modèle reçoit.
   Sans elle (discussion d'avant la version 0.2.1), l'origine se déduit du nom de l'outil.
+- **Après une écriture :** le modèle peut composer une adresse dans le désordre, par remplacement
+  ou dans un texte déjà là ; aucune comparaison ne le retrouve. La source n'apprend donc plus rien
+  pour le reste de la discussion. Ce qu'elle avait montré avant reste ouvrable, et le navigateur
+  peut ouvrir le reste avec l'accord de l'utilisateur.
 - **Fichiers :** ceux que le modèle modifie dans un de ces trois dossiers sont notés dans
   `.extracted/.written.json`. `.extracted/` ne s'écrit pas et une branche le recopie. Un long
   résultat qui ne vient pas entièrement du dehors va dans `own-results/`.

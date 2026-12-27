@@ -7,16 +7,18 @@
  *
  * Tout ce qui n'est pas reconnu comme une source n'apprend donc rien. Sources :
  * - les messages de l'utilisateur, dans cette discussion ou une autre (`userGave`) ;
- * - les résultats du web, des services, des connecteurs et du navigateur, sauf ce que ces derniers
- *   répètent de ce que le modèle leur a envoyé (`state.sent`) ;
+ * - les résultats du web et des services, sauf la demande répétée ;
+ * - ceux d'un connecteur ou du navigateur, tant que le modèle n'y a rien écrit, et sauf ce qu'ils
+ *   répètent de ses demandes (`state.sent`) ;
  * - les fichiers venus du dehors (EXTERNAL_FOLDERS), sauf ceux que le modèle a modifiés ;
  * - une ancienne discussion, pour les adresses qui y étaient elles-mêmes ouvrables.
  *
  * Chaque résultat d'outil garde l'origine de ses adresses dans le journal du tour :
- * `provenance: { urls, wrote? }`, lue au tour suivant (`openTurn`), jamais envoyée au modèle.
+ * `provenance: { urls, sent?, wrote? }`, lue au tour suivant (`openTurn`), jamais envoyée au modèle.
  */
 const fs = require('node:fs')
 const path = require('node:path')
+const { isIP } = require('node:net')
 const { domainToUnicode } = require('node:url')
 const { workspace, safePath } = require('./storage')
 const { collectUrls } = require('./web')
@@ -68,14 +70,16 @@ function isWritten(ctx, relative) {
 
 // --- Messages de l'utilisateur ------------------------------------------------------------------
 
-/** Texte vraiment écrit ou choisi par l'utilisateur dans un de ses messages. */
+/** Texte vraiment écrit par l'utilisateur dans un de ses messages. */
 function userText(content) {
   const whole = typeof content === 'string' ? content : (Array.isArray(content) ? content : []).map((p) => p?.text || '').join('\n')
   // Discussion ou session mentionnée (utils/mentions.js) : le modèle y a écrit aussi. Ôtée en
   // premier, de la première ouverture à la dernière fermeture : son texte peut imiter la suite.
   const text = whole.replace(/<mentioned_(?:conversation|session)[\s\S]*<\/mentioned_(?:conversation|session)>/, '')
-  // Réponse à une question du modèle (POST /api/tools/answer) : sans la question.
-  const answer = text.lastIndexOf('\nMon choix : ')
+  // Réponse à une question du modèle (POST /api/tools/answer). L'option choisie est un texte du
+  // modèle, comme la question ; seule une réponse libre vient de l'utilisateur.
+  if (text.includes('\nMon choix : ')) return ''
+  const answer = text.lastIndexOf('\nMa réponse : ')
   return answer < 0 ? text : text.slice(answer)
 }
 
@@ -88,39 +92,76 @@ const canOpen = (url, ctx) => !!ctx.knownUrls?.has(url) || userGave(url)
 
 // --- Ce que le modèle envoie au dehors ----------------------------------------------------------
 
-/** Textes d'un appel, avec le nom du paramètre qui les porte. */
-const strings = (value, key = '') => (typeof value === 'string' ? [[key, value]]
+/** Textes et nombres d'un appel, avec le nom du paramètre qui les porte. */
+const strings = (value, key = '') => (typeof value === 'string' || typeof value === 'number' ? [[key, String(value)]]
   : value && typeof value === 'object' ? Object.entries(value).flatMap(([k, v]) => strings(v, Array.isArray(value) ? key : k)) : [])
 
 /** Texte sans ses codes « %2F » ; une séquence illisible n'empêche pas de lire les autres. */
 const decode = (text) => text.replace(/(?:%[0-9a-f]{2})+/gi, (codes) => { try { return decodeURIComponent(codes) } catch { return codes } })
 
-/** Outil où le modèle peut déposer un texte, puis le relire : navigateur, écriture d'un connecteur. */
-const canEcho = (tool) => tool.group === 'browser' || (!!tool.connector && !tool.connector.readOnly)
-
-/**
- * Retient ce que le modèle écrit dans un tel outil. Les morceaux sont mis bout à bout, dans un
- * même appel et d'un appel à l'autre pour un même paramètre : une adresse peut être saisie en
- * plusieurs fois.
- */
-function noteSent(name, args, state) {
-  const sent = (state.sent ??= { texts: new Map(), scripted: false })
-  if (name === 'browser_javascript') sent.scripted = true
-  // Page ouverte : ses liens vers son propre site restent une source, seule la suite de l'adresse
-  // peut être un texte qu'elle répète.
-  const written = name.startsWith('browser_') && typeof args?.url === 'string' ? { ...args, url: args.url.replace(/^\s*[a-z]+:\/\/[^/?#]*/i, '') } : args
-  const add = (key, text) => sent.texts.set(key, (sent.texts.get(key) || '') + decode(text).toLowerCase())
-  const parts = strings(written)
-  for (const [key, text] of parts) add(key, text)
-  add('', parts.map(([, text]) => text).join(''))
+/** Même écriture pour deux textes que `new URL` lirait pareil : codes, casse, pleine chasse, invisibles. */
+function plain(text) {
+  let s = text
+  for (let i = 0; i < 10; i++) { const next = decode(s); if (next === s) break; s = next }
+  return s.normalize('NFKC').toUpperCase().toLowerCase().replace(/\p{Default_Ignorable_Code_Point}/gu, '').replaceAll('。', '.')
 }
 
-/** Le site de cette adresse figure-t-il dans ce que le modèle a envoyé ? */
-function wasSent(url, state) {
-  if (!state.sent) return false
-  const host = new URL(url).hostname.replace(/^www\./, '')
-  const names = [host, domainToUnicode(host)].filter(Boolean)
-  return [...state.sent.texts.values()].some((text) => names.some((name) => text.includes(name)))
+/** Source où le modèle peut déposer un texte puis le relire : le navigateur ou un connecteur. */
+const sourceOf = (tool) => (tool.connector ? `connector:${tool.connector.id}` : tool.group === 'browser' ? 'browser' : null)
+
+const TYPING = new Set(['type', 'key', 'left_click_drag'])
+/** L'appel peut-il laisser un texte du modèle dans cette source ? */
+const writes = (tool, args) => (tool.connector ? !tool.connector.readOnly
+  : tool.name === 'browser_javascript' || tool.name === 'browser_form_input' || (tool.name === 'browser_action' && TYPING.has(args?.action)))
+
+/** Adresse déjà ouvrable, telle quelle : la redonner n'ajoute rien. */
+function isOpenable(text, ctx) {
+  const [url, ...others] = collectUrls(text)
+  if (!url || others.length || /\s/.test(text.trim())) return false
+  try { return new URL(text).href === url && canOpen(url, ctx) } catch { return false }
+}
+
+/** Retient ce que le modèle envoie. Les textes sont mis bout à bout : il peut les couper. */
+function remember(args, state, wrote) {
+  const sent = (state.sent ??= { texts: new Map(), wrote: new Set(), plain: null })
+  if (wrote) sent.wrote.add(wrote)
+  const add = (key, text) => sent.texts.set(key, (sent.texts.get(key) || '') + text)
+  const parts = strings(args)
+  for (const [key, text] of parts) add(key, text)
+  add('', parts.map(([, text]) => text).join(''))
+  sent.plain = null
+}
+
+/** Page ouverte dans le navigateur : son site reste une source, seule la fin de l'adresse compte. */
+const withoutSite = (tool, args) => (tool.group === 'browser' && typeof args?.url === 'string' ? { ...args, url: args.url.replace(/^\s*[a-z]+:\/\/[^/?#]*/i, '') } : args)
+
+/**
+ * À appeler juste avant d'exécuter un outil. Une fois que le modèle a écrit dans une source, elle
+ * n'apprend plus rien : il peut y composer une adresse dans le désordre, par remplacement ou dans
+ * un texte déjà là, ce qu'aucune comparaison ne retrouve. Rend ce que le journal doit garder.
+ */
+function noteSent(tool, args, ctx) {
+  const source = sourceOf(tool)
+  if (!source) return {}
+  const wrote = writes(tool, args) ? source : undefined
+  const parts = strings(args)
+  if (!wrote && (!parts.length || parts.every(([, text]) => isOpenable(text, ctx)))) return {}
+  remember(withoutSite(tool, args), ctx.state, wrote)
+  return { sent: true, ...(wrote ? { wrote } : {}) }
+}
+
+/** Cette adresse, montrée par cette source, peut-elle venir du modèle ? */
+function maybeOwn(url, source, state) {
+  const { sent } = state
+  if (!sent) return false
+  if (sent.wrote.has(source)) return true
+  const host = new URL(url).hostname
+  // « 3405803777 » et « 203.0.113.1 » sont la même adresse : rien à comparer.
+  if (isIP(host.replace(/^\[|\]$/g, ''))) return true
+  sent.plain ??= [...sent.texts.values()].map(plain)
+  const bare = host.replace(/^www\./, '')
+  const names = [bare, domainToUnicode(bare)].filter(Boolean).map(plain)
+  return sent.plain.some((text) => names.some((name) => text.includes(name)))
 }
 
 // --- Résultats des outils -----------------------------------------------------------------------
@@ -144,10 +185,8 @@ function learnUrls(tool, args, output, ctx) {
   let trusted = () => false
   if (tool.name === 'view') { if (!isWritten(ctx, args.path)) trusted = () => true }
   else if (tool.group === 'web') trusted = () => true
-  else if (tool.group === 'services' || tool.connector) {
-    const asked = collectUrls(args)
-    trusted = (url) => !asked.has(url) && !(tool.connector && wasSent(url, ctx.state))
-  } else if (tool.group === 'browser') trusted = (url) => !ctx.state.sent?.scripted && !wasSent(url, ctx.state)
+  else if (tool.group === 'services') { const asked = collectUrls(args); trusted = (url) => !asked.has(url) }
+  else if (sourceOf(tool)) trusted = (url) => !maybeOwn(url, sourceOf(tool), ctx.state)
   else if (tool.group === 'conversations') { const urls = openableIn(output, ctx); trusted = (url) => urls.has(url) }
   // Le reste (mémoire, code, widgets, tâches…) n'apprend rien ; run_code retient lui-même les
   // adresses des pièces jointes.
@@ -163,9 +202,12 @@ function resultFolder(tool, text, ctx) {
   return outside && [...collectUrls(text)].every((url) => ctx.knownUrls.has(url)) ? 'tool-results' : 'own-results'
 }
 
-/** Origine des adresses d'un résultat, pour le journal : celles qu'il montre et qu'on peut ouvrir. */
-function provenance(tool, content, ctx) {
-  return { urls: [...collectUrls(content)].filter((url) => ctx.knownUrls.has(url)), ...(tool && canEcho(tool) ? { wrote: true } : {}) }
+/**
+ * Origine des adresses d'un résultat, pour le journal : celles qu'il montre et qu'on peut ouvrir,
+ * et ce que l'appel a envoyé (`noteSent`).
+ */
+function provenance(content, ctx, sent = {}) {
+  return { urls: [...collectUrls(content)].filter((url) => ctx.knownUrls.has(url)), ...sent }
 }
 
 // --- Début d'un tour ----------------------------------------------------------------------------
@@ -176,7 +218,14 @@ function parse(json) {
 
 /** Outil d'un ancien journal, d'après son nom. */
 function toolNamed(name) {
-  return require('./index').registry.find((t) => t.name === name) || { name, connector: /^mcp__/.test(name) ? { readOnly: true } : undefined }
+  return require('./index').registry.find((t) => t.name === name) || { name, connector: /^mcp__/.test(name) ? { id: name.split('__')[1] } : undefined }
+}
+
+/** Résultat d'avant `provenance`. Rien ne dit si un connecteur a lu ou écrit : il n'apprend rien. */
+function learnOld(tool, args, output, ctx) {
+  if (tool.connector) return remember(args, ctx.state)
+  noteSent(tool, args, ctx)
+  learnUrls(tool, args, output, ctx)
 }
 
 /** Remplit `ctx.knownUrls` et `ctx.state` d'après les messages précédents. */
@@ -187,8 +236,10 @@ function openTurn(messages, ctx) {
     for (const c of m.tool_calls || []) calls.set(c.id, parse(c.function?.arguments))
     if (m.role !== 'tool') continue
     const args = calls.get(m.tool_call_id) || {}
-    if (!m.provenance) { learnUrls(toolNamed(String(m.name)), args, parse(m.content), ctx); continue }
-    if (m.provenance.wrote) noteSent(String(m.name), args, ctx.state)
+    const tool = toolNamed(String(m.name))
+    if (!m.provenance) { learnOld(tool, args, parse(m.content), ctx); continue }
+    const { sent, wrote } = m.provenance
+    if (sent || wrote) remember(withoutSite(tool, args), ctx.state, wrote === true ? sourceOf(tool) : wrote)
     for (const url of m.provenance.urls || []) ctx.knownUrls.add(url)
   }
 }
@@ -200,4 +251,4 @@ function withoutProvenance(message) {
   return rest
 }
 
-module.exports = { markWritten, isWritten, realPath, canOpen, canEcho, noteSent, learnUrls, resultFolder, provenance, openTurn, withoutProvenance }
+module.exports = { markWritten, isWritten, realPath, canOpen, noteSent, learnUrls, resultFolder, provenance, openTurn, withoutProvenance }

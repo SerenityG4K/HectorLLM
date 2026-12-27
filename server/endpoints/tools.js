@@ -22,7 +22,11 @@ router.post('/answer', (req, res) => {
   if (event.userAnswer) return res.status(409).json({ error: 'Cette question a déjà une réponse.' })
   event.userAnswer = answer.trim()
   conversations.updateToolEvents(conversationId, messageId, msg.toolEvents)
-  res.json({ ok: true, prompt: `${event.result.widget.question}\nMon choix : ${event.userAnswer}` })
+  // Une option vient du modèle, une réponse libre de l'utilisateur : web_fetch n'ouvre que les
+  // adresses de la seconde (utils/tools/urlTrust.js, userText).
+  const { question, options } = event.result.widget
+  const chosen = (options || []).some((option) => String(option).trim() === event.userAnswer)
+  res.json({ ok: true, prompt: `${question}\n${chosen ? 'Mon choix' : 'Ma réponse'} : ${event.userAnswer}` })
 })
 // Accord de l'utilisateur pour un appel d'outil de connecteur (politique « demander »).
 router.post('/approve', (req, res) => {
