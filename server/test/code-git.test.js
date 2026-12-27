@@ -235,6 +235,14 @@ test('filtre au nom illisible (octets hors UTF-8) : lecture refusée, rien de la
   assert.equal(fs.existsSync(trace), true)
 })
 
+test('configuration illisible : l’erreur ne cite pas son contenu', opts, async () => {
+  const dir = repo()
+  sh(dir, 'config', 'http.extraheader', 'Authorization: JETON-1')
+  // Trop grosse pour être lue en entier : git a déjà écrit le début quand la lecture s'arrête.
+  fs.appendFileSync(path.join(dir, '.git', 'config'), `[remplissage]\n${`\tcle = ${'x'.repeat(1000)}\n`.repeat(34000)}`)
+  await assert.rejects(git.filterGuards(dir), (err) => !JSON.stringify([err.message, err.detail]).includes('JETON'))
+})
+
 test('filtres : Git LFS gardé, coupé si le dépôt y ajoute des commandes', opts, async () => {
   const dir = repo()
   sh(dir, 'config', 'filter.lfs.clean', 'git-lfs clean -- %f')

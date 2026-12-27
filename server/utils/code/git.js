@@ -72,7 +72,8 @@ const LFS_RE = /^git-lfs (?:clean -- %f|smudge (?:--skip )?-- %f|filter-process(
 async function filterGuards(cwd) {
   // Toute la liste, triée ici : une expression donnée à git ne verrait pas un nom aux octets invalides.
   const r = await run(cwd, ['config', '--show-scope', '-z', '--list'])
-  if (!r.ok) throw failure(r, 'Git ne peut pas lire la configuration de ce dépôt.')
+  // La sortie peut contenir un jeton (`http.extraheader`, adresse d'un dépôt) : jamais dans l'erreur.
+  if (!r.ok) throw failure({ ...r, stdout: '' }, 'Git ne peut pas lire la configuration de ce dépôt.')
   const all = new Set()
   const cut = new Set()
   let extended = false
