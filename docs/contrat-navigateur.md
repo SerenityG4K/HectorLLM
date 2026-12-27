@@ -178,8 +178,9 @@ Domaines ouverts par l'utilisateur dans le panneau : approuvés pour la session 
 - Décision (hook `tool.permission(sub)` des outils, synchrone, données en cache) :
   - lecture (ReadPage, Find, PageText, Console, Network, Tabs list/select, Action
     screenshot/zoom/wait/scroll/scroll_to/hover, Resize) : autorisée sur toute page ;
-  - navigation (Navigate, Tabs create avec url, PreviewStart url) : réseau local / about /
-    data → autorisée ; `file:` dans le dossier du projet → autorisée, ailleurs → demande ;
+  - navigation (Navigate, Tabs create avec url, PreviewStart url) : réseau local et
+    `about:blank` → autorisée ; page `data:` → demande (page sans site, ci-dessous) ;
+    `file:` dans le dossier du projet → autorisée, ailleurs → demande ;
     autre domaine → demande « Ouvrir <domaine> dans le navigateur » sauf règle
     `Browser(domain:…)` ; suggestions « Oui, et autoriser <domaine> » (session / projet) ;
   - action qui agit (Action clic/saisie/touche/glisser, FormInput, Javascript) : autorisée si
@@ -187,6 +188,15 @@ Domaines ouverts par l'utilisateur dans le panneau : approuvés pour la session 
     navigué avec permission dans cette session, ou l'utilisateur l'a ouvert lui-même dans le
     panneau — navigation observée hors de toute action du modèle) ; sinon demande
     « Agir sur la page <domaine> » ; Javascript : même règle ;
+  - page sans site (onglet vide, `data:`, `blob:`, page d'erreur du navigateur) : l'ouvrir en
+    `data:` ou y agir est demandé à chaque fois, sans suggestion (aucun site à autoriser) ;
+    seule la règle `Browser` entière en dispense. Son code joint n'importe quelle adresse :
+    autorisée jusqu'au 27 déc. 2026, elle permettait d'envoyer des données à un site jamais
+    approuvé. Toute action compte, pas seulement Javascript : une page peut remplir une fenêtre
+    `about:blank` qu'elle ouvre. Onglet inexistant : pas de demande, l'exécution le dit ;
+  - reste ouvert : le code d'une page locale ou d'un fichier du projet joint aussi n'importe
+    quel site sans demande (bibliothèques, images et API d'une appli en développement) :
+    choix de l'utilisateur, 27 déc. 2026 ;
   - mode plan et agents en lecture seule : actions qui agissent, Javascript et PreviewStart
     refusés (message du mode plan) ; lecture et navigation permises (navigation soumise à
     la demande ci-dessus) ;

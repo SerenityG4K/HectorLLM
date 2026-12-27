@@ -10,7 +10,7 @@ const path = require('node:path')
 const { workspace, safePath, saveArtifact } = require('./storage')
 const { text } = require('./schema')
 const { collectUrls } = require('./web')
-const { markWritten, isWritten } = require('./urlTrust')
+const { isWritten } = require('./urlTrust')
 const sandbox = require('./sandbox')
 const { prepare, looksLikePython, pythonHelp } = require('./sandbox/source')
 
@@ -204,7 +204,6 @@ async function runCode({ code: raw }, ctx) {
   const run = await sandbox.runCode({ source, files, saveOff, signal: ctx.signal })
   if (run.stopped || run.state !== 'done') return fail(run)
   const saved = run.files.length && !saveOff ? saveFiles(ctx.conversationId, run.files) : []
-  for (const file of saved) markWritten(ctx, file.path)
   rememberUrls(`${run.output}\n${run.value}`, files, ctx)
   const next = nextStep(run, saved, ctx.promptProfile)
   return new CodeResult({

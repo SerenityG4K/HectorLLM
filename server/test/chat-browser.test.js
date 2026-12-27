@@ -93,9 +93,9 @@ test('accord : site nouveau et réseau local demandés, domaine accordé retenu 
   assert.throws(() => ask(nav, { url: 'C:\\Users\\x\\secret.txt' }), /cannot open local files/)
   assert.equal(ask(tool('browser_tabs'), { action: 'create', url: 'example.org' }).domain, 'example.org')
   assert.equal(ask(tool('browser_tabs'), { action: 'list' }), null)
-  // Lecture : jamais demandée ; action sur une page sans onglet (about:blank) : pas de demande.
+  // Lecture : jamais demandée ; action dans un onglet vide : refusée, il n'y a pas de site à accorder.
   assert.equal(ask(tool('browser_read_page'), {}), null)
-  assert.equal(ask(tool('browser_action'), { action: 'left_click', coordinate: [1, 2] }), null)
+  assert.throws(() => ask(tool('browser_action'), { action: 'left_click', coordinate: [1, 2] }), /no web page/)
   // Domaine accordé dans une discussion : plus de demande là, toujours dans une autre.
   B.approveDomain(chatBrowser.browserKey('c1'), 'example.com')
   assert.equal(ask(nav, { url: 'https://example.com/b' }), null)

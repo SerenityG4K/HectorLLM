@@ -174,7 +174,7 @@ function collectUrls(value, urls = new Set()) {
 
 async function webFetch({ url }, context) {
   const target = parseUrl(url); target.hash = ''
-  if (!context.knownUrls?.has(target.href)) throw new Error('Cette URL n’est pas encore apparue dans la conversation. Recherchez-la ou demandez-la à l’utilisateur.')
+  if (!require('./urlTrust').canOpen(target.href, context)) throw new Error('Cette URL n’est pas encore apparue dans la conversation : ni l’utilisateur, ni une recherche, ni une page lue ne l’a donnée telle quelle (une adresse que vous avez écrite, assemblée ou notée ne compte pas). Ensuite : retrouvez-la avec une recherche web, ou demandez à l’utilisateur de la coller dans son message.')
   const page = await requestText(url, { signal: context.signal })
   // Le navigateur intégré n'est nommé que s'il est appelable dans ce tour : réglage actif, outil
   // présent (la recherche approfondie n'a que les outils web) et utilisateur là pour donner son

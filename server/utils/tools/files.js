@@ -30,8 +30,9 @@ function write(c, p, content, { create = false } = {}) {
   const file = safePath(root, p, { mkdir: create })
   const [folder] = path.relative(realPath(root), realPath(path.dirname(file))).split(path.sep)
   if (folder === EXTRACTED_DIR) throw new Error('Ce dossier est réservé au texte extrait des fichiers joints : écrivez dans outputs/.')
-  fs.writeFileSync(file, typeof content === 'function' ? content(file) : content, create ? { flag: 'wx' } : undefined)
-  markWritten(c, p)
+  const text = typeof content === 'function' ? content(file) : content
+  if (!create || !fs.existsSync(file)) markWritten(c, p)
+  fs.writeFileSync(file, text, create ? { flag: 'wx' } : undefined)
 }
 
 const tools = [

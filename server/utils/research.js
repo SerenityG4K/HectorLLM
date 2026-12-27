@@ -50,6 +50,8 @@ async function execute(job, cfg, providerConfig, controller) {
   await runChat({
     provider: providerFromConfig(providerConfig, cfg.activeModel),
     messages: [{ role: 'system', content: TOOL_PROMPT + '\nResearch the topic using several independent web sources. Read the sources, compare findings, cite exact URLs, identify uncertainty. Write a sourced report in the user language. Do not invent sources. Finish as soon as evidence is sufficient; no artificial waiting.' }, { role: 'user', content: job.topic + '\n' + job.scope }],
+    // Sujet et périmètre sont écrits par le modèle : seules comptent les adresses de la discussion.
+    sources: conversations.getHistory(job.conversationId),
     tools: getTools(cfg).filter((t) => ['web_search', 'web_fetch'].includes(t.name)),
     context: { conversationId: job.conversationId, settings: cfg, getSettings: settings.loadSettings, userContent: job.topic },
     signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10 * 60 * 1000)]), maxCalls: 24, maxRounds: 16, journal,

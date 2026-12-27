@@ -401,6 +401,14 @@ function recentUserMessages({ limit = 40, maxLen = 320 } = {}) {
   })
 }
 
+/** Messages de l'utilisateur, toutes discussions confondues, qui contiennent ce texte. */
+function userMessagesWith(text, { limit = 200 } = {}) {
+  return getDb()
+    .prepare("SELECT content FROM messages WHERE role = 'user' AND content LIKE ? ESCAPE '\\' ORDER BY created_at DESC LIMIT ?")
+    .all(`%${String(text).replace(/[\\%_]/g, '\\$&')}%`, limit)
+    .map((r) => String(r.content || ''))
+}
+
 /**
  * Recherche par mots-clés dans le contenu des messages, TOUTES discussions
  * confondues. Renvoie des extraits avec le titre de la discussion d'origine.
@@ -458,6 +466,7 @@ module.exports = {
   updateToolEvents,
   deleteMessagesFrom,
   forkConversation,
+  userMessagesWith,
   getHistory,
   searchMessages,
   recentUserMessages,

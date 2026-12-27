@@ -180,13 +180,14 @@ function checkNavigationUrl(raw, opts) {
   try { return { ok: true, ...parseNavigationUrl(raw, opts) } } catch (err) { return { ok: false, error: err.message } }
 }
 
-/** Page locale pour les actions : about:, data:, réseau local (les fichiers sont décidés à part). */
+/**
+ * Page du réseau local, pour les actions (les fichiers sont décidés à part). Un onglet vide ou
+ * une page `data:` n'en est pas une : sans site, l'accord par site ne la couvre pas.
+ */
 function isLocalPageUrl(raw) {
   let u
-  try { u = new URL(String(raw)) } catch { return true }
-  if (u.protocol === 'about:' || u.protocol === 'data:') return true
-  if (u.protocol === 'http:' || u.protocol === 'https:') return isLocalHost(u.hostname)
-  return false
+  try { u = new URL(String(raw)) } catch { return false }
+  return (u.protocol === 'http:' || u.protocol === 'https:') && isLocalHost(u.hostname)
 }
 
 module.exports = {

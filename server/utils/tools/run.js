@@ -1,8 +1,7 @@
 'use strict'
 const { randomUUID } = require('node:crypto')
 const { definition, validateArguments } = require('./index')
-const { collectUrls } = require('./web')
-const { markWritten, noteArguments, learnUrls } = require('./urlTrust')
+const { canEcho, noteSent, learnUrls, resultFolder, provenance, openTurn, withoutProvenance } = require('./urlTrust')
 const { discoverConnectors } = require('./mcp')
 const approvals = require('./approvals')
 const { saveArtifact } = require('./storage')
@@ -13,13 +12,17 @@ const { ReasoningLoopDetector, reminderFor, loopNotice } = require('../reasoning
 
 // Budget d'un tour : 20 appels d'outils (les « 8–20 » d'une recherche approfondie du prompt de
 // claude.ai, repris le 18 déc. 2026) et autant de tours de modèle.
-async function runChat({ provider, messages, tools, context = {}, options, signal, onToken, onUsage, onTool, journal = [], maxCalls = 20, maxRounds = 20 }) {
-  const history = [...messages]
+// `sources` : messages d'où viennent les adresses que web_fetch peut ouvrir (urlTrust.js), si ce
+// ne sont pas ceux du tour.
+async function runChat({ provider, messages, sources = messages, tools, context = {}, options, signal, onToken, onUsage, onTool, journal = [], maxCalls = 20, maxRounds = 20 }) {
+  const history = messages.map(withoutProvenance)
   const pool = new Map(tools.map((tool) => [tool.name, tool]))
   const loaded = new Set(tools.filter((tool) => !context.deferredTools || tool.core).map((tool) => tool.name))
   const cache = new Map()
   const state = { designRead: false }
-  const knownUrls = collectUrls(messages.filter((m) => m.role !== 'system'))
+  const knownUrls = new Set()
+  const trust = { state, knownUrls, conversationId: context.conversationId }
+  openTurn(sources, trust)
   // Ids d'appels déjà présents dans l'historique : un id de fournisseur réutilisé (certains
   // modèles locaux renvoient « call_0 » à chaque tour) serait ambigu.
   const usedIds = new Set(messages.flatMap((m) => (m.tool_calls || []).map((c) => c.id)).filter(Boolean))
@@ -132,7 +135,6 @@ async function runChat({ provider, messages, tools, context = {}, options, signa
         const tool = pool.get(call.name)
         const entry = { id: call.id, name: call.name, label: tool?.label || call.name, status: 'running', startedAt: Date.now() }
         let output
-        let foreign = true
         try {
           signal?.throwIfAborted()
           if (halt) throw new Error('Appel différé : le tour attend l’utilisateur ou la conversation est clôturée.')
@@ -143,7 +145,7 @@ async function runChat({ provider, messages, tools, context = {}, options, signa
           const args = validateArguments(tool, call.arguments)
           // Secrets donnés par le modèle (clé d'API d'un connecteur…) masqués à l'affichage.
           entry.arguments = typeof tool.redact === 'function' ? tool.redact(args) : args
-          noteArguments(state, args)
+          if (canEcho(tool)) noteSent(tool.name, args, state)
           // Outil d'un connecteur : politique « demander » = accord de l'utilisateur avant l'appel.
           if (typeof tool.policy === 'function') {
             const policy = tool.policy(cfg || {})
@@ -190,7 +192,7 @@ async function runChat({ provider, messages, tools, context = {}, options, signa
             output = await tool.execute(args, { ...context, settings: cfg, state, knownUrls, discoverTools, canUse, signal, toolCallId: call.id, approval: approved, update })
             if (tool.cache !== false) cache.set(key, output)
           }
-          foreign = learnUrls(tool, args, output, { state, knownUrls, conversationId: context.conversationId })
+          learnUrls(tool, args, output, trust)
           if (call.name === 'web_fetch' && output?.url && !read.some((page) => page.url === output.url)) {
             read.push({ url: output.url, title: String(output.title || new URL(output.url).hostname).replace(/[[\]]/g, '').trim().slice(0, 80) || new URL(output.url).hostname })
           }
@@ -218,12 +220,11 @@ async function runChat({ provider, messages, tools, context = {}, options, signa
             : 'Identical call already made this turn: this is the same result. Change the query or arguments, or continue with what you already have.' }
         }
         if (JSON.stringify(forModel).length > 18000 && context.conversationId) {
-          const file = saveArtifact(context.conversationId, 'tool-results/' + randomUUID() + '.json', JSON.stringify(forModel, null, 2))
-          if (!foreign) markWritten({ state, conversationId: context.conversationId }, file.path)
+          const file = saveArtifact(context.conversationId, `${resultFolder(tool, JSON.stringify(forModel), trust)}/${randomUUID()}.json`, JSON.stringify(forModel, null, 2))
           forModel = { truncated: true, preview: JSON.stringify(forModel).slice(0, 12000), completeResult: file, note: 'Use view to read the complete result.' }
         }
         const result = { role: 'tool', tool_call_id: call.id, name: call.name, content: JSON.stringify(forModel) }
-        history.push(result); journal.push(result); emit(entry)
+        history.push(result); journal.push({ ...result, provenance: provenance(tool, result.content, trust) }); emit(entry)
       }
       history.push(...images); journal.push(...images)
       if (abortError) throw abortError

@@ -50,6 +50,8 @@ const HISTORY = /^(back|previous|prev|forward|next|reload|refresh)$/i
 
 const NO_FILES = 'The chat browser cannot open local files (file:// addresses or paths on this computer): the chat never reads the files of the machine. Ask the user to attach the file to the message instead.'
 const LOCAL_FILE_PAGE = 'This tab shows a local file (file://), which the chat does not read: the chat never reads the files of the machine. Open a web page, or ask the user to attach the file to the message.'
+const DATA_PAGE = 'The chat browser only opens web pages (http or https), not a page written in the address itself (data: URL). To show content you wrote, put it in your answer or in a file.'
+const NO_PAGE = 'This tab shows no web page to act on. Open one first with browser_navigate.'
 
 // --- Textes -------------------------------------------------------------------------------------
 
@@ -134,6 +136,10 @@ function approvalFor(tool, input, conversationId) {
   if (/^file:/i.test(url)) throw new Error(what === 'open' ? NO_FILES : LOCAL_FILE_PAGE)
   if (!what) return null
   const parsed = policy().checkNavigationUrl(url)
+  // L'accord se donne par site. Une page écrite dans l'adresse (data:) ou du code dans un onglet
+  // vide y échapperaient, alors qu'ils peuvent joindre n'importe quelle adresse.
+  if (what === 'act' && !(parsed.ok && parsed.kind === 'http')) throw new Error(NO_PAGE)
+  if (parsed.kind === 'data') throw new Error(DATA_PAGE)
   // Adresse refusée par la politique : l'exécution renverra son message clair.
   if (!parsed.ok) return null
   if (parsed.kind !== 'http') return null

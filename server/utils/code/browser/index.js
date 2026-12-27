@@ -1377,6 +1377,11 @@ class BrowserManager extends EventEmitter {
     set.add(d)
   }
 
+  /** L'onglet existe-t-il dans cette session (cache, synchrone) ? Sinon `page()` le refusera. */
+  knownTab(tabId, sessionId) {
+    return (!!this.findPage(tabId) || host.state.tabs.some((t) => t.tabId === tabId)) && this.belongs(tabId, sessionId)
+  }
+
   /** URL connue (cache, synchrone) de l'onglet donné ou actif de la session : sert aux permissions. */
   cachedUrl(tabId, sessionId) {
     const id = tabId || this.activeTabId(this.backendName(), sessionId)
@@ -1458,6 +1463,7 @@ module.exports = {
   shutdown: () => manager.shutdown(),
   // Services des outils
   ensureVisible: (page, opts) => manager.ensureVisible(page, opts),
+  knownTab: (tabId, sessionId) => manager.knownTab(tabId, sessionId),
   cachedUrl: (tabId, sessionId) => manager.cachedUrl(tabId, sessionId),
   backendName: () => manager.backendName(),
   findPage: (tabId) => manager.findPage(tabId),

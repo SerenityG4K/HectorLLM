@@ -5,6 +5,8 @@
 // L'utilisateur les voit et les gère aussi dans le panneau « Tâches planifiées ».
 
 const { text, integer } = require('./schema')
+const { collectUrls } = require('./web')
+const { canOpen } = require('./urlTrust')
 
 const enabled = (s) => s.tools?.schedules !== false
 const sched = () => require('../schedules')
@@ -50,6 +52,9 @@ const tools = [
     enabled,
     execute: (args, ctx) => {
       if (ctx?.scheduled) throw new Error('A scheduled task cannot create other scheduled tasks.')
+      // La consigne deviendra un message de l'utilisateur, dont les adresses s'ouvrent (urlTrust.js).
+      const unknown = [...collectUrls(args.prompt)].find((url) => !canOpen(url, ctx || {}))
+      if (unknown) throw new Error(`The prompt contains an address that neither the user nor a search has given in this conversation: ${unknown}. Use the exact address they gave, or name the site in words so the task searches for it, then call schedule_create again.`)
       try {
         const s = sched().createSchedule(args)
         return { created: view(s), note: 'The task is saved. The user can see, pause, edit or delete it in "Tâches planifiées" (chat sidebar).' }

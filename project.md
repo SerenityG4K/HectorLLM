@@ -626,9 +626,10 @@ avec un extrait et un chemin de continuation. `view` fournit aussi les coordonn�
 de pagination pour les très longues lignes.
 
 Le contexte d’exécution transporte `conversationId`, `settings`, `signal`,
-`knownUrls`, `state` et `discoverTools`. Les URL connues viennent de l’historique
-hors système et des résultats précédents. La lecture web vérifie et épingle les
-adresses DNS publiques, contrôle chaque redirection et borne durée/taille.
+`knownUrls`, `state` et `discoverTools`. Les URL connues viennent des messages de
+l’utilisateur et des sources extérieures (voir « Adresses ouvertes par `web_fetch` »).
+La lecture web vérifie et épingle les adresses DNS publiques, contrôle chaque
+redirection et borne durée/taille.
 `read_me` doit être appelé dans le tour avant le widget HTML. Les outils
 `halts` (choix utilisateur et clôture) arrêtent le tour ; les autres appels du
 même lot reçoivent un résultat de non-exécution.
@@ -705,17 +706,46 @@ a déjà Bash et REPL.
   est une ligne JSON bornée à 512 Ko, suivie des octets de chaque fichier créé : le serveur
   n'analyse que cette ligne. Les objets `Intl`, les textes donnés à `Intl.Segmenter` et les
   tableaux typés comptent dans 1 Go hors du tas.
-- **Adresses** (`utils/tools/urlTrust.js`) : `web_fetch` n'ouvre qu'une adresse donnée par
-  l'utilisateur ou montrée par une source extérieure, jamais une adresse que le modèle vient
-  d'écrire (une page piégée lui ferait glisser des données dedans). Un tour retient les adresses
-  de ses arguments et les fichiers qu'il a écrits : les relire (`view`, `run_code`, résultat
-  long rangé dans `tool-results/`) ne les rend pas « vues ». Celles d'une pièce jointe, si.
-  `.extracted/` (texte extrait des pièces jointes) ne s'écrit pas.
+- **Adresses :** une adresse imprimée par le code n'est ouvrable que si elle vient d'une pièce
+  jointe (section suivante).
 - **Interface :** un échec arrive en morceaux par `ctx.update({ run })`.
 
 Tests : `test/chat-code.test.js` (une évasion par test, contre un vrai serveur HTTP local et le
 disque, avec un témoin qui aboutit sans les barrières) et `client/app/tests/ui_run_code.rs`.
 Toute modification du bac à sable doit les garder verts.
+
+### Adresses ouvertes par `web_fetch` (`utils/tools/urlTrust.js`)
+
+`web_fetch` n'ouvre qu'une adresse donnée par l'utilisateur ou montrée par une source extérieure,
+jamais une adresse que le modèle a pu écrire ou assembler : une page piégée lui ferait glisser des
+données de la discussion dedans. La règle est une liste de sources ; tout le reste n'apprend rien.
+
+| Source | Adresses retenues |
+|---|---|
+| Messages de l'utilisateur | toutes, dans toutes ses discussions (`userGave` : une adresse notée en mémoire s'ouvre s'il l'a écrite un jour) ; pas la question du modèle à laquelle il répond, ni une discussion mentionnée |
+| Web, météo, lieux, sports | toutes, sauf la requête répétée |
+| Connecteurs, navigateur | toutes, sauf celles d'un site que le modèle y a écrit (saisie, note, fin d'adresse) ; plus aucune du navigateur après `browser_javascript` |
+| `view` | fichiers de `uploads/`, `web/` et `tool-results/`, sauf ceux que le modèle a modifiés |
+| `run_code` | celles d'une pièce jointe |
+| `read_conversation`, `conversation_search` | celles qui étaient déjà ouvrables dans la discussion citée |
+| Mémoire, réponses et appels du modèle, widgets, tâches, autres fichiers | aucune |
+
+- **D'un tour à l'autre :** chaque résultat d'outil porte `provenance: { urls, wrote? }` dans
+  `tool_history` ; `openTurn` la relit et `withoutProvenance` l'ôte de ce que le modèle reçoit.
+  Sans elle (discussion d'avant la version 0.2.1), l'origine se déduit du nom de l'outil.
+- **Fichiers :** ceux que le modèle modifie dans un de ces trois dossiers sont notés dans
+  `.extracted/.written.json`. `.extracted/` ne s'écrit pas et une branche le recopie. Un long
+  résultat qui ne vient pas entièrement du dehors va dans `own-results/`.
+- **Tâches planifiées :** `schedule_create` refuse une consigne qui contient une adresse non
+  ouvrable, car elle deviendra un message de l'utilisateur. La recherche approfondie, dont le sujet
+  est écrit par le modèle, reprend les adresses de la discussion (`runChat({ sources })`).
+- **Navigateur :** l'accord se donne par site. Une page `data:` et une action dans un onglet vide
+  y échapperaient : le Chat les refuse, Hector Code les demande (`docs/contrat-navigateur.md` §2.5).
+- **Limites :** une page piégée peut proposer une liste de liens dont le choix trahit quelque
+  chose, et un connecteur peut rendre, dans une autre discussion, un texte que le modèle y a écrit.
+
+Tests : `test/url-trust.test.js` (chaque détour joué sur de vrais tours, et les usages qui doivent
+rester ouverts).
 
 ### Persistance et endpoints
 
