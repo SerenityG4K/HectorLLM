@@ -7,6 +7,7 @@
 const { getDb } = require('../utils/database')
 const { codeDefaults } = require('../utils/code/settings')
 const { generationDefaults } = require('../utils/inference')
+const { speechDefaults, normalizeSpeech } = require('../utils/speech/settings')
 
 const KEY = 'app_settings'
 
@@ -68,6 +69,8 @@ function defaults() {
       schedules: true,
       // Navigateur intégré : un navigateur par discussion (utils/tools/browser.js).
       browser: true,
+      // Exécution de code JavaScript dans un bac à sable (utils/tools/code.js).
+      codeExecution: true,
       mcpServers: [],
     },
     // Confidentialité / mémoire (préférences ; moteur de mémoire à venir).
@@ -79,6 +82,8 @@ function defaults() {
     customInstructions: [],
     // Hector Code (agent de programmation) : voir utils/code/settings.js.
     code: codeDefaults(),
+    // Reconnaissance vocale (modèle choisi, langue) : voir utils/speech/settings.js.
+    speech: speechDefaults(),
     // Connecteurs (serveurs MCP du chat et d'Hector Code) : voir utils/connectors.
     // Modifiés par /api/connectors seulement (jamais par POST /api/settings).
     connectors: [],
@@ -120,6 +125,7 @@ function merge(base, patch) {
     out.privacy = { ...base.privacy, ...patch.privacy }
   }
   if (patch.tools) out.tools = { ...base.tools, ...patch.tools }
+  if (patch.speech !== undefined) out.speech = normalizeSpeech(patch.speech, base.speech)
   // Fusion superficielle : les sous-objets (permissions, projectRules, hooks)
   // sont remplacés en entier par le client, qui envoie toujours leur forme complète.
   if (patch.code) {

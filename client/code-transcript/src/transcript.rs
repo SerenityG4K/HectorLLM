@@ -10,14 +10,14 @@ use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use egui::{Align, CornerRadius, CursorIcon, FontId, Id, Layout, Rect, Response, Role, ScrollArea, Sense, Ui, UiBuilder, WidgetInfo, pos2, vec2};
+use egui::{Align, CornerRadius, CursorIcon, FontId, Id, Layout, Rect, Role, ScrollArea, Sense, Ui, UiBuilder, WidgetInfo, pos2, vec2};
 use hector_code_model::format::{find_block, last_user_time, plural};
 use hector_code_model::{Block, CodeState, Message, MessageKind, Role as MsgRole, ToolStatus};
 use hector_core::motion::{self, Arrivals};
 use hector_core::theme::*;
 use hector_core::icons;
 use hector_core::util::now_ms;
-use hector_core::widgets::{Key, focus_ring};
+use hector_core::widgets::{self, Key, focus_ring};
 
 use crate::env::{Clocks, Env, ImageCache};
 use crate::message::*;
@@ -199,7 +199,8 @@ fn list_sig(list: &[Message]) -> u64 {
     h.finish()
 }
 
-pub(crate) fn show(ui: &mut Ui, view: &mut TranscriptView, ctx: &TranscriptCtx<'_>) -> Vec<TranscriptAction> {
+/// `compact` : petite vue en lecture seule (`transcript_mini`), marges réduites.
+pub(crate) fn show(ui: &mut Ui, view: &mut TranscriptView, ctx: &TranscriptCtx<'_>, compact: bool) -> Vec<TranscriptAction> {
     let state: &CodeState = ctx.state;
     let list = &state.messages;
     let running = state.running;
@@ -246,8 +247,9 @@ pub(crate) fn show(ui: &mut Ui, view: &mut TranscriptView, ctx: &TranscriptCtx<'
     let mut env = Env {
         root: ctx.root,
         agent: ctx.agent,
-        shells: &state.shells,
-        tasks: &state.tasks,
+        // Sans les tâches, pas de bouton « Arrêter » : la petite vue ne fait que montrer.
+        shells: if compact { &[] } else { &state.shells },
+        tasks: if compact { &[] } else { &state.tasks },
         now_ms: now,
         time,
         actions: Vec::new(),
@@ -255,8 +257,11 @@ pub(crate) fn show(ui: &mut Ui, view: &mut TranscriptView, ctx: &TranscriptCtx<'
         tick: false,
         images: &mut view.images,
         clocks: &mut view.clocks,
+        compact,
     };
     let mut show_older = None;
+    // Marges : côtés, haut, bas.
+    let (side, above, below) = if compact { (12.0, 10.0, 12.0) } else { (28.0, 22.0, 28.0) };
 
     ui.painter().rect_filled(ui.available_rect_before_wrap(), CornerRadius::ZERO, BG);
     let out = ScrollArea::vertical()
@@ -266,18 +271,18 @@ pub(crate) fn show(ui: &mut Ui, view: &mut TranscriptView, ctx: &TranscriptCtx<'
         .animated(false)
         .show(ui, |ui| {
             let full = ui.available_width();
-            let col_w = (full.min(MAX_WIDTH) - 56.0).max(120.0);
+            let col_w = (full.min(MAX_WIDTH) - 2.0 * side).max(120.0);
             let left = (full - col_w) / 2.0;
-            ui.add_space(22.0);
+            ui.add_space(above);
             let top = ui.cursor().min;
             let col = Rect::from_min_size(pos2(ui.max_rect().left() + left, top.y), vec2(col_w, f32::INFINITY));
             ui.scope_builder(UiBuilder::new().max_rect(col).layout(Layout::top_down(Align::Min)), |ui| {
                 ui.spacing_mut().item_spacing = vec2(8.0, 16.0);
                 let log = ui.push_id(base.with("log"), |ui| {
-                    if start > 0 {
+                    if start > 0 && !compact {
                         show_older = older_button(ui, base, start).then(|| start.saturating_sub(WINDOW));
                     }
-                    if list.is_empty() && !running {
+                    if list.is_empty() && !running && !compact {
                         empty_state(ui, ctx.agent, state.session.as_ref().is_some_and(|s| s.scratch));
                     }
                     // Sans technologie d'assistance (arbre d'accessibilité non construit), les
@@ -339,7 +344,7 @@ pub(crate) fn show(ui: &mut Ui, view: &mut TranscriptView, ctx: &TranscriptCtx<'
                     running_indicator(ui, &mut env, indicator_start, waiting);
                 }
             });
-            ui.add_space(28.0);
+            ui.add_space(below);
             if force {
                 ui.scroll_to_cursor(Some(Align::BOTTOM));
             }
@@ -353,7 +358,8 @@ pub(crate) fn show(ui: &mut Ui, view: &mut TranscriptView, ctx: &TranscriptCtx<'
     if let Some(next) = show_older {
         view.window = Some((first, if next > 0 { list[next].id.clone() } else { String::new() }));
     }
-    if jump_button(ui, base, out.inner_rect, view.away, running) {
+    let label = if running { "Suivre la progression" } else { "Aller en bas" };
+    if widgets::jump_button(ui, base.with("jump"), out.inner_rect, egui::Align2::CENTER_BOTTOM, view.away, label) {
         view.force_bottom = true;
         ui.ctx().request_repaint();
     }
@@ -392,38 +398,6 @@ fn older_button(ui: &mut Ui, base: Id, start: usize) -> bool {
     ui.painter().galley(note_rect.min, ng, *TEXT_DIM);
     let nr = ui.interact(note_rect, base.with("older-note"), Sense::hover());
     nr.widget_info(|| WidgetInfo::labeled(Role::Label, true, &note));
-    focus_ring(ui, &resp, RADIUS_SM);
-    resp.clicked()
-}
-
-/// Bouton flottant « Suivre la progression » / « Aller en bas » (`.ct-jump`).
-/// Il monte en fondu quand l'utilisateur quitte le bas (`away`) et repart de même ; il ne
-/// se clique que présent.
-fn jump_button(ui: &mut Ui, base: Id, area: Rect, away: bool, running: bool) -> bool {
-    let id = base.with("jump");
-    let shown = motion::toward(ui.ctx(), id.with("shown"), away, motion::BASE);
-    if shown <= 0.0 {
-        return false;
-    }
-    let label = if running { "Suivre la progression" } else { "Aller en bas" };
-    let g = ui.fonts_mut(|f| f.layout_no_wrap(label.to_owned(), FontId::proportional(NOTE), *TEXT));
-    let w = 12.0 + 14.0 + 6.0 + g.size().x + 12.0;
-    let rect = Rect::from_min_size(pos2(area.center().x - w / 2.0, area.bottom() - 14.0 - 30.0), vec2(w, 30.0));
-    let resp = away.then(|| {
-        let resp = ui.interact(rect, id, Sense::click());
-        resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
-        resp.on_hover_cursor(CursorIcon::PointingHand)
-    });
-    let h = motion::hover(ui.ctx(), id, resp.as_ref().is_some_and(Response::hovered));
-    let press = motion::press(ui.ctx(), id, resp.as_ref().is_some_and(Response::is_pointer_button_down_on));
-    let ((), painted) = motion::record(ui, shown, |ui| {
-        ui.painter().add(Elevation::Raised.shadow().as_shape(rect, CornerRadius::same(RADIUS_SM)));
-        let face = Key::outlined(h).paint(ui.painter(), rect, press, true);
-        icons::paint_centered(ui, pos2(rect.left() + 12.0 + 7.0, face.center().y), 14.0, "chevron-down", TEXT);
-        ui.painter().galley(pos2(rect.left() + 32.0, face.center().y - g.size().y / 2.0), g, *TEXT);
-    });
-    painted.transform(ui.ctx(), motion::offset(vec2(0.0, 8.0 * (1.0 - shown))));
-    let Some(resp) = resp else { return false };
     focus_ring(ui, &resp, RADIUS_SM);
     resp.clicked()
 }

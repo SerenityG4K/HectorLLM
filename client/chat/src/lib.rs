@@ -152,8 +152,14 @@ impl ChatMode {
             self.project_modal = Some(ProjectModal::new(&p));
         }
         if self.store.active_id != self.last_active {
+            let first = self.last_active.is_none();
             self.last_active = self.store.active_id.clone();
             self.view_key += 1;
+            // Ce qu'on dictait à l'autre discussion ne va pas dans celle-ci. Au lancement, il n'y
+            // en avait pas : on a pu commencer à dicter avant que la liste arrive.
+            if !first {
+                self.composer.dictation.leave();
+            }
         }
         self.load_fonts(shared);
 
@@ -161,6 +167,10 @@ impl ChatMode {
         let user_name = shared.user_name();
         let mut actions: Vec<Action> = Vec::new();
         self.sync_reasoning(shared, provider.as_deref(), model.as_deref());
+
+        // --- Dictée au clavier, avant ce qui lit Échap ou Entrée ---
+        let closed = self.store.active().is_some_and(|c| c.is_closed());
+        self.composer.dictation.keys(ui.ctx(), &shared.speech, composer::input_id(), provider.is_some() && model.is_some() && !closed, true);
 
         // --- Barre latérale ---
         let side = egui::Panel::left("chat-sidebar")
@@ -225,6 +235,7 @@ impl ChatMode {
             egui::Panel::bottom("chat-composer").resizable(false).show_separator_line(false).frame(Frame::NONE).show(ui, |ui| {
                 let tools_menu = &mut self.tools_menu;
                 let api = shared.api.clone();
+                let voice = shared.speech.clone();
                 let info = bar::model_info(shared);
                 let has_browser = browser.is_some();
                 let toggle = &mut toggle_browser;
@@ -239,7 +250,7 @@ impl ChatMode {
                 };
                 let footer = |ui: &mut Ui| bar_out = bar::show(ui, &info, &r_bar, tokens, context_len);
                 let queue = self.store.queued(&active_conv);
-                composer_out = self.composer.show(ui, !can_send || closed, streaming, queue, tools, footer, &mut self.host.images, &api);
+                composer_out = self.composer.show(ui, !can_send || closed, streaming, queue, tools, footer, &mut self.host.images, &api, &voice);
             });
             if self.store.error.is_some() || closed {
                 egui::Panel::bottom("chat-banners").resizable(false).show_separator_line(false).frame(Frame::NONE).show(ui, |ui| {
@@ -329,6 +340,9 @@ impl ChatMode {
                 }
                 SideAction::DismissRun(run) => self.notices.retain(|r| r.id != run),
             }
+        }
+        if composer_out.voice_settings {
+            shared.request(Request::OpenSettings(SettingsTab::Voice));
         }
         if composer_out.stop {
             // « Stop » n'envoie pas la suite : la file revient dans la saisie.

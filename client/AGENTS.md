@@ -14,17 +14,17 @@ plutôt que d'en inventer.
 
 | Crate | Rôle |
 |---|---|
-| `core` (`hector-core`) | API (`api.rs`, client HTTP maison annulable `http.rs`, SSE `sse.rs`), tâches de fond (`task.rs`), état partagé (`shared.rs`), préférences locales (`prefs.rs`, remplace `localStorage`), thème Parchment clair et sombre (`theme.rs`), mouvement (`motion.rs`), polices (`fonts.rs`), icônes Lucide (`icons.rs`), widgets (`widgets.rs`), Markdown (`markdown.rs`), coloration (`highlight.rs`), fournisseurs (`providers.rs`), ponts système (`native.rs`), formats français (`util.rs`) |
+| `core` (`hector-core`) | API (`api.rs`, client HTTP maison annulable `http.rs`, SSE `sse.rs`), tâches de fond (`task.rs`), état partagé (`shared.rs`), préférences locales (`prefs.rs`, remplace `localStorage`), thème Parchment clair et sombre (`theme.rs`), mouvement (`motion.rs`), polices (`fonts.rs`), icônes Lucide (`icons.rs`), widgets (`widgets.rs`), Markdown (`markdown.rs`), coloration (`highlight.rs`), fournisseurs (`providers.rs`), ponts système (`native.rs`), saisie vocale (`speech.rs`), formats français (`util.rs`) |
 | `chat` | Mode Chat (barre latérale, fil, saisie, widgets, mémoire automatique). Chaque discussion répond pour son compte : le magasin tient un flux par discussion (`live`, plusieurs à la fois) et une file par discussion (`queue`). Fichiers joints : `files.rs` envoie les octets au serveur (`POST /api/chat/uploads`, jamais un chemin : le serveur peut être sur une autre machine), `chips.rs` dessine leurs puces (saisie, bulle) ; voir `../project.md` §19 |
-| `settings` | Fenêtre des réglages (fournisseurs, confidentialité · mémoire, outils, connecteurs, Code, apparence) et assistant de premier démarrage. Fenêtre Mémoire (`memory.rs`) : document, journal, agent mémoire ; « Importer une mémoire… » met à la place de l'agent l'import d'une autre mémoire (`memory_import.rs` : guide `GET /api/memory/import`, flux `POST /api/memory/import`, fichiers lus sur la machine du client, leur texte envoyé) |
+| `settings` | Fenêtre des réglages (fournisseurs, confidentialité · mémoire, outils, connecteurs, voix, Code, apparence) et assistant de premier démarrage. Fenêtre Mémoire (`memory.rs`) : document, journal, agent mémoire ; « Importer une mémoire… » met à la place de l'agent l'import d'une autre mémoire (`memory_import.rs` : guide `GET /api/memory/import`, flux `POST /api/memory/import`, fichiers lus sur la machine du client, leur texte envoyé) |
 | `code-model` | Hector Code sans dessin : API `/api/code`, abonnement SSE avec reprise, réducteur des événements, formats |
-| `code-transcript` | Rendu de la transcription (messages, blocs d'outils, diffs) et des demandes (permission, question, plan). Un renderer par famille dans `tools/` ; chaque outil serveur (`server/utils/code/tools/*.js`) fixe la forme de son `display`, que le renderer lit de façon tolérante (anciens noms `Task`, `BashOutput`, `KillShell` compris) |
-| `code` | Espace de travail Hector Code (barre latérale, en-tête, saisie, nouvelle session, tâches…). Fichiers joints dans la saisie (`composer.rs`, `../project.md` §14 « Fichiers joints ») : un fichier joint pointe sur son emplacement. Une image choisie ou déposée devient une miniature `hector_code_model::Attachment` avec son `path` ; un autre fichier devient une mention `@"chemin"` marquée `attached` (`Mention::attached`). Une image collée part sans chemin : le serveur l'enregistre. Questions à côté (« /btw ») : panneau `side.rs` (colonne à droite de la transcription, à gauche du navigateur ; bouton de l'en-tête ; saisie « Question à côté »), état par session `hector_code_model::SideQuestions` (`code-model/src/btw.rs`, flux `POST /api/code/sessions/:id/btw`), réponses dessinées par `hector_code_transcript::answer` ; `/btw` est une commande client (passe outre la file d'attente). Panneau Git : `git.rs` (colonne à droite, exclusive avec les questions à côté ; pastille de branche et bouton de l'en-tête, `/git`, Ctrl+Maj+G), état par session `hector_code_model::GitStore` (`code-model/src/git.rs`), contrat `../docs/contrat-git.md` : le client n'exécute jamais git et ne relit l'état que sur un événement (fin d'outil, fin de tour, focus), jamais sur une minuterie |
+| `code-transcript` | Rendu de la transcription (messages, blocs d'outils, diffs) et des demandes (permission, question, plan). Un renderer par famille dans `tools/` ; chaque outil serveur (`server/utils/code/tools/*.js`) fixe la forme de son `display`, que le renderer lit de façon tolérante (anciens noms `Task`, `BashOutput`, `KillShell` compris). `transcript_mini` : le même fil dans la petite vue du contrôle de l'ordinateur (`Env::compact` : lecture seule ; un nouveau bouton d'action doit s'y cacher). Un nouveau fichier de `tools/` se déclare dans `tools/mod.rs` et se branche dans `renderer` (`tool.rs`), sinon l'outil garde le rendu générique |
+| `code` | Espace de travail Hector Code (barre latérale, en-tête, saisie, nouvelle session, tâches…). `mini.rs` (`MiniSession`) : une session suivie en lecture seule, avec son propre abonnement, hors du mode Code. Fichiers joints dans la saisie (`composer.rs`, `../project.md` §14 « Fichiers joints ») : un fichier joint pointe sur son emplacement. Une image choisie ou déposée devient une miniature `hector_code_model::Attachment` avec son `path` ; un autre fichier devient une mention `@"chemin"` marquée `attached` (`Mention::attached`). Une image collée part sans chemin : le serveur l'enregistre. Questions à côté (« /btw ») : panneau `side.rs` (colonne à droite de la transcription, à gauche du navigateur ; bouton de l'en-tête ; saisie « Question à côté »), état par session `hector_code_model::SideQuestions` (`code-model/src/btw.rs`, flux `POST /api/code/sessions/:id/btw`), réponses dessinées par `hector_code_transcript::answer` ; `/btw` est une commande client (passe outre la file d'attente). Panneau Git : `git.rs` (colonne à droite, exclusive avec les questions à côté ; pastille de branche et bouton de l'en-tête, `/git`, Ctrl+Maj+G), état par session `hector_code_model::GitStore` (`code-model/src/git.rs`), contrat `../docs/contrat-git.md` : le client n'exécute jamais git et ne relit l'état que sur un événement (fin d'outil, fin de tour, focus), jamais sur une minuterie |
 | `browser` (`hector-browser`) | Navigateur intégré d'Hector Code (contrat `../docs/contrat-navigateur.md`) : une vue WebView2 par onglet (`wry`, Windows seulement, fenêtres enfants de la fenêtre d'egui, `native.rs`), panneau (onglets, barre d'adresse, activité du modèle, téléchargements : `pane.rs`), adresses (`address.rs`), protocole hôte avec le serveur (`host.rs` : flux `GET /api/code/browser/host/events`, `POST …/host/state`). Le serveur pilote les pages par CDP (`--remote-debugging-port`) ; sans WebView2 ou sans fenêtre native, le navigateur est indisponible et le serveur utilise Edge sans fenêtre |
 | `terminal` (`hector-terminal`) | Terminal intégré d'Hector Code (contrat `../docs/contrat-terminal.md`) : un émulateur `alacritty_terminal` par onglet (sans son module `tty` : les shells vivent dans le serveur, `emu.rs`), flux `GET /api/code/terminal/events` analysé sur un fil de travail (`link.rs`), protocole (`proto.rs`), touches → octets, collage, souris (`keys.rs`), panneau (onglets, activité, shell arrêté : `pane.rs`), vue (grille exacte, curseur, sélection, clavier, souris : `view.rs`), cadres et blocs dessinés par le client (`boxdraw.rs`) |
 | `gateway` (`hector-gateway`) | Passerelle MCP du mode orchestrateur : écoute `127.0.0.1:<port>/mcp` (3002 par défaut, préférence `orchestrator.port`, variable `HECTOR_MCP_PORT`), vérifie `Host`/`Origin`, relaie au serveur (`/api/code/orchestrator/mcp`) en ajoutant le nom de l'agent, et pont stdio (`HectorLLM.exe --mcp-stdio`). Ce que l'orchestrateur a le droit de faire est décidé par le serveur, pas par la passerelle : pas de terminal intégré dans ses tours, commandes jugées, destructrices signalées et refusées, mode plafonné au mode Auto, aucune validation (project.md §14) |
-| `computer` (`hector-computer`) | Contrôle de l'ordinateur d'Hector Code (contrat `../docs/contrat-ordinateur.md`) : le serveur décide (accès par appli, vérifications, coordonnées), la fenêtre agit. `ComputerHost` (possédé par la coquille) écoute `GET /api/code/computer/host/events`, exécute les requêtes une à une sur un fil à lui (`exec.rs`, sur le trait `hector_core::computer::Computer`), répond par `POST …/host/result`, publie l'état (écrans, place de la pastille, session agrandie) et signale l'arrêt (« Arrêter », Échap physique : `POST …/host/stop`). Mode pastille : état ici, dessin `pill_ui`, commandes de fenêtre dans `shell.rs` (`pill_frame` : sans décorations, toujours au premier plan, 300 × 56 dans un coin, taille minimale levée, place et taille rétablies à la sortie). Test de bout en bout `tests/host_e2e.rs` (vrai serveur `demo+computer`, ordinateur simulé, aucune entrée réelle) |
-| `app` (`hectorllm`, binaire `HectorLLM.exe`) | Coquille : lancement du serveur (`backend.rs`), `shell.rs` (dont le cycle de vie de la passerelle), `platform/` (seul endroit avec `unsafe` : `mod.rs` fenêtre, job, liste et capture des fenêtres du bureau ; contrôle de l'ordinateur `WinComputer`, trait `hector_core::computer::Computer` : `computer.rs` écrans, capture GDI, fenêtres, premier plan, affinité d'affichage, `input.rs` `SendInput`, `uia.rs` UI Automation sur un fil MTA dédié, `apps.rs` menu Démarrer et Store, `clipboard.rs`, `hook.rs` Échap physique ; test `tests/computer_windows.rs`) |
+| `computer` (`hector-computer`) | Contrôle de l'ordinateur d'Hector Code (contrat `../docs/contrat-ordinateur.md`) : le serveur décide (accès par appli, vérifications, coordonnées), la fenêtre agit. `ComputerHost` (possédé par la coquille) écoute `GET /api/code/computer/host/events`, exécute les requêtes une à une sur un fil à lui (`exec.rs`, sur le trait `hector_core::computer::Computer`), répond par `POST …/host/result`, publie l'état (écrans, place de la pastille, session agrandie) et signale l'arrêt (« Arrêter », Échap physique : `POST …/host/stop`). Mode pastille : état ici, dessin `pill_ui` (en-tête + corps donné par l'appelant), à qui est la souris (`overlay_for`), commandes de fenêtre dans `shell.rs` (`pill_frame` : sans décorations, toujours au premier plan, `PANEL_SIZE` avec la discussion ou `PILL_SIZE` repliée, préférences `computer.view` et `computer.anchor`, place et taille rétablies à la sortie). Le fil de travail ne tient jamais le verrou de la souris en appelant `set_overlay` (changer les styles attend le fil d'interface). Test de bout en bout `tests/host_e2e.rs` (vrai serveur `demo+computer`, ordinateur simulé, aucune entrée réelle) ; application entière : `app/tests/ui_computer.rs` |
+| `app` (`hectorllm`, binaire `HectorLLM.exe`) | Coquille : lancement du serveur (`backend.rs`), `shell.rs` (dont le cycle de vie de la passerelle), `platform/` (seul endroit avec `unsafe` : `mod.rs` fenêtre, job, liste et capture des fenêtres du bureau ; contrôle de l'ordinateur `WinComputer`, trait `hector_core::computer::Computer` : `computer.rs` écrans, capture GDI, fenêtres, premier plan, affinité d'affichage, `input.rs` `SendInput`, `uia.rs` UI Automation sur un fil MTA dédié, `apps.rs` menu Démarrer et Store, `clipboard.rs`, `hook.rs` Échap physique ; test `tests/computer_windows.rs` ; micro `WinMicrophone` : `audio.rs` (WASAPI) ; `media_extract.rs` son et images d'un fichier par Media Foundation, pour `HectorLLM.exe --media-extract`) |
 
 Modules transverses de `core` :
 - `gateway.rs` : état partagé de la passerelle MCP, adresse, prompt d'installation pour
@@ -32,7 +32,8 @@ Modules transverses de `core` :
 - `desktop.rs` : fenêtres ouvertes (liste, capture en JPEG), derrière un trait que la
   coquille installe au démarrage (`platform::WinDesktop`) ; sans lui (tests), la liste est vide.
 - `computer.rs` : trait `Computer` du contrôle de l'ordinateur (écrans, capture, fenêtres,
-  entrées, UI Automation, presse-papiers, affinité d'affichage, Échap), installé par la
+  entrées, UI Automation, presse-papiers, affinité d'affichage, fenêtre traversée par la
+  souris `Overlay`, Échap), installé par la
   coquille (`platform::WinComputer`) ; sans lui, le contrôle de l'ordinateur est
   indisponible (l'état publié le dit au serveur). `encode` : JPEG réduit et miniature.
 - `media.rs` et `viewer.rs` : images et vidéos rendues par l'IA (voir « Visionneuse »).
@@ -205,7 +206,7 @@ tour d'un orchestrateur) finit en bloc refusé « Bloqué par le mode Auto : …
   `Color32::WHITE`/`BLACK`, ni `hex(…)` dans les crates de domaine (seuls `Color32::TRANSPARENT`
   et `Color32::PLACEHOLDER` sont permis). Une couleur qui manque devient un jeton, avec sa
   valeur claire **et** sa valeur sombre (voir « Thème clair et sombre »). Widgets communs dans
-  `widgets.rs` (`Btn`, `IconBtn`, `Input`, `select`, `toggle_row`, `Dialog`, `confirm`,
+  `widgets.rs` (`Btn`, `IconBtn`, `Input`, `select`, `toggle_row`, `Dialog`, `confirm`, `jump_button`,
   `banner`, `menu_item`, `choice_card`, `copy_button`, `segmented`, `dashed_round_rect`…, voir
   « Relief et formes »). Un composant propre à un domaine reste dans son crate.
 - **Accessibilité** : chaque widget cliquable a un `widget_info` (rôle + libellé) et un contour
@@ -382,6 +383,42 @@ fait, jamais « joli ».
   donc un `UiBuilder::scope_id` fixe.
 - Tests : `ui_viewer` (scénario `demo+media`, vrai lecteur, pixels vérifiés) et
   `video_windows` (lecteur seul). Leur son est toujours coupé (`viewer.muted`).
+- Extraction pour l'outil Read (`app/src/media_extract.rs`, `app/src/platform/media_extract.rs`)
+  : `HectorLLM.exe --media-extract <entrée> <dossier> [--start s] [--end s] [--frames n]
+  [--no-audio]` écrit `audio.wav` (16 kHz, mono, 16 bits) et `frame-NN.jpg`, puis une ligne de
+  JSON sur la sortie standard ; code non nul et `{error}` en cas d'échec. Traité au début de
+  `main`, avant toute fenêtre. Décodage par le processeur seul (la carte graphique reste au
+  modèle), en flux. Pièges : le convertisseur de Windows redresse lui-même une vidéo tournée
+  (demander la taille de l'image droite, ne pas tourner ensuite) ; un fichier sans index refuse
+  les sauts (continuer de lire) ; une durée peut manquer (la mesurer sans décoder).
+- Tests : `media_extract` (vrai exécutable, fichiers écrits par le test, aucun son joué) et
+  `ui_media_read` (rendu dans la transcription).
+
+## Saisie vocale (`core/src/speech.rs`)
+
+Contrat : `../docs/contrat-voix.md` §2. Un seul composant, `speech::Dictation`, pour le Chat et
+Hector Code ; `Shared::speech` (`speech::Store`) garde l'état de `/api/speech`.
+
+- Le micro est un `trait Microphone` installé par la coquille (`speech::install`, WASAPI dans
+  `app/src/platform/audio.rs`). Sans micro installé (tests, autres systèmes), le bouton n'est
+  pas montré.
+- `Recorder` ouvre le micro sur son fil ; l'abandonner le referme. L'écoute s'arrête aussi au
+  bout de 10 min (`MAX_SECS`) ou de 5 s sans être dessinée (`UNSEEN`) : appelez `keep_alive` à
+  chaque image où elle est à l'écran.
+- Dans une saisie :
+  - `keys` à chaque image du mode, avant ce qui lit Échap ou Entrée, même si la saisie n'est
+    pas dessinée : c'est ce qui annule l'écoute laissée par l'autre mode ;
+  - `update` rend le texte reconnu une fois, `insert` le pose au curseur (une étape
+    d'annulation) ;
+  - `bar` remplace la rangée de boutons quand `active()`, sinon `button` ;
+  - `leave` au changement de discussion ou de session.
+- Un enregistrement dont la transcription échoue est gardé (`kept`) : le bouton propose alors de
+  le transcrire à nouveau ou de le jeter.
+- L'interface n'attend jamais : micro, liste des appareils et serveur passent par des fils.
+- L'onglet Voix s'applique aussitôt : il ne fait pas partie du brouillon des réglages. Le micro
+  choisi est une préférence locale (`voice.device`).
+- Tests : `ui_voice` (micro simulé, aucun appareil ouvert, aucun son). Chaque scénario vérifie
+  que le micro est relâché.
 
 ## Tenue sur un écran chargé
 
@@ -518,6 +555,10 @@ fait, jamais « joli ».
   comme contexte » (polices de l'application installées : le menu les utilise).
 - Panneau Git : `tests/ui_git.rs` (scénario `demo+code+git`, `fixtures/seeds/git.js`) agit sur
   de vrais dépôts jetables et leur dépôt distant local, sans la configuration git de la machine.
+- Saisie vocale : `tests/ui_voice.rs` (scénario `demo+speech`, `fixtures/seeds/speech.js` : faux
+  `/api/speech` devant le vrai, piloté par `/fixture/speech`) avec un micro simulé.
+- Exécution de code du chat : `tests/ui_run_code.rs` (scénario `demo+runcode`). Le faux modèle
+  appelle `run_code`, que le vrai serveur exécute dans son bac à sable.
 - Navigateur intégré : `tests/ui_browser.rs` dessine le panneau sans vue native
   (`Browser::simulated` : vues simulées, protocole hôte réel ; `Browser::new` avec
   `NoWindow` : état indisponible) contre le scénario `demo+browser`, dont le complément

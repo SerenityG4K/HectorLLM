@@ -115,6 +115,7 @@ fn renderer(name: &str) -> &'static Renderer {
     tools::files::renderer(name)
         .or_else(|| tools::shell::renderer(name))
         .or_else(|| tools::search::renderer(name))
+        .or_else(|| tools::sessions::renderer(name))
         .or_else(|| tools::web::renderer(name))
         .or_else(|| tools::meta::renderer(name))
         .or_else(|| tools::agents::renderer(name))

@@ -6,7 +6,7 @@
 //! Lectures tolérantes du `display` de `server/utils/code/tools/computer.js` : champs absents,
 //! nuls ou ajoutés ignorés ; sans `display`, la première ligne de la sortie.
 
-use egui::{CornerRadius, CursorIcon, Image, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, vec2};
+use egui::{CornerRadius, CursorIcon, Image, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo};
 use hector_code_model::ToolBlock;
 use hector_code_model::format::{as_text, first_line, plural, truncate};
 use hector_core::theme::*;
@@ -337,14 +337,14 @@ fn shot(ui: &mut Ui, env: &mut Env<'_>, b: &ToolBlock, d: &Map<String, Value>, i
         line.push_str(&format!(" · {w}"));
     }
     result_line(ui, env, Tone::Normal, &[Seg::Text(line)]);
-    let path = text_of(img, "path");
+    let path = text_of(img, "path").filter(|_| !env.compact);
     let Some(thumb) = text_of(img, "thumb") else { return };
     let (key, bytes) = env.images.get(&thumb);
     let Some(bytes) = bytes else { return };
     let (resp, _) = indented(ui, COL, |ui| {
         let image = Image::from_bytes(format!("bytes://ct-desk/{key}.jpg"), egui::load::Bytes::Shared(bytes))
             .fit_to_original_size(1.0)
-            .max_size(vec2(ui.available_width().min(360.0), 240.0))
+            .max_size(env.shot_size(ui.available_width()))
             .corner_radius(RADIUS_XS)
             .sense(if path.is_some() { Sense::click() } else { Sense::hover() });
         ui.add(image)

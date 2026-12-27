@@ -9,7 +9,7 @@
 //! Les textes saisis ne sont jamais repris des arguments (mot de passe) : seulement du
 //! `display`, que le serveur masque (`••••`).
 
-use egui::{CornerRadius, CursorIcon, Image, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, vec2};
+use egui::{CornerRadius, CursorIcon, Image, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo};
 use hector_code_model::format::{as_text, first_line, fmt_int, format_bytes, plural, split_lines, truncate};
 use hector_code_model::{ToolBlock, ToolStatus};
 use hector_core::theme::*;
@@ -410,14 +410,14 @@ fn shot(ui: &mut Ui, env: &mut Env<'_>, b: &ToolBlock, img: &Map<String, Value>)
         segs.push(web_short(&u));
     }
     result_line(ui, env, Tone::Normal, &segs);
-    let path = text_of(img, "path");
+    let path = text_of(img, "path").filter(|_| !env.compact);
     let Some(thumb) = text_of(img, "thumb") else { return };
     let (key, bytes) = env.images.get(&thumb);
     let Some(bytes) = bytes else { return };
     let (resp, _) = indented(ui, COL, |ui| {
         let image = Image::from_bytes(format!("bytes://ct-shot/{key}.jpg"), egui::load::Bytes::Shared(bytes))
             .fit_to_original_size(1.0)
-            .max_size(vec2(ui.available_width().min(360.0), 240.0))
+            .max_size(env.shot_size(ui.available_width()))
             .corner_radius(RADIUS_XS)
             .sense(if path.is_some() { Sense::click() } else { Sense::hover() });
         ui.add(image)

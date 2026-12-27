@@ -111,6 +111,10 @@ fn spawn(launch: &Launch, port: u16) -> Result<Backend, StartError> {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    // Le serveur se sert de l'application pour décoder l'audio et la vidéo (`media_extract`).
+    if let Ok(exe) = std::env::current_exe() {
+        cmd.env("HECTOR_CLIENT_EXE", exe);
+    }
     platform::hide_console(&mut cmd);
     let job = Job::kill_on_close();
     let mut child = cmd.spawn().map_err(|e| StartError {

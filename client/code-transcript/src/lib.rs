@@ -91,7 +91,14 @@ pub struct TranscriptCtx<'a> {
 
 /// Dessine la transcription (zone défilante, suit le bas pendant un tour).
 pub fn transcript(ui: &mut egui::Ui, view: &mut TranscriptView, ctx: &TranscriptCtx<'_>) -> Vec<TranscriptAction> {
-    transcript::show(ui, view, ctx)
+    transcript::show(ui, view, ctx, false)
+}
+
+/// Petite vue de la transcription (pendant que le modèle pilote l'ordinateur) : même fil, en
+/// colonne étroite et en lecture seule. Ni « Copier », ni « Revenir ici », ni bouton d'action ;
+/// seules remontent les adresses cliquées ([`TranscriptAction::OpenUrl`]).
+pub fn transcript_mini(ui: &mut egui::Ui, view: &mut TranscriptView, ctx: &TranscriptCtx<'_>) -> Vec<TranscriptAction> {
+    transcript::show(ui, view, ctx, true)
 }
 
 /// Dessine la carte de la demande en attente (permission, question ou plan).
@@ -137,6 +144,7 @@ pub fn answer(ui: &mut egui::Ui, view: &mut AnswerView, text: &str, streaming: b
         tick: false,
         images: &mut view.images,
         clocks: &mut view.clocks,
+        compact: false,
     };
     message::text_block(ui, &mut env, text, streaming, key);
     if env.animate {

@@ -2,6 +2,7 @@
 const { randomUUID } = require('node:crypto')
 const { definition, validateArguments } = require('./index')
 const { collectUrls } = require('./web')
+const { markWritten, noteArguments, learnUrls } = require('./urlTrust')
 const { discoverConnectors } = require('./mcp')
 const approvals = require('./approvals')
 const { saveArtifact } = require('./storage')
@@ -28,6 +29,10 @@ async function runChat({ provider, messages, tools, context = {}, options, signa
   const read = []
   const emit = (entry) => onTool?.({ ...entry })
   const currentSettings = () => context.getSettings?.() || context.settings
+  const usable = (tool, cfg) => loaded.has(tool.name) && (!cfg || (cfg.tools?.enabled === true && tool.enabled(cfg)))
+  // Pour les outils : un autre outil est-il appelable dans ce tour ? Un résultat ne doit pas
+  // renvoyer vers un outil que le modèle n'a pas.
+  const canUse = (name) => pool.has(name) && usable(pool.get(name), currentSettings())
   const discoverTools = async (query) => {
     const settings = currentSettings()
     const terms = query.toLowerCase().split(/[\s,]+/).filter(Boolean)
@@ -59,7 +64,7 @@ async function runChat({ provider, messages, tools, context = {}, options, signa
       let loopFound = null
       try {
         const cfg = currentSettings()
-        const definitions = [...pool.values()].filter((t) => loaded.has(t.name) && (!cfg || (cfg.tools?.enabled === true && t.enabled(cfg))))
+        const definitions = [...pool.values()].filter((t) => usable(t, cfg))
         response = await provider.streamChat({ messages: history, tools: exhausted ? [] : definitions.map((t) => definition(t, context.promptProfile)), options, signal: callSignal, onUsage,
           onToken: (token) => {
             if (loopFound) return
@@ -127,6 +132,7 @@ async function runChat({ provider, messages, tools, context = {}, options, signa
         const tool = pool.get(call.name)
         const entry = { id: call.id, name: call.name, label: tool?.label || call.name, status: 'running', startedAt: Date.now() }
         let output
+        let foreign = true
         try {
           signal?.throwIfAborted()
           if (halt) throw new Error('Appel différé : le tour attend l’utilisateur ou la conversation est clôturée.')
@@ -137,6 +143,7 @@ async function runChat({ provider, messages, tools, context = {}, options, signa
           const args = validateArguments(tool, call.arguments)
           // Secrets donnés par le modèle (clé d'API d'un connecteur…) masqués à l'affichage.
           entry.arguments = typeof tool.redact === 'function' ? tool.redact(args) : args
+          noteArguments(state, args)
           // Outil d'un connecteur : politique « demander » = accord de l'utilisateur avant l'appel.
           if (typeof tool.policy === 'function') {
             const policy = tool.policy(cfg || {})
@@ -180,10 +187,10 @@ async function runChat({ provider, messages, tools, context = {}, options, signa
             signal?.throwIfAborted()
             // update : état intermédiaire de l'appel montré à l'interface (connexion d'un compte…).
             const update = (patch) => { Object.assign(entry, patch); emit(entry) }
-            output = await tool.execute(args, { ...context, settings: cfg, state, knownUrls, discoverTools, signal, toolCallId: call.id, approval: approved, update })
+            output = await tool.execute(args, { ...context, settings: cfg, state, knownUrls, discoverTools, canUse, signal, toolCallId: call.id, approval: approved, update })
             if (tool.cache !== false) cache.set(key, output)
           }
-          collectUrls(output, knownUrls)
+          foreign = learnUrls(tool, args, output, { state, knownUrls, conversationId: context.conversationId })
           if (call.name === 'web_fetch' && output?.url && !read.some((page) => page.url === output.url)) {
             read.push({ url: output.url, title: String(output.title || new URL(output.url).hostname).replace(/[[\]]/g, '').trim().slice(0, 80) || new URL(output.url).hostname })
           }
@@ -212,6 +219,7 @@ async function runChat({ provider, messages, tools, context = {}, options, signa
         }
         if (JSON.stringify(forModel).length > 18000 && context.conversationId) {
           const file = saveArtifact(context.conversationId, 'tool-results/' + randomUUID() + '.json', JSON.stringify(forModel, null, 2))
+          if (!foreign) markWritten({ state, conversationId: context.conversationId }, file.path)
           forModel = { truncated: true, preview: JSON.stringify(forModel).slice(0, 12000), completeResult: file, note: 'Use view to read the complete result.' }
         }
         const result = { role: 'tool', tool_call_id: call.id, name: call.name, content: JSON.stringify(forModel) }

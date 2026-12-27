@@ -109,6 +109,7 @@ const registry = [
   ...require('./schedules').tools,
   ...require('./connectors').tools,
   ...require('./browser').tools,
+  ...require('./code').tools,
 ]
 // Ancien nom conservé pour les historiques et intégrations existantes.
 const oldSearch = registry.find((t) => t.name === 'conversation_search')
@@ -139,7 +140,7 @@ function validateArguments(tool, raw) {
 function validateSettings(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Réglages des outils invalides.')
   for (const key of Object.keys(value)) {
-    if (['enabled', 'webFetch', 'webSearch', 'files', 'widgets', 'weather', 'places', 'sports', 'research', 'schedules', 'browser'].includes(key)) {
+    if (['enabled', 'webFetch', 'webSearch', 'files', 'widgets', 'weather', 'places', 'sports', 'research', 'schedules', 'browser', 'codeExecution'].includes(key)) {
       if (typeof value[key] !== 'boolean') throw new Error(`${key} doit être un booléen.`)
     } else if (['searxngUrl', 'sportsUrl'].includes(key)) {
       if (typeof value[key] !== 'string' || value[key].length > 2048) throw new Error('URL SearXNG invalide.')
@@ -179,7 +180,9 @@ If no tools are provided, answer normally and describe unavailable capabilities 
 
 const DISCOVERY_PROMPT = `Most tools are deferred to save context. Call tool_search before calling a deferred tool.
 Available categories: web (image_search), conversations (recent_chats, read_conversation),
-files (create_file, str_replace, present_files; view is preloaded when files are enabled), memory (memory_write,
+files (create_file, str_replace, present_files; view is preloaded when files are enabled), run_code (preloaded when enabled:
+runs JavaScript for any exact figure, date or statistic, and to read, sort or convert an attached CSV, spreadsheet or JSON,
+instead of working it out in your head), memory (memory_write,
 memory_append, memory_str_replace, memory_delete, memory_list), widgets (charts, quizzes,
 recipes, translations, steps, options, comparisons, products, links, maps, places, itineraries,
 message drafts, ask_user_input_v0, read_me, visualize_show_widget), services (weather_fetch,

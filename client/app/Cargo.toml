@@ -34,6 +34,10 @@ windows-sys.workspace = true
 # Cargo.lock (0.62.2, utilisé par wry, accesskit et gpu-allocator) : rien à télécharger.
 windows = { version = "0.62", features = [
     "Win32_Foundation",
+    # Micro de la saisie vocale (src/platform/audio.rs) : WASAPI, nom des appareils.
+    "Win32_Devices_FunctionDiscovery",
+    "Win32_Media_Audio",
+    "Win32_UI_Shell_PropertiesSystem",
     # Vidéos de la visionneuse (src/platform/video.rs) : Media Foundation, Direct3D 11.
     "Win32_Graphics_Direct3D",
     "Win32_Graphics_Direct3D11",
@@ -43,6 +47,8 @@ windows = { version = "0.62", features = [
     "Win32_Media_MediaFoundation",
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
+    # Extraction audio et vidéo (src/platform/media_extract.rs) : durée et position (PROPVARIANT).
+    "Win32_System_Com_StructuredStorage",
     "Win32_System_Ole",
     "Win32_System_Variant",
     "Win32_UI_Accessibility",

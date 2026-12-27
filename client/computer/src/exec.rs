@@ -139,6 +139,12 @@ fn open_app(c: &dyn Computer, args: &Value) -> Result<Value, String> {
     Ok(json!({ "window": Value::Null, "launched": app.name }))
 }
 
+/// La requête bouge-t-elle la souris (clic, molette, déplacement) ?
+pub(crate) fn uses_mouse(op: &str, args: &Value) -> bool {
+    let mouse = |s: &Value| ["move", "down", "up", "wheel"].iter().any(|k| s.get(k).is_some());
+    op == "input" && args.get("steps").and_then(Value::as_array).is_some_and(|l| l.iter().any(mouse))
+}
+
 /// Exécute une requête ; `Err` = message pour le modèle.
 pub fn execute(c: &dyn Computer, op: &str, args: &Value) -> Result<Value, String> {
     match op {
@@ -160,7 +166,7 @@ pub fn execute(c: &dyn Computer, op: &str, args: &Value) -> Result<Value, String
         "windows" => Ok(json!({ "windows": c.windows().iter().map(window_json).collect::<Vec<_>>() })),
         "input" => {
             let steps = parse_steps(args.get("steps").unwrap_or(&Value::Null))?;
-            let (x, y) = c.input(&steps)?;
+            let (x, y) = c.input(&steps, int(args, "expect").map(|id| id as u64))?;
             Ok(json!({ "cursor": { "x": x, "y": y } }))
         }
         "focus" => {
@@ -208,6 +214,7 @@ pub(crate) mod tests {
     #[derive(Default)]
     pub struct Fake {
         pub steps: Mutex<Vec<Step>>,
+        pub expected: Mutex<Vec<Option<u64>>>,
         pub launched: Mutex<Vec<String>>,
         pub clipboard: Mutex<String>,
     }
@@ -236,7 +243,8 @@ pub(crate) mod tests {
             }
             v
         }
-        fn input(&self, steps: &[Step]) -> Result<(i32, i32), String> {
+        fn input(&self, steps: &[Step], expect: Option<u64>) -> Result<(i32, i32), String> {
+            self.expected.lock().push(expect);
             self.steps.lock().extend_from_slice(steps);
             Ok((7, 8))
         }
@@ -284,8 +292,18 @@ pub(crate) mod tests {
         let v = execute(&f, "input", &json!({ "steps": [{ "move": [10, 20] }, { "down": "left" }, { "up": "left" }, { "wheel": { "dx": 0, "dy": 3 } }, { "keys": ["ctrl", "s"] }, { "text": "é\n" }, { "sleep": 5 }] })).unwrap();
         assert_eq!(v["cursor"], json!({ "x": 7, "y": 8 }));
         assert_eq!(*f.steps.lock(), vec![Step::Move(10, 20), Step::Down(Button::Left), Step::Up(Button::Left), Step::Wheel { dx: 0, dy: 3 }, Step::Keys(vec!["ctrl".into(), "s".into()]), Step::Text("é\n".into()), Step::Sleep(5)]);
+        execute(&f, "input", &json!({ "steps": [{ "keys": ["enter"] }], "expect": 42 })).unwrap();
+        assert_eq!(*f.expected.lock(), vec![None, Some(42)], "fenêtre à garder au premier plan");
         assert!(execute(&f, "input", &json!({ "steps": [{ "fly": 1 }] })).unwrap_err().contains("Unknown input step"));
         assert!(execute(&f, "input", &json!({ "steps": [{ "down": "thumb" }] })).unwrap_err().contains("Unknown mouse button"));
+    }
+
+    #[test]
+    fn only_mouse_steps_go_through_the_view() {
+        assert!(uses_mouse("input", &json!({ "steps": [{ "sleep": 5 }, { "move": [1, 2] }] })));
+        assert!(uses_mouse("input", &json!({ "steps": [{ "wheel": { "dy": 1 } }] })));
+        assert!(!uses_mouse("input", &json!({ "steps": [{ "keys": ["a"] }, { "text": "move" }] })));
+        assert!(!uses_mouse("element", &json!({ "ref": "ref_1" })));
     }
 
     #[test]

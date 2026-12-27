@@ -12,7 +12,7 @@ const { parseLooseJson } = require('../toolcalls')
 
 // Modules d'outils (écrits séparément) : chargés à la demande, un module absent ou
 // cassé retire seulement ses outils.
-const MODULES = ['./files', './shell', './search', './web', './meta', './tracking', './skill', './schedule', './monitor', './worktree', './lsp', './mcp', './mcpConfig', './notify', './workflow', './repl', './browser', './preview', './terminal', './computer']
+const MODULES = ['./files', './shell', './search', './web', './meta', './tracking', './skill', './schedule', './monitor', './worktree', './lsp', './mcp', './mcpConfig', './notify', './workflow', './repl', './browser', './preview', './terminal', './computer', './sessions']
 const warned = new Set()
 
 function toolsOf(mod) {
@@ -48,7 +48,7 @@ const ORDER = [
   'TerminalRead', 'TerminalRun', 'TerminalTabs',
   'ComputerAccess', 'ComputerApps', 'ComputerReadScreen', 'ComputerAction',
   'TodoWrite', 'TaskCreate', 'TaskGet', 'TaskList', 'TaskUpdate', 'AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode',
-  'Skill', 'EnterWorktree', 'ExitWorktree', 'CronCreate', 'CronDelete', 'CronList', 'ScheduleWakeup',
+  'Skill', 'SessionSearch', 'EnterWorktree', 'ExitWorktree', 'CronCreate', 'CronDelete', 'CronList', 'ScheduleWakeup',
   'PushNotification', 'SendUserFile', 'ReportFindings', 'Workflow', 'REPL', 'McpConfig', 'ListMcpResourcesTool', 'ReadMcpResourceTool', 'ToolSearch',
 ]
 
@@ -338,6 +338,8 @@ const NAME_ALIASES = {
   exitplanmode: 'ExitPlanMode', exitplan: 'ExitPlanMode', planexit: 'ExitPlanMode', submitplan: 'ExitPlanMode',
   enterplanmode: 'EnterPlanMode', enterplan: 'EnterPlanMode', planmode: 'EnterPlanMode', startplanning: 'EnterPlanMode',
   skill: 'Skill', useskill: 'Skill', runskill: 'Skill', invokeskill: 'Skill', loadskill: 'Skill',
+  sessionsearch: 'SessionSearch', searchsessions: 'SessionSearch', findsession: 'SessionSearch', readsession: 'SessionSearch', sessionread: 'SessionSearch', listsessions: 'SessionSearch', recentsessions: 'SessionSearch', pastsessions: 'SessionSearch', sessionhistory: 'SessionSearch',
+  conversationsearch: 'SessionSearch', searchconversations: 'SessionSearch', readconversation: 'SessionSearch', recentconversations: 'SessionSearch', recentchats: 'SessionSearch',
   toolsearch: 'ToolSearch', searchtools: 'ToolSearch', findtools: 'ToolSearch', findtool: 'ToolSearch', loadtools: 'ToolSearch', loadtool: 'ToolSearch',
   croncreate: 'CronCreate', createcron: 'CronCreate', schedule: 'CronCreate', scheduletask: 'CronCreate', addcron: 'CronCreate',
   crondelete: 'CronDelete', deletecron: 'CronDelete', removecron: 'CronDelete', cancelcron: 'CronDelete',

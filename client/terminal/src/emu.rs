@@ -145,12 +145,22 @@ impl Emu {
         self.term.grid().display_offset()
     }
 
+    /// Lignes d'historique au-dessus de l'écran (aucune en écran alternatif).
+    pub fn history(&self) -> usize {
+        self.term.grid().history_size()
+    }
+
     pub fn scroll(&mut self, scroll: Scroll) {
         let before = self.display_offset();
         self.term.scroll_display(scroll);
         if self.display_offset() != before {
             self.touch();
         }
+    }
+
+    /// Remonte l'affichage de `offset` lignes depuis le bas (barre de défilement).
+    pub fn scroll_to(&mut self, offset: usize) {
+        self.scroll(Scroll::Delta(offset.min(self.history()) as i32 - self.display_offset() as i32));
     }
 
     /// Ramène l'affichage en bas (toute saisie).
@@ -286,6 +296,14 @@ mod tests {
         assert_eq!(e.display_offset(), 2);
         assert!(e.generation() != g);
         assert!(e.screen_text().starts_with("ligne 5"));
+        e.scroll_to(1);
+        assert_eq!(e.display_offset(), 1);
+        e.scroll_to(1000);
+        assert_eq!(e.display_offset(), e.history(), "borné au début de l'historique");
+        assert!(e.screen_text().starts_with("ligne 0"));
+        // Une sortie qui arrive ne fait pas perdre la place de la lecture.
+        e.feed(b"suite\r\n");
+        assert!(e.screen_text().starts_with("ligne 0"));
         e.scroll_to_bottom();
         assert_eq!(e.display_offset(), 0);
         // Taille bornée comme le serveur.

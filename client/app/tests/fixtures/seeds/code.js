@@ -12,6 +12,9 @@
 //   « pose-moi une question » → AskUserQuestion
 //   « délègue la lecture »    → Agent dont la consigne (« Lis le fichier… ») fait jouer au
 //                               sous-agent le script de Read (échanges entre agents)
+//   « demande l’accès à Paint » → ComputerAccess (carte d'accès)
+//   « pilote Paint »          → ComputerAction screenshot, puis une réponse lente (la petite
+//                               vue de la discussion reste à l'écran ; accès accordé avant)
 //   question à côté (/btw)    → « Réponse à côté : <question> » (lente avec « lent »)
 //
 // Après le résultat de l'outil (dernier message `tool`), le modèle répond par un texte
@@ -23,6 +26,19 @@ const SCRIPTS = [
     before: 'Je confie la lecture à un sous-agent.',
     call: { name: 'Agent', args: { description: 'Lire LISEZMOI.md', prompt: 'Lis le fichier LISEZMOI.md et résume-le en une phrase.' } },
     after: 'Le sous-agent a lu le fichier.',
+  },
+  {
+    re: /demande l’accès à paint/i,
+    before: 'Je demande l’accès à Paint.',
+    call: { name: 'ComputerAccess', args: { apps: ['Paint'] } },
+    after: 'Accès reçu.',
+  },
+  {
+    re: /pilote paint/i,
+    before: 'Je regarde l’écran avant de dessiner.',
+    call: { name: 'ComputerAction', args: { action: 'screenshot' } },
+    after: 'Paint est ouvert au premier plan. Je vais choisir le **pinceau**, puis tracer un cercle au milieu de la page. Je vérifierai ensuite le dessin avec une nouvelle capture, et je corrigerai le trait si besoin.',
+    delay: 150,
   },
   {
     re: /lis le fichier/i,
@@ -106,7 +122,8 @@ module.exports = (ctx) => {
     }
     // Seulement les tours d'Hector Code (outils fournis, en flux).
     if (!body.stream || !Array.isArray(body.tools) || !body.tools.length) return next()
-    const messages = Array.isArray(body.messages) ? body.messages : []
+    // Une capture d'écran suit le résultat de son outil dans un message « user » à part.
+    const messages = (Array.isArray(body.messages) ? body.messages : []).filter((m) => !(m.role === 'user' && /^Image returned by/.test(lastUserText([m]))))
     const script = SCRIPTS.find((s) => s.re.test(lastUserText(messages)))
     if (!script) return next()
 
@@ -126,7 +143,7 @@ module.exports = (ctx) => {
       finish = 'tool_calls'
     }
 
-    stream(res, chunks, finish, 8)
+    stream(res, chunks, finish, last?.role === 'tool' ? script.delay || 8 : 8)
   })
 }
 

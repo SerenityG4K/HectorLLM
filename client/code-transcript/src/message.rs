@@ -192,7 +192,7 @@ pub(crate) fn user_message(ui: &mut Ui, env: &mut Env<'_>, m: &Message, live: bo
     let expanded = m.kind == MessageKind::Command
         && !m.content.is_empty()
         && m.display.as_deref().is_some_and(|d| !d.is_empty() && m.content.trim() != d.trim());
-    let can_rewind = !m.optimistic && !m.id.is_empty();
+    let can_rewind = !m.optimistic && !m.id.is_empty() && !env.compact;
     let base = ui.make_persistent_id(("ct-user", &m.id));
     // Zone du message à l'image précédente : dit si la sélection est dans celui-ci.
     let rect_id = base.with("rect");
@@ -212,7 +212,7 @@ pub(crate) fn user_message(ui: &mut Ui, env: &mut Env<'_>, m: &Message, live: bo
         // Actions (droite) : largeur fixe.
         let rewind_w = ui.fonts_mut(|f| f.layout_no_wrap("Revenir ici".into(), FontId::proportional(SMALL), *TEXT_DIM).size().x) + 6.0 + 14.0 + 5.0 + 6.0;
         let quoting = quoted.is_some_and(|r| hector_core::quote::in_rect(ui.ctx(), r).is_some());
-        let actions_w = 8.0 + 26.0 + if quoting { 2.0 + 26.0 } else { 0.0 } + if can_rewind { 2.0 + rewind_w } else { 0.0 };
+        let actions_w = if env.compact { 0.0 } else { 8.0 + 26.0 + if quoting { 2.0 + 26.0 } else { 0.0 } + if can_rewind { 2.0 + rewind_w } else { 0.0 } };
         let body_rect = Rect::from_min_size(top + vec2(COL + 4.0, 0.0), vec2((w - COL - 4.0 - actions_w).max(40.0), f32::INFINITY));
         let mut body = ui.new_child(UiBuilder::new().max_rect(body_rect).layout(Layout::top_down(Align::Min)));
         body.spacing_mut().item_spacing = vec2(8.0, 6.0);
@@ -245,16 +245,18 @@ pub(crate) fn user_message(ui: &mut Ui, env: &mut Env<'_>, m: &Message, live: bo
         // Actions au survol.
         let row = Rect::from_min_max(top, pos2(top.x + w, body_bottom));
         let hovered = ui.rect_contains_pointer(row.expand2(vec2(10.0, 7.0)));
-        let actions_rect = Rect::from_min_size(pos2(top.x + w - actions_w + 8.0, top.y - 1.0), vec2(actions_w - 8.0, 24.0));
-        let mut actions = ui.new_child(UiBuilder::new().max_rect(actions_rect).layout(Layout::left_to_right(Align::Min)));
-        actions.spacing_mut().item_spacing = vec2(2.0, 0.0);
-        let copy_text = copy.clone();
-        quote_action(&mut actions, env, base.with("quote"), quoted);
-        copy_action(&mut actions, base.with("copy"), "Copier la demande", hovered, move || copy_text);
-        if can_rewind {
-            let tip = if running { "Disponible une fois le tour terminé" } else { "Revenir à ce message (conversation et/ou fichiers)" };
-            if action_button(&mut actions, base.with("rewind"), "rotate-ccw", Some("Revenir ici"), tip, !running, hovered).clicked() {
-                env.actions.push(crate::TranscriptAction::Rewind { message_id: m.id.clone() });
+        if !env.compact {
+            let actions_rect = Rect::from_min_size(pos2(top.x + w - actions_w + 8.0, top.y - 1.0), vec2(actions_w - 8.0, 24.0));
+            let mut actions = ui.new_child(UiBuilder::new().max_rect(actions_rect).layout(Layout::left_to_right(Align::Min)));
+            actions.spacing_mut().item_spacing = vec2(2.0, 0.0);
+            let copy_text = copy.clone();
+            quote_action(&mut actions, env, base.with("quote"), quoted);
+            copy_action(&mut actions, base.with("copy"), "Copier la demande", hovered, move || copy_text);
+            if can_rewind {
+                let tip = if running { "Disponible une fois le tour terminé" } else { "Revenir à ce message (conversation et/ou fichiers)" };
+                if action_button(&mut actions, base.with("rewind"), "rotate-ccw", Some("Revenir ici"), tip, !running, hovered).clicked() {
+                    env.actions.push(crate::TranscriptAction::Rewind { message_id: m.id.clone() });
+                }
             }
         }
         ui.allocate_rect(row, Sense::hover());
@@ -397,7 +399,7 @@ pub(crate) fn assistant_message(ui: &mut Ui, env: &mut Env<'_>, m: &Message, liv
     }
     let base = ui.make_persistent_id(("ct-assistant", &m.id));
     let top = ui.cursor().min;
-    let has_text = !live && blocks.iter().any(|b| b.as_text().is_some_and(|t| !t.trim().is_empty()));
+    let has_text = !live && !env.compact && blocks.iter().any(|b| b.as_text().is_some_and(|t| !t.trim().is_empty()));
     stack(ui, 10.0, |ui| {
         let last = blocks.len().saturating_sub(1);
         for (i, b) in blocks.iter().enumerate() {
@@ -635,7 +637,10 @@ pub(crate) fn indicator_texts(agent: &Agent, elapsed: f64, now_ms: i64, waiting:
 /// « ✻ Hector travaille… (12 s · Échap pour interrompre) » (`RunningIndicator`).
 pub(crate) fn running_indicator(ui: &mut Ui, env: &mut Env<'_>, start_ms: i64, waiting: Option<Waiting>) {
     let elapsed = ((env.now_ms - start_ms) as f64 / 1000.0).max(0.0);
-    let (frame, verb, meta) = indicator_texts(env.agent, elapsed, env.now_ms, waiting);
+    let (frame, verb, mut meta) = indicator_texts(env.agent, elapsed, env.now_ms, waiting);
+    if env.compact {
+        meta = format!("({})", format_elapsed(elapsed));
+    }
     env.animate = true;
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), LINE), Sense::hover());
     let label = match waiting {

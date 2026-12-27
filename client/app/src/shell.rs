@@ -12,8 +12,9 @@ use std::time::{Duration, Instant};
 use egui::{Align2, CornerRadius, Frame, Margin, RichText, Stroke, Ui, vec2};
 use hector_browser::Browser;
 use hector_chat::ChatMode;
-use hector_code::CodeMode;
+use hector_code::{CodeMode, MiniSession};
 use hector_computer::{ComputerHost, Corner, PillAction};
+use hector_core::computer::Rect;
 use hector_core::motion::{self, MotionPref};
 use hector_core::prefs::Prefs;
 use hector_core::theme::{self, Appearance, *};
@@ -107,6 +108,49 @@ struct PillSaved {
     maximized: bool,
 }
 
+/// Petite vue pendant le pilotage : `panel` (la discussion, par défaut) ou `bar` (une ligne).
+const PILL_VIEW_PREF: &str = "computer.view";
+/// Coin haut droit de la vue déplacée par l'utilisateur, en pixels physiques `[x, y]`.
+const PILL_ANCHOR_PREF: &str = "computer.anchor";
+/// Marge de la vue au bord de l'écran, et en bas (barre des tâches), en points.
+const PILL_MARGIN: f32 = 16.0;
+const PILL_BOTTOM: f32 = 64.0;
+
+/// Place demandée pour la fenêtre en mode pastille : changée, la fenêtre bouge.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct PillPlace {
+    /// Coin haut gauche, en pixels physiques.
+    pos: (i32, i32),
+    size: egui::Vec2,
+    ppp: f32,
+}
+
+/// Coin haut gauche (pixels physiques) d'une vue de `size` pixels : à la place choisie par
+/// l'utilisateur (`anchor`, coin haut droit : l'en-tête ne bouge pas quand la vue se replie),
+/// ramenée dans l'écran où elle se trouve ; sinon dans `corner` de l'écran principal.
+fn pill_origin(displays: &[Rect], anchor: Option<(i32, i32)>, corner: Corner, size: (i32, i32), margin: i32, bottom: i32) -> (i32, i32) {
+    let primary = displays.first().copied().unwrap_or(Rect { x: 0, y: 0, width: 1280, height: 800 });
+    let (w, h) = size;
+    let within = |x: i32, y: i32, s: Rect| {
+        let (max_x, max_y) = (s.x + s.width - w, s.y + s.height - h);
+        (x.min(max_x).max(s.x), y.min(max_y).max(s.y))
+    };
+    if let Some((right, top)) = anchor {
+        // Écran sous le milieu de l'en-tête ; débranché depuis : retour au coin.
+        if let Some(s) = displays.iter().find(|s| s.contains(right - w / 2, top + 8)) {
+            return within(right - w, top, *s);
+        }
+    }
+    let (left, right) = (primary.x + margin, primary.x + primary.width - w - margin);
+    let (up, down) = (primary.y + margin, primary.y + primary.height - h - bottom);
+    match corner {
+        Corner::TopRight => (right, up),
+        Corner::TopLeft => (left, up),
+        Corner::BottomRight => (right, down),
+        Corner::BottomLeft => (left, down),
+    }
+}
+
 pub struct HectorApp {
     orch: Orchestration,
     /// Écran affiché et instant de son arrivée (temps d'egui).
@@ -128,7 +172,11 @@ pub struct HectorApp {
     /// Visionneuse d'images et de vidéos, par-dessus l'écran courant.
     viewer: Viewer,
     pill_saved: Option<PillSaved>,
-    pill_corner: Option<Corner>,
+    pill_place: Option<PillPlace>,
+    /// Glissement de la vue : écart entre le pointeur et son coin haut gauche (pixels physiques).
+    pill_grab: Option<(i32, i32)>,
+    /// Discussion de la session qui pilote, suivie pendant le mode pastille.
+    mini: Option<MiniSession>,
     started: Instant,
     last_flush: Instant,
     panics: u32,
@@ -162,7 +210,9 @@ impl HectorApp {
             computer: None,
             viewer: Viewer::default(),
             pill_saved: None,
-            pill_corner: None,
+            pill_place: None,
+            pill_grab: None,
+            mini: None,
             started: Instant::now(),
             last_flush: Instant::now(),
             panics: 0,
@@ -434,6 +484,20 @@ impl eframe::App for HectorApp {
         BG.to_normalized_gamma_f32()
     }
 
+    /// Fenêtre réduite dans la barre des tâches : egui ne dessine plus rien, mais les requêtes du
+    /// serveur continuent d'arriver. Dès que le modèle pilote, la petite vue réapparaît.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if ctx.input(|i| i.viewport().minimized) != Some(true) {
+            return;
+        }
+        if let Some(computer) = self.computer.as_mut() {
+            computer.poll();
+            if computer.pill().is_some() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            }
+        }
+    }
+
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         // Jetons de couleur alignés sur le thème d'egui (Windows a pu basculer en mode
         // « Système ») : toute l'image est dessinée dans un seul thème.
@@ -510,57 +574,114 @@ impl HectorApp {
                 if saved.maximized {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
                 }
-                self.pill_corner = None;
+                self.pill_place = None;
+                self.pill_grab = None;
+                self.mini = None;
             }
             return false;
         };
-        let ppp = ctx.input(|i| i.viewport().native_pixels_per_point).unwrap_or(1.0).max(0.5);
+        let ppp = ctx.pixels_per_point().max(0.5);
+        let native = hector_core::computer::get();
         if self.pill_saved.is_none() {
             let (pos, size, maximized) = ctx.input(|i| {
                 let v = i.viewport();
                 (v.outer_rect.map(|r| r.min), v.inner_rect.map(|r| r.size()), v.maximized.unwrap_or(false))
             });
-            self.pill_saved = Some(PillSaved { pos, size, maximized });
+            // Fenêtre tout juste sortie de la barre des tâches : taille inconnue, reprise des
+            // préférences (sans elle, la fenêtre resterait petite à la fin du pilotage).
+            let size = size.or_else(|| {
+                let kept = self.shared.as_ref()?.prefs.get("window")?.clone();
+                Some(vec2(kept.get(0)?.as_f64()? as f32, kept.get(1)?.as_f64()? as f32))
+            });
+            self.pill_saved = Some(PillSaved { pos, size: size.or(Some(vec2(1200.0, 800.0))), maximized });
             if maximized {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(false));
             }
             ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(false));
             ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
-            // La taille minimale de la fenêtre empêcherait la réduction.
-            ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(hector_computer::PILL_SIZE));
-            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(hector_computer::PILL_SIZE));
         }
-        if self.pill_corner != Some(pill.corner) {
-            // Écran principal (pixels physiques) → points ; marge de 16 points, barre des tâches en bas.
-            let screen = hector_core::computer::get().and_then(|c| c.displays().into_iter().next()).map(|d| d.rect);
-            let (w, h) = screen.map(|r| (r.width as f32 / ppp, r.height as f32 / ppp)).unwrap_or((1280.0, 800.0));
-            let (sx, sy) = screen.map(|r| (r.x as f32 / ppp, r.y as f32 / ppp)).unwrap_or((0.0, 0.0));
-            let size = hector_computer::PILL_SIZE;
-            let (x, y) = match pill.corner {
-                Corner::TopRight => (w - size.x - 16.0, 16.0),
-                Corner::TopLeft => (16.0, 16.0),
-                Corner::BottomRight => (w - size.x - 16.0, h - size.y - 64.0),
-                Corner::BottomLeft => (16.0, h - size.y - 64.0),
-            };
-            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(sx + x, sy + y)));
-            self.pill_corner = Some(pill.corner);
+
+        // Taille et place : la discussion, sauf si l'utilisateur l'a repliée (ou si Windows ne
+        // sait pas la cacher aux captures).
+        let prefs = self.shared.as_ref().map(|s| &s.prefs);
+        let panel = pill.private && prefs.and_then(|p| p.str(PILL_VIEW_PREF)) != Some("bar");
+        let size = if panel { hector_computer::PANEL_SIZE } else { hector_computer::PILL_SIZE };
+        let px = |v: f32| (v * ppp).round() as i32;
+        let held = ctx.input(|i| i.pointer.any_down());
+        let pointer = native.and_then(|c| c.pointer());
+        let pos = match (self.pill_grab, pointer) {
+            // Tirée par l'en-tête : elle suit le pointeur, sans la boucle de déplacement de
+            // Windows (qui lui donnerait le premier plan).
+            (Some((dx, dy)), Some((x, y))) if held => (x - dx, y - dy),
+            _ => {
+                let displays: Vec<Rect> = native.map(|c| c.displays().iter().map(|d| d.rect).collect()).unwrap_or_default();
+                // Sans la souris traversante, un clic du modèle la fait changer de coin : la place
+                // choisie ne tient pas.
+                let anchor = prefs.filter(|_| native.is_some_and(|c| c.click_through())).and_then(|p| p.get(PILL_ANCHOR_PREF)).and_then(|v| {
+                    let n = |i: usize| v.get(i).and_then(serde_json::Value::as_i64).map(|n| n as i32);
+                    Some((n(0)?, n(1)?))
+                });
+                pill_origin(&displays, anchor, pill.corner, (px(size.x), px(size.y)), px(PILL_MARGIN), px(PILL_BOTTOM))
+            }
+        };
+        let place = PillPlace { pos, size, ppp };
+        if self.pill_place != Some(place) {
+            if self.pill_place.map(|p| (p.size, p.ppp)) != Some((size, ppp)) {
+                // La taille minimale de la fenêtre empêcherait la réduction.
+                ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(hector_computer::PILL_SIZE));
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
+            }
+            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(pos.0 as f32 / ppp, pos.1 as f32 / ppp)));
+            self.pill_place = Some(place);
         }
-        // Place de la pastille pour le serveur (évitement des clics), en pixels physiques.
-        let rect = ctx.input(|i| i.viewport().outer_rect).map(|r| hector_core::computer::Rect {
-            x: (r.min.x * ppp).round() as i32,
-            y: (r.min.y * ppp).round() as i32,
-            width: (r.width() * ppp).round() as i32,
-            height: (r.height() * ppp).round() as i32,
-        });
-        let mut action = None;
-        egui::CentralPanel::no_frame().frame(Frame::new().fill(*BG)).show(ui, |ui| {
-            action = hector_computer::pill_ui(ui, &pill);
-        });
+
+        // Discussion de la session qui pilote (suivie aussi repliée : dépliée, elle est à jour).
+        if self.mini.as_ref().is_none_or(|m| m.session() != pill.session) {
+            self.mini = self.shared.as_ref().map(|s| MiniSession::open(s.api.clone(), &ctx, &pill.session));
+        }
+        if let Some(m) = self.mini.as_mut() {
+            m.poll();
+        }
+
+        let mini = &mut self.mini;
+        let out = egui::CentralPanel::no_frame()
+            .show(ui, |ui| {
+                hector_computer::pill_ui(ui, &pill, panel, |ui| {
+                    if let Some(m) = mini.as_mut() {
+                        m.ui(ui);
+                    }
+                })
+            })
+            .inner;
+
+        // Place de la pastille pour le serveur et pour la souris, en pixels physiques ; pas avant
+        // que la fenêtre soit réduite (le serveur attend cette place pour agir).
+        let outer = ctx.input(|i| i.viewport().outer_rect);
+        let reduced = outer.is_some_and(|r| r.width() <= size.x + 24.0 && r.height() <= size.y + 24.0);
+        let rect = outer.filter(|_| reduced).map(|r| Rect { x: px(r.min.x), y: px(r.min.y), width: px(r.width()), height: px(r.height()) });
+
+        if out.grip.drag_started() {
+            self.pill_grab = pointer.zip(rect).map(|((x, y), r)| (x - r.x, y - r.y));
+        } else if !held {
+            if let (Some(_), Some(r), Some(s)) = (self.pill_grab.take(), rect, self.shared.as_mut()) {
+                s.prefs.set(PILL_ANCHOR_PREF, serde_json::json!([r.x + r.width, r.y]));
+            }
+        }
         if let Some(computer) = self.computer.as_mut() {
-            computer.set_pill_rect(rect);
-            match action {
+            computer.set_pill_rect(rect, held);
+            match out.action {
                 Some(PillAction::Stop) => computer.stop(),
-                Some(PillAction::Expand) => computer.expand(),
+                Some(PillAction::Expand) => {
+                    computer.expand();
+                    // La vue n'a jamais le premier plan : la fenêtre le prend quand on y revient.
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
+                Some(PillAction::Panel(open)) => {
+                    if let Some(s) = self.shared.as_mut() {
+                        s.prefs.set(PILL_VIEW_PREF, if open { "panel" } else { "bar" });
+                    }
+                    ctx.request_repaint();
+                }
                 None => {}
             }
         }

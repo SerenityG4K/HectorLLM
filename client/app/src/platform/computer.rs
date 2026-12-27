@@ -6,9 +6,12 @@
 
 use std::time::{Duration, Instant};
 
-use hector_core::computer::{App, Computer, Display, Element, ElementAction, Node, Rect, Step, Window};
+use hector_core::computer::{App, Computer, Display, Element, ElementAction, Node, Overlay, Rect, Step, Window};
+use parking_lot::Mutex;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
-use windows_sys::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
+use windows_sys::Win32::Graphics::Dwm::{
+    DWMWA_EXTENDED_FRAME_BOUNDS, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DEFAULT, DWMWCP_ROUND, DwmGetWindowAttribute, DwmSetWindowAttribute,
+};
 use windows_sys::Win32::Graphics::Gdi::{
     BitBlt, CAPTUREBLT, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, EnumDisplayMonitors, GetDC,
     GetMonitorInfoW, HDC, HMONITOR, MONITORINFO, ReleaseDC, SRCCOPY, SelectObject,
@@ -19,9 +22,10 @@ use windows_sys::Win32::UI::HiDpi::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, EnumChildWindows, EnumWindows, GA_ROOT, GA_ROOTOWNER, GW_OWNER, GWL_EXSTYLE, GetAncestor, GetForegroundWindow,
-    GetWindow, GetWindowDisplayAffinity, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsHungAppWindow, IsIconic,
-    IsWindow, IsWindowVisible, MONITORINFOF_PRIMARY, SW_RESTORE, SetForegroundWindow, SetWindowDisplayAffinity, ShowWindow,
-    WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WindowFromPoint,
+    GetLayeredWindowAttributes, GetShellWindow, GetWindow, GetWindowDisplayAffinity, GetWindowLongPtrW, GetWindowRect,
+    GetWindowThreadProcessId, IsHungAppWindow, IsIconic, IsWindow, IsWindowVisible, LWA_ALPHA, MONITORINFOF_PRIMARY, SW_RESTORE,
+    SetForegroundWindow, SetLayeredWindowAttributes, SetWindowDisplayAffinity, SetWindowLongPtrW, ShowWindow, WDA_EXCLUDEFROMCAPTURE,
+    WDA_NONE, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WindowFromPoint,
 };
 
 use super::desktop::{SKIPPED_CLASSES, class_name, cloaked, collect, process_path, read_bits, title};
@@ -29,6 +33,16 @@ use super::{apps, clipboard, hook, input, uia};
 
 /// Côté maximal d'une capture (pixels physiques).
 const MAX_CAPTURE_SIDE: i32 = 16384;
+
+/// Styles de la fenêtre d'Hector pendant le pilotage (contrat §4) : `LAYERED` + `TRANSPARENT`,
+/// la souris la traverse jusqu'aux fenêtres des autres applis ; `NOACTIVATE`, un clic dessus
+/// ne prend pas le premier plan.
+const OVERLAY_STYLES: u32 = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE;
+/// Opacité (sur 255) quand le modèle vient d'agir dessous.
+const FADED_ALPHA: u8 = 110;
+/// Attente du premier plan vérifié par le serveur avant d'envoyer des touches : la fenêtre
+/// d'Hector, qui change de style en se réduisant, peut le prendre un instant.
+const FRONT_WAIT: Duration = Duration::from_millis(600);
 
 /// Contexte DPI du fil le temps d'un appel : « par écran v2 », pour que toutes les API de
 /// coordonnées (curseur, fenêtres, écrans, GDI) parlent en pixels physiques. Le contexte
@@ -329,8 +343,11 @@ fn window_at(x: i32, y: i32) -> Option<Window> {
     .and_then(window_info)
 }
 
-fn set_capture_excluded(excluded: bool) {
+/// Rend les fenêtres visibles de ce processus invisibles aux captures (ou visibles) ; rend
+/// celles qui viennent d'être exclues.
+fn set_capture_excluded(excluded: bool) -> Vec<u64> {
     let own = std::process::id();
+    let mut done = Vec::new();
     for hwnd in top_level_windows() {
         if pid_of(hwnd) != own {
             continue;
@@ -341,8 +358,94 @@ fn set_capture_excluded(excluded: bool) {
                 SetWindowDisplayAffinity(hwnd, WDA_NONE);
             } else if IsWindowVisible(hwnd) != 0 {
                 SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+                done.push(hwnd as usize as u64);
             }
         }
+    }
+    done
+}
+
+/// Styles étendus voulus pour `overlay`, d'après les styles actuels.
+fn overlay_styles(ex: u32, overlay: Overlay) -> u32 {
+    match overlay {
+        Overlay::Off => ex & !OVERLAY_STYLES,
+        Overlay::Solid => (ex & !WS_EX_TRANSPARENT) | WS_EX_LAYERED | WS_EX_NOACTIVATE,
+        Overlay::Through | Overlay::Faded => ex | OVERLAY_STYLES,
+    }
+}
+
+/// Applique `overlay` à une fenêtre d'Hector. winit réécrit les styles étendus à chaque
+/// changement de décoration ou de niveau : on compare à l'état réel, jamais à un souvenir.
+fn set_overlay(hwnd: HWND, overlay: Overlay) {
+    // SAFETY : fenêtre de ce processus (vérifiée par l'appelant) ; lectures et écritures de
+    // styles et d'attributs, dans des variables locales dont la taille est passée.
+    unsafe {
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        let want = overlay_styles(ex, overlay);
+        if want != ex {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, want as isize);
+            if (want ^ ex) & WS_EX_LAYERED != 0 {
+                // Sans décorations, Windows 11 n'arrondit pas la fenêtre de lui-même.
+                let corner = if overlay == Overlay::Off { DWMWCP_DEFAULT } else { DWMWCP_ROUND };
+                DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE as u32, &corner as *const i32 as *const _, std::mem::size_of::<i32>() as u32);
+            }
+        }
+        if overlay != Overlay::Off {
+            // Une fenêtre en couches n'est affichée qu'une fois son opacité donnée.
+            let alpha = if overlay == Overlay::Faded { FADED_ALPHA } else { 255 };
+            let (mut key, mut now, mut flags) = (0u32, 0u8, 0u32);
+            let known = GetLayeredWindowAttributes(hwnd, &mut key, &mut now, &mut flags) != 0 && flags & LWA_ALPHA != 0;
+            if !known || now != alpha {
+                SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA);
+            }
+        }
+    }
+}
+
+/// Fenêtre au premier plan, remontée à celle qui la possède (dialogue → fenêtre de l'appli).
+fn front() -> HWND {
+    // SAFETY : appels sans pointeur ; handle rendu par GetForegroundWindow.
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg.is_null() {
+            return fg;
+        }
+        let root = GetAncestor(fg, GA_ROOTOWNER);
+        if root.is_null() { fg } else { root }
+    }
+}
+
+/// Rend le premier plan à la fenêtre juste en dessous quand Hector l'a (au bureau s'il n'y en a
+/// pas) : Windows l'accorde toujours au processus qui le détient.
+fn yield_foreground() {
+    let own = std::process::id();
+    let fg = front();
+    if fg.is_null() || pid_of(fg) != own {
+        return;
+    }
+    let next = top_level_windows().into_iter().find(|&h| {
+        // SAFETY : handle fourni par EnumWindows.
+        listed(h, own) && unsafe { IsIconic(h) } == 0
+    });
+    // SAFETY : appels sans pointeur.
+    unsafe { SetForegroundWindow(next.unwrap_or_else(|| GetShellWindow())) };
+}
+
+/// Attend que la fenêtre vérifiée par le serveur soit au premier plan (Hector le lui rend au
+/// besoin) ; sinon rien n'est tapé.
+fn wait_front(expect: u64) -> Result<(), String> {
+    let until = Instant::now() + FRONT_WAIT;
+    loop {
+        let fg = front();
+        if fg as usize as u64 == expect {
+            return Ok(());
+        }
+        if Instant::now() > until {
+            let now = window_info(fg).map(|w| format!("\"{}\" ({})", w.title, w.exe)).unwrap_or_else(|| "no window".into());
+            return Err(format!("The window in front changed before the keys were sent (now {now}): nothing was typed. Look at the screen, then bring the right window to the front."));
+        }
+        yield_foreground();
+        std::thread::sleep(Duration::from_millis(20));
     }
 }
 
@@ -351,11 +454,20 @@ fn set_capture_excluded(excluded: bool) {
 pub struct WinComputer {
     uia: uia::Uia,
     apps: apps::Apps,
+    /// Fenêtres d'Hector exclues des captures (celles de la vue pendant le pilotage).
+    overlay: Mutex<Vec<u64>>,
 }
 
 impl WinComputer {
     pub fn new() -> WinComputer {
-        WinComputer { uia: uia::Uia::new(), apps: apps::Apps::new() }
+        WinComputer { uia: uia::Uia::new(), apps: apps::Apps::new(), overlay: Mutex::new(Vec::new()) }
+    }
+
+    /// Fenêtres de la vue encore ouvertes.
+    fn overlay_windows(&self) -> Vec<HWND> {
+        let list = self.overlay.lock().clone();
+        let own = std::process::id();
+        list.into_iter().map(hwnd_of).filter(|&h| is_window(h) && pid_of(h) == own).collect()
     }
 }
 
@@ -378,14 +490,12 @@ impl Computer for WinComputer {
 
     fn foreground(&self) -> Option<Window> {
         let _dpi = DpiScope::physical();
-        // SAFETY : appels sans pointeur.
-        let fg = unsafe { GetForegroundWindow() };
-        if fg.is_null() {
-            return None;
+        // Pendant le pilotage, Hector n'est jamais l'appli visée : il rend le premier plan.
+        if pid_of(front()) == std::process::id() && !self.overlay_windows().is_empty() {
+            yield_foreground();
+            std::thread::sleep(Duration::from_millis(60));
         }
-        // SAFETY : handle rendu par GetForegroundWindow.
-        let root = unsafe { GetAncestor(fg, GA_ROOTOWNER) };
-        window_info(if root.is_null() { fg } else { root })
+        window_info(front())
     }
 
     fn window_at(&self, x: i32, y: i32) -> Option<Window> {
@@ -399,8 +509,11 @@ impl Computer for WinComputer {
         top_level_windows().into_iter().filter(|&h| listed(h, own)).filter_map(window_info).collect()
     }
 
-    fn input(&self, steps: &[Step]) -> Result<(i32, i32), String> {
+    fn input(&self, steps: &[Step], expect: Option<u64>) -> Result<(i32, i32), String> {
         let _dpi = DpiScope::physical();
+        if let Some(id) = expect {
+            wait_front(id)?;
+        }
         input::run(steps)
     }
 
@@ -433,7 +546,37 @@ impl Computer for WinComputer {
     }
 
     fn set_capture_excluded(&self, excluded: bool) {
-        set_capture_excluded(excluded);
+        *self.overlay.lock() = set_capture_excluded(excluded);
+    }
+
+    fn capture_excluded(&self) -> bool {
+        let windows = self.overlay_windows();
+        !windows.is_empty()
+            && windows.into_iter().all(|h| {
+                let mut affinity = 0u32;
+                // SAFETY : écrit un DWORD local.
+                let read = unsafe { GetWindowDisplayAffinity(h, &mut affinity) } != 0;
+                read && affinity == WDA_EXCLUDEFROMCAPTURE
+            })
+    }
+
+    fn set_overlay(&self, overlay: Overlay) {
+        for h in self.overlay_windows() {
+            set_overlay(h, overlay);
+        }
+    }
+
+    fn click_through(&self) -> bool {
+        true
+    }
+
+    fn pointer(&self) -> Option<(i32, i32)> {
+        let _dpi = DpiScope::physical();
+        Some(input::cursor())
+    }
+
+    fn yield_foreground(&self) {
+        yield_foreground();
     }
 
     fn abort_input(&self) {
@@ -452,6 +595,61 @@ impl Computer for WinComputer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overlay_styles_come_and_go_without_touching_the_others() {
+        let plain = WS_EX_TOPMOST | 0x0004_0000;
+        let through = overlay_styles(plain, Overlay::Through);
+        assert_eq!(through, plain | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE);
+        assert_eq!(overlay_styles(plain, Overlay::Faded), through);
+        assert_eq!(overlay_styles(through, Overlay::Solid), plain | WS_EX_LAYERED | WS_EX_NOACTIVATE);
+        assert_eq!(overlay_styles(through, Overlay::Off), plain);
+    }
+
+    /// Vraies fenêtres, minuscules, hors écran, sans prise de premier plan ni entrée.
+    #[test]
+    fn a_layered_view_stays_hidden_from_captures_and_lets_the_mouse_through() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, SW_SHOWNOACTIVATE, WS_POPUP};
+        let _dpi = DpiScope::physical();
+        let class: Vec<u16> = "Button\0".encode_utf16().collect();
+        // SAFETY : fenêtres créées et détruites par ce fil, classe système, chaîne terminée.
+        let make = || unsafe {
+            let h = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, class.as_ptr(), std::ptr::null(), WS_POPUP, -3200, 60, 120, 60, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null());
+            assert!(!h.is_null());
+            ShowWindow(h, SW_SHOWNOACTIVATE);
+            h
+        };
+        // SAFETY : lit la fenêtre sous un point.
+        let under_point = || unsafe { WindowFromPoint(POINT { x: -3150, y: 90 }) };
+        // SAFETY : lit la fenêtre au premier plan.
+        let front = unsafe { GetForegroundWindow() };
+        let (below, view) = (make(), make());
+        assert_eq!(under_point(), view, "la dernière créée est au-dessus");
+
+        let c = WinComputer::new();
+        c.set_capture_excluded(true);
+        assert!(c.capture_excluded());
+        for (overlay, hit) in [(Overlay::Through, below), (Overlay::Solid, view), (Overlay::Faded, below), (Overlay::Solid, view)] {
+            set_overlay(view, overlay);
+            assert_eq!(under_point(), hit, "{overlay:?}");
+            assert!(c.capture_excluded(), "{overlay:?} : toujours cachée aux captures");
+            let (mut key, mut alpha, mut flags) = (0u32, 0u8, 0u32);
+            // SAFETY : écrit dans des variables locales.
+            assert_ne!(unsafe { GetLayeredWindowAttributes(view, &mut key, &mut alpha, &mut flags) }, 0);
+            assert_eq!(alpha, if overlay == Overlay::Faded { FADED_ALPHA } else { 255 });
+        }
+        set_overlay(view, Overlay::Off);
+        c.set_capture_excluded(false);
+        assert!(!c.capture_excluded());
+        // SAFETY : fenêtres de ce fil ; lecture des styles puis destruction.
+        unsafe {
+            assert_eq!(GetWindowLongPtrW(view, GWL_EXSTYLE) as u32 & (WS_EX_LAYERED | WS_EX_TRANSPARENT), 0);
+            DestroyWindow(view);
+            DestroyWindow(below);
+        }
+        // SAFETY : lit la fenêtre au premier plan.
+        assert!(unsafe { GetForegroundWindow() } != view && (front.is_null() || is_window(front)));
+    }
 
     #[test]
     fn displays_put_the_primary_first_then_left_to_right() {

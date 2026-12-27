@@ -57,10 +57,11 @@ impl<T: Send + 'static> Task<T> {
         self.value.take()
     }
 
-    /// Le travail tourne encore.
+    /// Un résultat peut encore venir, ou attend d'être pris : après un `take` vide, il a pu
+    /// arriver entre-temps, et abandonner la tâche le perdrait.
     pub fn is_pending(&mut self) -> bool {
         self.pump();
-        !self.closed
+        !self.closed || self.value.is_some()
     }
 }
 
@@ -125,5 +126,51 @@ impl<M: Send + 'static> Outbox<M> {
             .name("hector-stream".into())
             .spawn(move || f(out))
             .expect("création d'un fil de travail");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Un résultat qui arrive entre « est-il là ? » et « le travail tourne-t-il encore ? » était
+    /// jeté avec la tâche : l'écran qui l'attendait restait en chargement.
+    #[test]
+    fn a_result_arriving_while_polled_is_never_lost() {
+        let (jobs, work) = mpsc::channel::<Sender<u32>>();
+        let worker = std::thread::spawn(move || {
+            for (n, tx) in work.iter().enumerate() {
+                // Instant d'arrivée qui balaie toute la durée d'une interrogation.
+                for _ in 0..n % 200 {
+                    std::hint::spin_loop();
+                }
+                let _ = tx.send(n as u32);
+            }
+        });
+        for n in 0..20_000 {
+            let (tx, rx) = mpsc::channel();
+            let mut slot = Some(Task { rx, value: None, closed: false });
+            jobs.send(tx).unwrap();
+            let got = loop {
+                let v = poll(&mut slot);
+                if v.is_some() || slot.is_none() {
+                    break v;
+                }
+            };
+            assert_eq!(got, Some(n), "résultat perdu");
+        }
+        drop(jobs);
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn a_task_whose_thread_died_ends_without_a_result() {
+        let (tx, rx) = mpsc::channel::<u32>();
+        let mut slot = Some(Task { rx, value: None, closed: false });
+        assert_eq!(poll(&mut slot), None);
+        assert!(slot.is_some(), "le travail tourne encore");
+        drop(tx);
+        assert_eq!(poll(&mut slot), None);
+        assert!(slot.is_none());
     }
 }

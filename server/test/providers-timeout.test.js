@@ -138,3 +138,13 @@ test('serveur du modèle arrêté net pendant la réponse : erreur « dropped »
   assert.ok(stream.isConnectionDrop(Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' })))
   assert.equal(stream.isConnectionDrop(new Error('HTTP 400 Bad Request')), false)
 })
+
+test('un émoji coupé en deux ne rend pas la requête illisible pour le serveur du modèle', async () => {
+  const send = async (value) => (await stream.modelFetchInit({ method: 'POST', body: JSON.stringify(value) })).body
+  const cut = await send({ a: 'x😀'.slice(0, 2), b: '😀 \\ud83d', c: '😀'.slice(1) + '\n' })
+  assert.doesNotMatch(cut.replace(/\\\\/g, ''), /\\ud/)
+  assert.deepEqual(JSON.parse(cut), { a: 'x\ufffd', b: '😀 \\ud83d', c: '\ufffd\n' })
+  const whole = JSON.stringify({ a: 'é 😀 \\ "' })
+  assert.equal(await send({ a: 'é 😀 \\ "' }), whole)
+  assert.equal((await stream.modelFetchInit({ method: 'GET' })).body, undefined)
+})

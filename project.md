@@ -91,6 +91,9 @@ HectorLLM/
 │       │   ├── openai/          # API OpenAI (Chat Completions)
 │       │   ├── anthropic/       # API Anthropic (SDK officiel)
 │       │   └── gemini/          # API Gemini (generateContent natif)
+│       ├── speech/              # reconnaissance vocale locale (whisper.cpp), voir §22
+│       ├── media/               # audio et vidéo pour Read : extraction, instants, cache
+│       ├── tools/code.js        # run_code du Chat ; sandbox/ : son bac à sable (§13)
 │       └── code/                # ===== HECTOR CODE (§14) =====
 │           ├── engine.js        # boucle d'agent : tours, outils, permissions, événements
 │           ├── runtime.js       # tours détachés, tampon de rejeu SSE, demandes interactives
@@ -115,7 +118,7 @@ HectorLLM/
 │           ├── lsp/             # client de serveurs de langage (outil LSP)
 │           ├── terminal/        # terminal intégré : shells (node-pty), émulateur du serveur, intégration shell
 │           ├── computer/        # contrôle de l'ordinateur : protocole hôte, accès par appli, coordonnées, pastille
-│           ├── tools/           # outils (files, search, shell, web, meta, tracking, monitor, schedule, skill, worktree, lsp, mcp, notify, workflow, repl, browser, preview, terminal, computer)
+│           ├── tools/           # outils (files, search, shell, web, meta, tracking, monitor, schedule, skill, worktree, lsp, mcp, notify, workflow, repl, browser, preview, terminal, computer, sessions)
 │           └── claudeCode/      # moteur « Claude Code · abonnement » (§16)
 │
 └── client/                      # ===== CLIENT NATIF (Rust + egui, §17) =====
@@ -507,6 +510,11 @@ Formats de flux :
 - Tout le trafic LLM est côté **serveur** ; le client ne parle qu'au serveur local
   (127.0.0.1), sans en-tête `Origin`.
 - **Markdown sans HTML brut** : le HTML d'une réponse est affiché comme du texte.
+- **Code du modèle (`run_code`, Chat)** : exécuté dans un processus Node à part, sans aucun droit
+  (`--permission`), environnement vide, réseau et modules fermés, mémoire et durée bornées. Il ne
+  voit que les fichiers de la discussion, et son résultat est une donnée (§13, « Exécution de code »).
+- **Micro** : ouvert seulement pendant une dictée. La voix et le texte restent sur la machine du
+  serveur et n'entrent dans aucun journal (§22).
 - Liens externes ouverts dans le navigateur système ; aucune image distante d'une
   réponse ni tuile de carte n'est chargée.
 - Le serveur lancé par le client vit dans un job Windows `KILL_ON_JOB_CLOSE` : il ne
@@ -659,9 +667,55 @@ page, elle charge les autres (sauf JavaScript) par `discoverTools`.
   réécrit pour le Chat. Une capture arrive comme image (`imageData`).
 - **Ce que reçoit l'interface :** la forme `display` de Code par `ctx.update({ browser })`,
   miniature de capture comprise, sans chemin du serveur.
+- **Renvoi depuis `web_fetch`** (26 déc. 2026) : `web_fetch` n'exécute pas JavaScript. Une page
+  HTML vide (erreur) ou de moins de 400 caractères (`next`) donne l'appel `browser_navigate` à
+  faire, comme `WebFetch` dans Code. Seulement si l'outil est appelable dans ce tour
+  (`ctx.canUse`, fourni par `run.js`) : ni réglage coupé, ni recherche approfondie, ni tâche
+  planifiée (personne pour donner l'accord).
 
 Tests : `test/chat-browser.test.js`, avec un tour complet de `runChat` sur un vrai Edge sans
 fenêtre (sauté s'il est absent).
+
+### Exécution de code (`utils/tools/code.js`, `utils/tools/sandbox/`, 27 déc. 2026)
+
+`run_code { code }` exécute du JavaScript pour que le modèle calcule au lieu de deviner, trie un
+CSV joint ou convertisse des données. Réglage `tools.codeExecution` (actif par défaut), outil
+chargé d'office, sans demande d'accord : rien ne sort du bac à sable. Chat seulement : Hector Code
+a déjà Bash et REPL.
+
+- **Ce qui revient :** sorties de console (10 000 caractères), valeur de la dernière expression
+  (4 000), durée, fichiers. `await` et `return` sont permis au premier niveau. `source.js`
+  réécrit la dernière expression en `return`, seulement si V8 compile le résultat. Une erreur
+  donne la ligne, ce qui était imprimé et une suite (`Next:`). Du Python est reconnu : l'erreur
+  donne l'équivalent JavaScript de ce qu'il utilise.
+- **Aides** (`context.js`) : `files["nom.csv"]` (texte, extrait pour un PDF ou un classeur, ou
+  `.bytes`), `parseCSV`, `toCSV`, `sum`, `mean`, `median`, `stdev`, `round`, `save(nom, contenu)`
+  (dans `outputs/`, sans écraser, par `saveArtifact`). Les statistiques refusent une valeur qui
+  n'est pas un nombre au lieu de rendre NaN. Les minuteries n'attendent pas vraiment.
+- **Fichiers :** ceux de l'espace de la discussion, jamais ailleurs (25 Mo en tout). Si « Fichiers
+  du chat » est coupé, seulement les pièces jointes, et `save` est refusé.
+- **Barrières**, indépendantes : (1) un contexte vm neuf, sans objet de Node, sans eval ;
+  (2) `lockdown` (`child.js`), avant le code : réseau fermé sur les prototypes des poignées
+  natives (TCP, tubes, UDP, DNS), que `--permission` laisse ouvert, modules et `process` vidés,
+  objets du langage figés ; (3) `--permission` sans aucun droit (disque, processus, threads) ;
+  (4) un processus par appel, environnement vidé, 20 s, 512 Mo de tas, deux à la fois.
+  Les octets des tableaux typés vivent hors du tas : `context.js` les compte (1 Go en tout).
+- **Processus :** priorité normale (plus basse, un processeur occupé transforme `1 + 1` en
+  dépassement de délai) et temps universel (`TZ=UTC`), pour qu'un jour reste un jour. Son bilan
+  est une ligne JSON bornée à 512 Ko, suivie des octets de chaque fichier créé : le serveur
+  n'analyse que cette ligne. Les objets `Intl`, les textes donnés à `Intl.Segmenter` et les
+  tableaux typés comptent dans 1 Go hors du tas.
+- **Adresses** (`utils/tools/urlTrust.js`) : `web_fetch` n'ouvre qu'une adresse donnée par
+  l'utilisateur ou montrée par une source extérieure, jamais une adresse que le modèle vient
+  d'écrire (une page piégée lui ferait glisser des données dedans). Un tour retient les adresses
+  de ses arguments et les fichiers qu'il a écrits : les relire (`view`, `run_code`, résultat
+  long rangé dans `tool-results/`) ne les rend pas « vues ». Celles d'une pièce jointe, si.
+  `.extracted/` (texte extrait des pièces jointes) ne s'écrit pas.
+- **Interface :** un échec arrive en morceaux par `ctx.update({ run })`.
+
+Tests : `test/chat-code.test.js` (une évasion par test, contre un vrai serveur HTTP local et le
+disque, avec un témoin qui aboutit sans les barrières) et `client/app/tests/ui_run_code.rs`.
+Toute modification du bac à sable doit les garder verts.
 
 ### Persistance et endpoints
 
@@ -768,6 +822,8 @@ lien vers OpenStreetMap, sans tuile distante. Le widget HTML s'ouvre dans le
 navigateur comme fichier local, avec une CSP interdisant réseau, formulaires et
 navigation. Seules les images servies par le serveur local sont chargées. Les origines web distantes sont
 refusées par Express ; le serveur doit rester lié à l’interface de boucle locale.
+`tools/run_code.rs` dessine un appel de `run_code` : code replié, sortie, résultat, durée, échec en
+français.
 
 ### Vérification
 
@@ -884,6 +940,20 @@ tests de bout en bout simulent donc un modèle à 64k.
   le shell, en formulant ses propres commandes) ; un appel par l'ancien nom reçoit la
   commande shell équivalente (`tools/index.js`, `removedToolHint`). `MultiEdit` est un
   alias d'`Edit` ;
+- audio et vidéo dans `Read` (27 déc. 2026, `utils/media/`, contrat `docs/contrat-voix.md` §3) :
+  durée, dimensions, paroles horodatées (`[mm:ss]`, par `utils/speech`) et, pour une vidéo,
+  images réparties (même budget que les PDF, `pdf.imageBudget`, deux par seconde au plus).
+  `time` (« 1:00-3:30 », « 12:30- », « 0:45 ») lit un extrait ; 30 minutes au plus par appel, et
+  le résultat donne le `time` pour continuer. Le décodage se fait dans un programme à part, à
+  basse priorité : `HectorLLM.exe --media-extract` (chemin dans `HECTOR_CLIENT_EXE`), sinon le
+  `ffmpeg` du PATH, aussi utilisé pour ce que Windows ne sait pas lire. ffmpeg ne peut ouvrir ni
+  le réseau ni une liste de lecture (`-protocol_whitelist`, `-format_whitelist`), et un fichier
+  qui commence par du texte n'atteint aucun décodeur. Une lecture à la fois ; un arrêt du tour
+  tue le programme, et le dossier de travail (`hector-media-*`) est toujours effacé. Les
+  transcriptions sont gardées dans `<données>/speech/cache/` (clé : chemin, taille, date,
+  modèle, langue ; 200 fichiers au plus) : relire le même passage ne refait pas le calcul. Sans
+  reconnaissance vocale, la durée et les images arrivent quand même. Tests :
+  `test/code-media.test.js` ;
 - commandes : `Bash`, `PowerShell`, `Monitor` (chaque ligne de sortie → événement),
   `TaskOutput` / `TaskStop` (ex-`BashOutput` / `KillShell`, toutes tâches de fond). Les
   commandes et le terminal reçoivent `WSL_UTF8=1`, et une sortie en UTF-16LE (wsl.exe, wmic…)
@@ -903,6 +973,15 @@ tests de bout en bout simulent donc un modèle à 64k.
   `CronCreate` / `CronDelete` / `CronList` / `ScheduleWakeup`, `PushNotification`,
   `SendUserFile`, `ReportFindings` (`/review`), `REPL` (« Code Mode », réglage
   `code.codeMode`, désactivé par défaut) ;
+- `SessionSearch` (`tools/sessions.js`, différé, lecture seule) : retrouve le travail
+  d'anciennes sessions Code. `{ query }` cherche des mots (sans accents ni majuscules) dans les
+  titres, les demandes, les réponses et les résumés de compaction ; `{ session }` lit une
+  session par parties (`offset`, `limit`), avec les actions de chaque tour sans leurs sorties et
+  les fichiers modifiés ; sans argument, les sessions récentes. Projet de la session par défaut,
+  `project: "all"` pour tous. Jamais les tables du Chat, ni la session en cours. Pas d'index :
+  lecture directe de `code_messages`, sans les colonnes lourdes (blocs, journal, images), bornée
+  à 3 s et coupée en tranches de 20 ms ; 280 à 570 ms sur une base d'essai de 500 sessions et
+  499 Mo ;
 - MCP : `mcp__<serveur>__<outil>`, `ListMcpResourcesTool`, `ReadMcpResourceTool`
   (serveurs de `code.mcpServers` et du `.mcp.json` du projet après approbation) ;
   `McpConfig` (`tools/mcpConfig.js`, différé) : le modèle liste, ajoute, modifie, retire,
@@ -1064,8 +1143,13 @@ machine (crate `client/computer`, natif dans `client/app/src/platform/`).
   (UI Automation) se cliquent par leur point, ou s'actionnent (`set_value`).
 - **Pastille** : à la première action d'un tour, le serveur demande le mode pastille (la
   fenêtre se réduit en pastille toujours au premier plan, exclue des captures par
-  `WDA_EXCLUDEFROMCAPTURE`) et le libellé de l'action ; un clic qui la viserait la fait
-  changer de coin d'abord. « Arrêter » ou Échap (touche physique, crochet clavier qui ignore
+  `WDA_EXCLUDEFROMCAPTURE`) et le libellé de l'action. Sous cette ligne, une **petite vue de
+  la discussion** de la session qui pilote (en direct, lecture seule, repliable, déplaçable) :
+  pour l'utilisateur seul, absente des captures du modèle, et sa souris la traverse
+  (`host/state.passthrough` ; sans lui, un clic qui viserait la pastille la fait d'abord
+  changer de coin). La pastille est posée avant de lire la fenêtre au premier plan, et une
+  frappe porte la fenêtre vérifiée (`input.expect`) : si une autre est passée devant, rien
+  n'est tapé. « Arrêter » ou Échap (touche physique, crochet clavier qui ignore
   les touches injectées) → `host/stop` → `runtime.interrupt`. Fin du tour, ou demande à
   l'utilisateur de la session (permission, question, plan : `runtime.onEvent`) → pastille
   retirée, la carte est dans la fenêtre ; l'action suivante la remet.
@@ -1109,6 +1193,11 @@ le garantit, pas la bonne volonté du modèle :
 - **aucun travail programmé** : `CronCreate` et `ScheduleWakeup` sont refusés dans ses
   tours — le tour qu'ils déclencheraient (genre `scheduled`) ne serait plus celui d'un
   orchestrateur et retrouverait toutes les permissions ;
+- **sessions passées du projet seulement** : dans ses tours, `SessionSearch` refuse `project:
+  "all"` et répond pour une session d'un autre projet comme pour une session inexistante. Un
+  travail autonome (notification, tâche planifiée, agent en arrière-plan) n'annonce plus d'où
+  vient sa demande : la même limite vaut dès qu'un orchestrateur a écrit dans la session
+  (`restricted`, `tools/sessions.js`) ;
 - **mode plafonné au mode Auto** : `makeEnv` ramène `bypassPermissions` à `acceptEdits`
   quand le tour vient d'un orchestrateur ; le MCP ne propose pas `bypassPermissions` et
   crée ses sessions en `acceptEdits` ;
@@ -1205,11 +1294,11 @@ procédure de vérification : **`client/AGENTS.md`**.
 |---|---|
 | `core` | Client HTTP/1.1 maison (lecture par tranches de 100 ms : « Arrêter » coupe un flux tout de suite, même silencieux), SSE, tâches de fond, état partagé, préférences locales, thème Parchment, polices Windows (Segoe UI, Cascadia), icônes Lucide (SVG), widgets, Markdown, coloration, fournisseurs |
 | `chat` | Mode Chat : barre latérale, fil, raisonnement chronométré, widgets, saisie avec images, mémoire automatique |
-| `settings` | Réglages (fournisseurs, confidentialité · mémoire, outils, Hector Code) et assistant de premier démarrage |
+| `settings` | Réglages (fournisseurs, confidentialité · mémoire, outils, voix, Hector Code) et assistant de premier démarrage |
 | `code-model` | Hector Code sans dessin : `CodeStore`, API `/api/code`, abonnement SSE avec reprise, réducteur des événements, formats |
 | `code-transcript` | Transcription Hector Code (blocs d'outils, diffs) et cartes de demande (permission, question, plan) |
 | `code` | Espace de travail Hector Code (sessions, en-tête, saisie « / » « @ » « ! » « # », nouvelle session, rewind…) |
-| `app` | Binaire `HectorLLM.exe` : lancement du serveur (`backend.rs`), coquille (`shell.rs`), appels Windows (`platform/`, seul code `unsafe` : job, fenêtres et captures, contrôle de l'ordinateur) |
+| `app` | Binaire `HectorLLM.exe` : lancement du serveur (`backend.rs`), coquille (`shell.rs`), appels Windows (`platform/`, seul code `unsafe` : job, fenêtres et captures, contrôle de l'ordinateur, micro, extraction audio et vidéo) |
 
 - **Serveur** : si `127.0.0.1:3001` (ou `HECTOR_PORT`) répond à `/api/health`, le
   client s'y branche ; sinon il lance `node server/index.js` (Node : `HECTOR_NODE`,
@@ -1504,3 +1593,51 @@ les fichiers que l'IA rend ». Tout est côté client, le serveur n'a pas chang�
   transmet que le type à l'interface.
 
 Le détail pour contribuer est dans `client/AGENTS.md`, « Visionneuse ».
+
+---
+
+## 22. Saisie vocale
+
+Demande de l'utilisateur (27 déc. 2026) : dicter dans le Chat et Hector Code, puis lire les
+fichiers audio et vidéo (§14, `Read`). Contrat : `docs/contrat-voix.md`. Tout se passe sur la
+machine du serveur et sur le processeur, sans service en ligne. L'utilisateur choisit le modèle
+dans l'application ; le plus léger est proposé par défaut (sa décision).
+
+**Client :**
+- Bouton micro de la saisie ou Ctrl+Maj+D ; Échap annule. Le texte reconnu arrive au curseur et
+  n'est jamais envoyé tout seul.
+- Première utilisation : un panneau propose les trois modèles, le plus léger déjà choisi.
+- Le micro n'est ouvert que pendant l'écoute (WASAPI, mode partagé, 16 kHz mono), 10 min au plus.
+- Si la transcription échoue, l'enregistrement reste en mémoire : « Transcrire à nouveau » ou
+  « Jeter la dictée », même après avoir fermé le panneau.
+- Réglages › Voix : modèle, langue, micro (préférence locale), essai du micro.
+
+**Serveur** (`server/utils/speech/`, routes `/api/speech`) :
+- `catalogue.js` : moteur (binaires de whisper.cpp, version fixée) et modèles, avec taille et
+  empreinte.
+- `install.js` : téléchargement en tâche de fond dans `<données>/speech/`, seulement à la
+  demande. Une coupure est reprise où elle en était ; un fichier ne prend son nom qu'une fois sa
+  taille et son empreinte vérifiées.
+- `engine.js` : un processus par morceau d'audio, un seul à la fois. La file rend la main après
+  chaque morceau : une dictée passe entre deux morceaux d'une longue vidéo.
+- `parse.js` : tout ce qui dépend de la présentation des sorties de `parakeet-cli` et
+  `whisper-cli`. C'est le fichier à reprendre si une version la change.
+- `wav.js` : WAV PCM 16 bits, mono, 16 kHz ; niveau sonore, découpe aux silences.
+- Réglage `speech` (`models/setting.js`) : `{ model, language }`.
+
+**Pièges :**
+- Les programmes lisent leurs arguments dans la page de code de Windows, mais ouvrent le modèle
+  en UTF-8 : un dossier accentué les ferait échouer. Ils sont lancés depuis `<données>/speech`
+  avec des chemins relatifs en ASCII.
+- `parakeet-cli` sort avec le code 0 même quand il n'a pas pu lire le fichier : l'erreur se lit
+  sur sa sortie d'erreur.
+- Les modèles inventent du texte dans le silence : un morceau muet ne leur est pas donné.
+- L'audio de travail (`<données>/speech/tmp/`) est effacé après chaque appel, et au lancement
+  suivant si le serveur a été tué.
+
+**Tests :** `server/test/speech.test.js` (sans Internet ni modèle) et
+`client/app/tests/ui_voice.rs` (micro simulé).
+- `HECTOR_SPEECH_FAKE=<script.js>` remplace les programmes (`test/fixtures/fake-speech.js`) ;
+  tout est alors réputé installé.
+- `HECTOR_SPEECH_CATALOGUE=<fichier.json>` remplace les adresses, tailles et empreintes. Avec les
+  deux, l'état vient du disque : l'installation puis la transcription se testent de bout en bout.

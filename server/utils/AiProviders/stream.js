@@ -36,8 +36,16 @@ function modelDispatcher() {
   return dispatcherPromise
 }
 
+/**
+ * Un texte coupé au milieu d'un émoji laisse un demi-caractère, que JSON.stringify écrit « \ud83d ».
+ * Les serveurs de modèles écrits hors de JavaScript refusent alors toute la requête, et la session
+ * avec : il devient « � ». (Un émoji entier est écrit tel quel, jamais échappé.)
+ */
+const wholeText = (body) => (typeof body === 'string' && body.includes('\\ud') ? body.replace(/\\(?:u(d[89a-f][0-9a-f]{2})|[^])/g, (m, half) => (half ? '\\ufffd' : m)) : body)
+
 /** Options de fetch pour une requête au modèle (avec le répartiteur s'il existe). */
 async function modelFetchInit(init) {
+  if (init?.body) init = { ...init, body: wholeText(init.body) }
   const dispatcher = await modelDispatcher()
   return dispatcher ? { ...init, dispatcher } : init
 }

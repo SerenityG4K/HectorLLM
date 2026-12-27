@@ -1,6 +1,7 @@
 //! Application HectorLLM : coquille native (egui) et lancement du serveur local.
 
 pub mod backend;
+pub mod media_extract;
 pub mod platform;
 pub mod shell;
 pub mod update;

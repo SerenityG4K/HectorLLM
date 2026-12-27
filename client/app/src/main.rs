@@ -72,6 +72,10 @@ fn main() -> ExitCode {
     if args.first().map(String::as_str) == Some(hector_core::update::APPLY_ARG) {
         return hectorllm::update::apply_main(&args[1..]);
     }
+    // Son et images d'un fichier audio ou vidéo, demandés par le serveur (sans fenêtre).
+    if args.first().map(String::as_str) == Some(hectorllm::media_extract::ARG) {
+        return hectorllm::media_extract::main(&args[1..]);
+    }
     // Fenêtres du bureau pour les mentions « @ » (liste et capture).
     #[cfg(windows)]
     hector_core::desktop::install(Box::new(hectorllm::platform::WinDesktop));
@@ -81,6 +85,9 @@ fn main() -> ExitCode {
     // Vidéos et aperçus de la visionneuse (Media Foundation, Shell).
     #[cfg(windows)]
     hector_core::media::install(Box::new(hectorllm::platform::WinMedia));
+    // Micro de la saisie vocale (WASAPI), ouvert seulement pendant une dictée.
+    #[cfg(windows)]
+    hector_core::speech::install(Box::new(hectorllm::platform::WinMicrophone));
     let _ = std::thread::Builder::new().name("hector-menage".into()).spawn(hector_core::media::sweep);
     let prefs_path = Prefs::default_path();
     let size = Prefs::load(prefs_path.clone())

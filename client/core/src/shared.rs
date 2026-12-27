@@ -29,6 +29,8 @@ pub enum SettingsTab {
     Tools,
     /// Connecteurs (serveurs MCP du chat et d'Hector Code, `/api/connectors`).
     Connectors,
+    /// Saisie vocale : modèle, langue, micro (`/api/speech`, appliqué aussitôt).
+    Voice,
     Code,
     /// Thème clair, sombre ou celui de Windows (préférence locale, appliquée aussitôt).
     Appearance,
@@ -239,11 +241,14 @@ pub struct Shared {
     pub gateway: crate::gateway::SharedGateway,
     /// Mises à jour (recherche au démarrage, onglet des réglages).
     pub update: crate::update::UpdateStore,
+    /// Reconnaissance vocale (les deux saisies et l'onglet « Voix »).
+    pub speech: crate::speech::Store,
 }
 
 impl Shared {
     pub fn new(api: Api, ctx: &egui::Context, prefs: crate::prefs::Prefs) -> Self {
         let mode = if prefs.str("hector.mode") == Some("code") { Mode::Code } else { Mode::Chat };
+        let speech = crate::speech::Store::new(api.clone(), &prefs);
         Shared {
             api,
             ctx: ctx.clone(),
@@ -256,6 +261,7 @@ impl Shared {
             prefs,
             gateway: Default::default(),
             update: Default::default(),
+            speech,
         }
     }
 

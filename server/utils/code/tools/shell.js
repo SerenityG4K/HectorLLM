@@ -387,7 +387,7 @@ function polisher(shell) {
 
 // Variables du serveur HectorLLM qui ne doivent pas fuir dans les commandes (un
 // `npm run dev` hériterait sinon du port du serveur ou de son dossier de données).
-const PRIVATE_ENV = /^(PORT|HECTOR_PORT|HECTOR_DEV|HECTOR_DATA_DIR|ELECTRON_RUN_AS_NODE|ELECTRON_NO_ATTACH_CONSOLE|__HECTOR_\w*)$/i
+const PRIVATE_ENV = /^(PORT|HECTOR_PORT|HECTOR_DEV|HECTOR_DATA_DIR|HECTOR_CLIENT_EXE|ELECTRON_RUN_AS_NODE|ELECTRON_NO_ATTACH_CONSOLE|__HECTOR_\w*)$/i
 
 function shellEnv(extra) {
   const env = {}

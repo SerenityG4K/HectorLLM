@@ -84,11 +84,23 @@ pub(crate) struct Env<'a> {
     pub tick: bool,
     pub images: &'a mut ImageCache,
     pub clocks: &'a mut Clocks,
+    /// Petite vue en lecture (`transcript_mini`) : étroite, sans action ni chemin cliquable.
+    pub compact: bool,
 }
 
 impl Env<'_> {
+    /// Taille maximale d'une capture dans le fil ; petite dans la petite vue, où le texte
+    /// compte plus (l'écran lui-même est déjà sous les yeux).
+    pub fn shot_size(&self, available: f32) -> egui::Vec2 {
+        let (w, h) = if self.compact { (150.0, 84.0) } else { (360.0, 240.0) };
+        egui::vec2(available.min(w), h)
+    }
+
     /// Lien vers un chemin (relatif à la racine ou absolu), None s'il n'est pas cliquable.
     pub fn link(&self, path: &str, label: Option<&str>, line: Option<u32>) -> Option<PathLink> {
+        if self.compact {
+            return None;
+        }
         let abs = resolve_path(path, self.root);
         let action = path_action(&abs, true, true)?;
         let text = label.filter(|l| !l.is_empty()).map(str::to_owned).unwrap_or_else(|| rel_path(&abs, self.root));
@@ -203,6 +215,7 @@ pub(crate) fn test_env() -> Env<'static> {
         tick: false,
         images: Box::leak(Box::default()),
         clocks: Box::leak(Box::default()),
+        compact: false,
     }
 }
 

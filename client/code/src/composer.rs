@@ -12,6 +12,8 @@
 //!    avec son chemin (le serveur le donne au modèle) ; un autre fichier devient une mention
 //!    « @chemin » marquée `attached` (seul son chemin est donné). Une image collée (Ctrl+V)
 //!    n'a pas de fichier : le serveur l'enregistre et en donne le chemin ;
+//!  - micro : dicter une demande (`hector_core::speech`) ; pendant l'écoute et la
+//!    transcription, sa barre remplace les boutons ;
 //!  - sous la saisie : ligne d'aide (mode de permission, raccourcis) et rangée du
 //!    modèle, du raisonnement et de la jauge de contexte (`bar.rs`), sur une ligne si
 //!    elles tiennent, sinon sur deux.
@@ -26,6 +28,7 @@ use egui::{
 };
 use hector_code_model::{Agent, Attachment, CODE_MODES, Draft, FileSearch, PermissionMode, QueuedPrompt, SlashCommand};
 use hector_core::mentions::{self, Mention, MentionKind, MentionSearch};
+use hector_core::speech::{self, Dictation};
 use hector_core::theme::*;
 use hector_core::widgets::{self, IconBtn, SEND_SIZE, focus_ring, hover_wash, menu_item_checked, popup_frame, selection_shape};
 use hector_core::{Task, icons, motion, native, task};
@@ -71,6 +74,8 @@ pub struct ComposerView<'a> {
     pub blocked: bool,
     /// Modèle, raisonnement et jauge de contexte, sous la saisie.
     pub bar: Option<&'a BarView>,
+    /// Saisie vocale.
+    pub voice: Option<&'a speech::Store>,
 }
 
 /// Ce que l'utilisateur a demandé.
@@ -93,6 +98,8 @@ pub struct ComposerOut {
     pub search: Option<String>,
     /// Rangée du modèle et du raisonnement.
     pub bar: BarOut,
+    /// Ouvrir les réglages de la voix.
+    pub voice_settings: bool,
 }
 
 /// Fichiers du projet montrés au plus quand d'autres candidats suivent.
@@ -177,6 +184,8 @@ pub struct Composer {
     /// Extraits de messages joints comme contexte (« Joindre comme contexte ») : cartes
     /// au-dessus de la zone de texte, envoyés en citations en tête de la demande.
     pub quotes: Vec<String>,
+    /// Saisie vocale.
+    pub dictation: Dictation,
 }
 
 /// Retire de l'entrée les appuis sur `key` dont les modificateurs vérifient `pred`.
@@ -387,6 +396,16 @@ impl Composer {
             self.focus = true;
         }
         self.had_pending = view.has_pending;
+
+        // Texte reconnu par la dictée : au curseur, comme un collage.
+        if let Some(text) = view.voice.and_then(|v| self.dictation.update(&ctx, v, id)) {
+            speech::insert(&ctx, id, &mut self.text, &text);
+            self.hist = None;
+            self.popup = None;
+            self.mention_due = None;
+            self.focus |= !view.has_pending && ctx.memory(|m| m.focused().is_none());
+        }
+        self.focus |= self.dictation.take_focus();
 
         self.apply_results(view.file_search, view.mentions);
         let now = ui.input(|i| i.time);
@@ -729,8 +748,12 @@ impl Composer {
         let dashed = prefix == Prefix::Bash || drag;
         let width = ui.available_width();
         let stop_w = if view.running { widgets::stop_width(ui) + 6.0 } else { 0.0 };
-        let actions_w = ATTACH_SIZE + 6.0 + stop_w + SEND_SIZE.x;
         let inner_w = width - 12.0 - 8.0 - 2.0;
+        let actions_w = match view.voice.filter(|_| speech::available()) {
+            Some(_) if self.dictation.active() => (inner_w * 0.42).clamp(speech::BAR_MIN, 340.0),
+            Some(_) => ATTACH_SIZE + 6.0 + stop_w + speech::MIC_SIZE + 6.0 + SEND_SIZE.x,
+            None => ATTACH_SIZE + 6.0 + stop_w + SEND_SIZE.x,
+        };
         let text_w = (inner_w - 16.0 - 8.0 - 8.0 - actions_w).max(60.0);
         let alpha = if view.disabled { 0.6 } else { 1.0 };
         let frame = Frame::new()
@@ -804,7 +827,10 @@ impl Composer {
             let actions = Rect::from_min_max(pos2(r.right() - actions_w, r.bottom() - SEND_SIZE.y), r.right_bottom());
             let mut child = paint::child(ui, actions, Layout::left_to_right(Align::Center));
             child.spacing_mut().item_spacing.x = 6.0;
-            self.actions(&mut child, view, out);
+            match view.voice {
+                Some(v) if self.dictation.active() => self.dictation.bar(&mut child, v, id, actions_w),
+                _ => self.actions(&mut child, view, out),
+            }
         });
         let rect = resp.response.rect;
         if dashed {
@@ -821,7 +847,7 @@ impl Composer {
         rect
     }
 
-    /// Joindre, Stop, Envoyer.
+    /// Joindre, Stop, Dicter, Envoyer.
     fn actions(&mut self, ui: &mut Ui, view: &ComposerView<'_>, out: &mut ComposerOut) {
         let can_attach = !view.disabled && self.picking.is_none();
         let attach = attach_button(ui, can_attach);
@@ -830,6 +856,9 @@ impl Composer {
         }
         if view.running && widgets::stop_button(ui, "Interrompre (Échap)").clicked() {
             out.interrupt = true;
+        }
+        if let Some(v) = view.voice.filter(|_| speech::available()) {
+            out.voice_settings = self.dictation.button(ui, v, input_id(), !view.disabled);
         }
         let can_send = !view.disabled && (!self.text.trim().is_empty() || !self.images.is_empty());
         let (label, tip) = if view.running { ("Mettre en file", "Mettre en file (envoyé à la fin du tour)") } else { ("Envoyer", "Envoyer (Entrée)") };
@@ -1242,6 +1271,7 @@ mod tests {
             agent: hector_code_model::HECTOR_AGENT,
             blocked: false,
             bar: None,
+            voice: None,
         };
         let mut out = ComposerOut::default();
         c.accept(0, true, false, &view, &mut out);
@@ -1271,6 +1301,7 @@ mod tests {
             agent: hector_code_model::HECTOR_AGENT,
             blocked: false,
             bar: None,
+            voice: None,
         }
     }
 

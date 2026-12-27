@@ -99,9 +99,12 @@ function pillOff(sessionId) {
 
 const inside = (r, x, y) => !!r && x >= r.x && y >= r.y && x < r.x + r.width && y < r.y + r.height
 
-/** Le point tombe sur la pastille : elle se déplace dans un autre coin avant le clic. */
+/**
+ * Le point tombe sur la pastille : elle se déplace dans un autre coin avant le clic (sauf si la
+ * souris la traverse, `passthrough` : le clic atteint l'appli en dessous).
+ */
 async function avoidPill(sessionId, x, y, { signal } = {}) {
-  if (!inside(host.state.pill, x, y)) return
+  if (host.state.passthrough || !inside(host.state.pill, x, y)) return
   host.send({ type: 'pill', sessionId, active: true, label: pillLabel, avoid: { x, y } })
   await host.waitFor((s) => !inside(s.pill, x, y), { timeoutMs: PILL_WAIT_MS, signal })
 }
@@ -240,14 +243,26 @@ const TYPE_MS_PER_UNIT = 25
 
 /**
  * Exécute des étapes d'entrée dans la fenêtre d'Hector ; rend la position du curseur. Le délai
- * grandit avec le texte à taper.
+ * grandit avec le texte à taper. `expect` : fenêtre vérifiée, que le client garde au premier
+ * plan ou refuse de taper (elle a pu changer entre la vérification et la frappe).
  */
-function input(steps, { signal } = {}) {
+function input(steps, { signal, expect } = {}) {
   const units = steps.reduce((n, s) => n + (typeof s?.text === 'string' ? s.text.length : 0), 0)
-  return host.request('input', { steps }, { signal, timeoutMs: 60000 + units * TYPE_MS_PER_UNIT })
+  return host.request('input', { steps, ...(expect ? { expect } : {}) }, { signal, timeoutMs: 60000 + units * TYPE_MS_PER_UNIT })
 }
 
 const settle = (ms = SETTLE_MS) => new Promise((r) => setTimeout(r, ms))
+
+/** Attente demandée par le modèle : le libellé le dit, l'arrêt du tour la coupe. */
+function pause(sessionId, seconds, { signal } = {}) {
+  if (pillSession === sessionId) host.send({ type: 'pill', sessionId, active: true, label: pillLabel = `Attente de ${String(seconds).replace('.', ',')} s` })
+  return new Promise((resolve, reject) => {
+    const stop = () => { clearTimeout(timer); reject(new Error('Interrupted.')) }
+    const timer = setTimeout(() => { signal?.removeEventListener('abort', stop); resolve() }, seconds * 1000)
+    if (signal?.aborted) stop()
+    else signal?.addEventListener('abort', stop, { once: true })
+  })
+}
 
 function forgetSession(sessionId) {
   access.forget(sessionId)
@@ -259,6 +274,6 @@ function forgetSession(sessionId) {
 module.exports = {
   host, access, wire, available, unavailableReason, status,
   pillOn, pillOff, avoidPill, displayOf, rememberShot, lastShot, toPhysical, toImage,
-  parseKeys, parseChord, hasModifier, clickSteps, dragSteps, scrollSteps, keySteps, holdSteps, input, settle,
+  parseKeys, parseChord, hasModifier, clickSteps, dragSteps, scrollSteps, keySteps, holdSteps, input, settle, pause,
   forgetSession, MAX_SIDE,
 }

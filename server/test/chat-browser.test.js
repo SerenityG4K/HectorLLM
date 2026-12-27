@@ -121,6 +121,74 @@ test('sessions : navigateurs des discussions annoncés au client, oubliés avec 
   assert.ok(!chatBrowser.existingSessions().includes('chat-conv-navigateur'))
 })
 
+// --- Pages que web_fetch ne sait pas lire -------------------------------------------------------
+
+test('web_fetch : page construite par JavaScript → browser_navigate, seulement s’il est appelable', async (t) => {
+  const { fetchNext } = require('../utils/tools/web')
+  const long = 'Une vraie phrase de contenu. '.repeat(30)
+  const pages = {
+    '/vide': ['text/html', '<html><head><title>Appli</title></head><body><div id="root"></div><noscript>Activez JavaScript</noscript><script src="/app.js"></script></body></html>'],
+    '/attente': ['text/html; charset=utf-8', '<html><head><title>Boutique</title></head><body><p>Chargement…</p></body></html>'],
+    '/pleine': ['text/html', `<html><head><title>Article</title></head><body><p>${long}</p></body></html>`],
+    '/api': ['application/json', '{"EUR":1.19}'],
+    '/texte-vide': ['text/plain', ''],
+  }
+  const site = http.createServer((req, res) => {
+    if (req.url === '/ancienne') { res.writeHead(302, { Location: 'http://spa.example.com/vide' }); return res.end() }
+    res.writeHead(200, { 'Content-Type': pages[req.url][0] })
+    res.end(pages[req.url][1])
+  })
+  await new Promise((r) => site.listen(0, '127.0.0.1', r))
+  t.after(() => new Promise((r) => { site.closeAllConnections(); site.close(r) }))
+  // Nom public résolu sans réseau, connexion ramenée au petit site local.
+  t.mock.method(require('node:dns/promises'), 'lookup', async () => [{ address: '93.184.216.34', family: 4 }])
+  const request = http.request
+  t.mock.method(http, 'request', (url, options, cb) => url.hostname === 'spa.example.com'
+    ? request(`http://127.0.0.1:${site.address().port}${url.pathname}`, { ...options, lookup: undefined }, cb)
+    : request(url, options, cb))
+
+  const read = async (page, { tools = {}, only = null, ...context } = {}) => {
+    const settings = settingsWith({ webFetch: true, ...tools })
+    const url = 'http://spa.example.com' + page
+    const events = []
+    await runChat({
+      provider: scripted([{ calls: [['web_fetch', { url }]] }, { text: 'Fini.' }]),
+      messages: [{ role: 'user', content: `Lis ${url}` }],
+      tools: getTools(settings).filter((x) => !only || only.includes(x.name)),
+      context: { conversationId: 'conv-pages', deferredTools: true, settings, getSettings: () => settings, ...context },
+      onToken: () => {},
+      onTool: (e) => { if (e.status === 'success' || e.status === 'error') events.push(e) },
+    })
+    assert.equal(events.length, 1)
+    return events[0]
+  }
+
+  // Aucun texte : l'erreur donne l'appel suivant, avec l'adresse finale après redirection.
+  for (const page of ['/vide', '/ancienne']) {
+    const empty = await read(page)
+    assert.equal(empty.status, 'error')
+    assert.match(empty.error, /construite par JavaScript, que web_fetch n’exécute pas\. Ensuite : .*browser_navigate \{"url": "http:\/\/spa\.example\.com\/vide"\}, puis lisez-la avec browser_page_text/)
+  }
+  // Presque aucun texte : la page n'est pas donnée pour lue en entier, le lien à citer reste.
+  const thin = (await read('/attente')).result
+  assert.equal(thin.content, 'Chargement…')
+  assert.match(thin.next, /^Little text came back \(11 characters\): .*If what you need is not in this text, open the page .*browser_navigate \{"url": "http:\/\/spa\.example\.com\/attente"\}, then read it with browser_page_text\. .*\[Boutique\]\(http:\/\/spa\.example\.com\/attente\)/)
+  assert.doesNotMatch(thin.next, /Complete page text/)
+  assert.match((await read('/attente', { promptProfile: 'large' })).result.next, /^Little text came back .*The built-in browser \(browser_navigate\) shows it as a person would see it\.$/)
+  // Page normale, ou réponse courte par nature (JSON, texte) : rien ne change.
+  assert.match((await read('/pleine')).result.next, /^Complete page text\./)
+  assert.match((await read('/api')).result.next, /^Complete page text\./)
+  assert.doesNotMatch((await read('/texte-vide')).error, /browser_navigate/)
+
+  // Navigateur coupé, absent du tour (recherche approfondie) ou personne pour donner l'accord
+  // (tâche planifiée) : il n'est pas proposé.
+  for (const without of [{ tools: { browser: false } }, { only: ['web_search', 'web_fetch'] }, { scheduled: true }]) {
+    assert.equal((await read('/vide', without)).error, 'Aucun texte lisible dans cette page. Le site peut nécessiter JavaScript.')
+    assert.doesNotMatch((await read('/attente', without)).result.next, /browser|Little text/)
+  }
+  assert.match(fetchNext({ truncated: false, totalCharacters: 11, url: 'https://exemple.fr/', title: 'x' }), /^Complete page text\./)
+})
+
 // --- Navigateur réel ----------------------------------------------------------------------------
 
 function startSite() {

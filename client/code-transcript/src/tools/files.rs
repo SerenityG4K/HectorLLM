@@ -5,7 +5,7 @@
 use egui::Ui;
 use hector_code_model::ToolBlock;
 use hector_code_model::format::{
-    count_cat_lines, count_directory_entries, diff_stats, first_line, fmt_int, format_bytes, input_path, is_true, parse_diagnostics, pick, plural, split_lines,
+    count_cat_lines, count_directory_entries, diff_stats, first_line, fmt_int, format_bytes, format_duration, input_path, is_true, parse_diagnostics, pick, plural, split_lines,
     strategy_label, strip_saved_output_hint, truncate,
 };
 use regex::Regex;
@@ -31,7 +31,7 @@ pub(crate) fn renderer(name: &str) -> Option<&'static Renderer> {
     })
 }
 
-const READ: Renderer = Renderer { arg: Some(path_arg), badge: Some(read_range), result: read_result, ..GENERIC };
+const READ: Renderer = Renderer { arg: Some(path_arg), badge: Some(read_range), live: Some(read_live), result: read_result, ..GENERIC };
 const WRITE: Renderer = Renderer { arg: Some(path_arg), badge: None, result: write_result, ..GENERIC };
 const EDIT: Renderer = Renderer { arg: Some(path_arg), badge: Some(edit_badge), result: edit_result, ..GENERIC };
 const MULTI_EDIT: Renderer = Renderer { arg: Some(path_arg), badge: Some(multi_badge), result: multi_edit_result, ..GENERIC };
@@ -152,6 +152,7 @@ pub(crate) fn read_summary(b: &ToolBlock) -> (String, bool) {
             format!("Dossier : {}", plural(n, "entrée", "entrées"))
         }
         "pdf" => pdf_summary(b),
+        "audio" | "video" => media_summary(b, kind == "video"),
         "notebook" => match num(dget(b, "cells")).or(total) {
             Some(c) => format!("Notebook lu · {}", plural(int(c), "cellule", "cellules")),
             None => "Notebook lu".into(),
@@ -202,6 +203,63 @@ fn pdf_summary(b: &ToolBlock) -> String {
     text
 }
 
+/// Instant d'un enregistrement : 75 → « 1:15 », 3725 → « 1:02:05 ».
+fn clock(seconds: f64) -> String {
+    let t = (seconds.max(0.0) + 1e-6) as i64;
+    let (h, m, s) = (t / 3600, (t % 3600) / 60, t % 60);
+    if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m}:{s:02}") }
+}
+
+/// Résumé d'un audio ou d'une vidéo : durée (ou extrait lu), taille, transcription, images.
+fn media_summary(b: &ToolBlock, video: bool) -> String {
+    let length = num(dget(b, "durationMs")).map(format_duration);
+    let part = dget(b, "part").and_then(|p| num(p.get("start")).zip(num(p.get("end"))));
+    let read = match (part, length) {
+        (Some((s, e)), Some(d)) => Some(format!("{}–{} sur {d}", clock(s), clock(e))),
+        (Some((s, e)), None) => Some(format!("{}–{}", clock(s), clock(e))),
+        (None, d) => d,
+    };
+    let size = num(dget(b, "width")).zip(num(dget(b, "height"))).filter(|(w, h)| video && *w > 0.0 && *h > 0.0);
+    let speech = match dstr(b, "transcript") {
+        Some("ok") => Some("transcription"),
+        Some("silent") => Some("aucune parole reconnue"),
+        Some("no_audio") => Some("sans son"),
+        Some("failed") => Some("échec de la transcription"),
+        Some(_) => Some("sans transcription"),
+        None => None,
+    };
+    let images = num(dget(b, "images")).map(int).filter(|n| *n > 0);
+    [
+        Some(if video { "Vidéo lue" } else { "Audio lu" }.to_owned()),
+        read,
+        // Dimensions, pas des quantités : sans séparateur de milliers.
+        size.map(|(w, h)| format!("{} × {}", int(w), int(h))),
+        speech.map(str::to_owned),
+        images.map(|n| plural(n, "image", "images")),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(" · ")
+}
+
+/// Étape en cours de la lecture d'un audio ou d'une vidéo (progression de l'outil).
+fn media_stage(b: &ToolBlock) -> Option<String> {
+    match dstr(b, "stage")? {
+        "extract" if dstr(b, "kind") == Some("video") => Some("Extraction du son et des images…".into()),
+        "extract" => Some("Extraction du son…".into()),
+        "transcribe" => {
+            let done = num(dget(b, "progress")).map(|p| int(p.clamp(0.0, 1.0) * 100.0)).filter(|p| *p > 0);
+            Some(done.map_or_else(|| "Transcription…".into(), |p| format!("Transcription… {p} %")))
+        }
+        _ => None,
+    }
+}
+
+fn read_live(ui: &mut Ui, env: &mut Env<'_>, b: &ToolBlock, _: Status<'_>) {
+    result_line(ui, env, Tone::Muted, &[Seg::Text(media_stage(b).unwrap_or_else(|| "En cours…".into()))]);
+}
+
 trait FilterBoth<A, B> {
     fn filter_both(self, f: impl FnOnce(A, B) -> bool) -> (Option<A>, Option<B>);
 }
@@ -223,6 +281,9 @@ fn read_result(ui: &mut Ui, env: &mut Env<'_>, b: &ToolBlock, _: Status<'_>) {
     } else {
         result_line(ui, env, Tone::Normal, &[Seg::Text(text)]);
     }
+    if dstr(b, "transcript") == Some("not_installed") {
+        result_line(ui, env, Tone::Muted, &[Seg::text("Pour lire les paroles, installez la reconnaissance vocale dans Réglages › Voix.")]);
+    }
 }
 
 fn read_range(b: &ToolBlock, _: &Env<'_>) -> Option<String> {
@@ -241,6 +302,15 @@ pub(crate) fn read_range_text(b: &ToolBlock) -> Option<String> {
         if !text.is_empty() {
             return Some(if text.chars().all(|c| c.is_ascii_digit()) { format!("page {text}") } else { format!("pages {text}") });
         }
+    }
+    // Extrait d'un audio ou d'une vidéo (« 1:00-3:30 », « 12:30- », « 0:45 »).
+    if let Some(time) = pick(&b.input, &["time"]).and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty()) {
+        return Some(match time.split_once(['-', '–']) {
+            Some((from, "")) => format!("dès {}", from.trim()),
+            Some(("", to)) => format!("jusqu’à {}", to.trim()),
+            Some((from, to)) => truncate(&format!("{}–{}", from.trim(), to.trim()), 32),
+            None => truncate(time, 32),
+        });
     }
     let offset = num(pick(&b.input, &["offset", "start_line", "line"]));
     let limit = num(pick(&b.input, &["limit", "lines", "max_lines"]));
@@ -437,6 +507,37 @@ mod tests {
         assert_eq!(read_summary(&b).0, "Dossier : 2 entrées");
         let b = block(json!({}), Value::Null, "     1\tfoo\n     2\tbar\n");
         assert_eq!(read_summary(&b).0, "2 lignes lues");
+    }
+
+    #[test]
+    fn media_summaries() {
+        let media = |display: Value| read_summary(&block(json!({}), display, "")).0;
+        assert_eq!(media(json!({"kind":"audio","durationMs":192_000,"part":null,"width":null,"height":null,"images":0,"transcript":"ok","language":"fr"})), "Audio lu · 3 min 12 s · transcription");
+        assert_eq!(
+            media(json!({"kind":"video","durationMs":192_000,"width":1920,"height":1080,"images":8,"transcript":"ok"})),
+            "Vidéo lue · 3 min 12 s · 1920 × 1080 · transcription · 8 images"
+        );
+        assert_eq!(
+            media(json!({"kind":"video","durationMs":3_725_000,"part":{"start":60,"end":3725.0},"width":640,"height":360,"images":1,"transcript":"no_audio"})),
+            "Vidéo lue · 1:00–1:02:05 sur 1 h 02 min · 640 × 360 · sans son · 1 image"
+        );
+        assert_eq!(media(json!({"kind":"audio","durationMs":null,"transcript":"not_installed"})), "Audio lu · sans transcription");
+        assert_eq!(media(json!({"kind":"audio","durationMs":8_000,"transcript":"silent"})), "Audio lu · 8,0 s · aucune parole reconnue");
+        assert_eq!(media(json!({"kind":"audio","durationMs":20_000,"transcript":"failed"})), "Audio lu · 20 s · échec de la transcription");
+
+        let stage = |display: Value| media_stage(&block(json!({}), display, ""));
+        assert_eq!(stage(json!({"kind":"video","stage":"extract","progress":null})).as_deref(), Some("Extraction du son et des images…"));
+        assert_eq!(stage(json!({"kind":"audio","stage":"extract"})).as_deref(), Some("Extraction du son…"));
+        assert_eq!(stage(json!({"kind":"audio","stage":"transcribe","progress":0})).as_deref(), Some("Transcription…"));
+        assert_eq!(stage(json!({"kind":"audio","stage":"transcribe","progress":0.456})).as_deref(), Some("Transcription… 45 %"));
+        assert_eq!(stage(Value::Null), None);
+
+        let badge = |time: &str| read_range_text(&block(json!({ "time": time }), Value::Null, ""));
+        assert_eq!(badge("1:00-3:30").as_deref(), Some("1:00–3:30"));
+        assert_eq!(badge("12:30-").as_deref(), Some("dès 12:30"));
+        assert_eq!(badge("-2:00").as_deref(), Some("jusqu’à 2:00"));
+        assert_eq!(badge(" 0:45 ").as_deref(), Some("0:45"));
+        assert_eq!(badge(""), None);
     }
 
     #[test]

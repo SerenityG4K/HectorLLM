@@ -199,7 +199,7 @@ pub(crate) fn autonomous_message(ui: &mut Ui, env: &mut Env<'_>, m: &Message, ru
     let base = ui.make_persistent_id(("ct-autonomous", &m.id));
     let id = base.with("open");
     let mut open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
-    let can_rewind = !m.optimistic && !m.id.is_empty();
+    let can_rewind = !m.optimistic && !m.id.is_empty() && !env.compact;
     let w = ui.available_width();
     let rewind_w = if can_rewind { ui.fonts_mut(|f| f.layout_no_wrap("Revenir ici".into(), FontId::proportional(SMALL), *TEXT_DIM).size().x) + 6.0 + 14.0 + 5.0 + 6.0 + 8.0 } else { 0.0 };
     let text_w = (w - COL - 6.0 - 4.0 - 13.0 - rewind_w).max(60.0);
@@ -320,7 +320,7 @@ fn note_card(ui: &mut Ui, env: &mut Env<'_>, n: &TaskNote, key: (&String, usize)
                 }
             }
             // Sous-agent : son fil complet (consigne, travail, messages, rapports).
-            if n.kind == "agent" && !n.task_id.is_empty() {
+            if n.kind == "agent" && !n.task_id.is_empty() && !env.compact {
                 let id = ui.make_persistent_id(("ct-notif-thread", key));
                 if action_button(ui, id, "message-square", Some("Voir les échanges"), "Ouvrir le fil de cet agent : la consigne, ce qu’il a écrit et fait, ses rapports", true, true).clicked() {
                     env.actions.push(crate::TranscriptAction::OpenAgents { agent_id: Some(n.task_id.clone()) });

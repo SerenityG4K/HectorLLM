@@ -111,9 +111,9 @@ fn file_card(ui: &mut Ui, env: &mut Env<'_>, f: &SharedFile, key: usize) {
     let abs = resolve_path(&f.path, env.root);
     // Un fichier exécutable par Windows (.js, .bat…) n'est jamais « ouvert » : seulement montré.
     let action = path_action(&abs, true, true);
-    let can_open = f.exists && action == Some(PathAction::Open);
+    let can_open = !env.compact && f.exists && action == Some(PathAction::Open);
     // Tout chemin absolu peut être montré dans l'explorateur.
-    let can_reveal = f.exists && action.is_some();
+    let can_reveal = !env.compact && f.exists && action.is_some();
     let w = ui.available_width();
     let id = ui.make_persistent_id(("ct-file-card", key, &f.path));
     Frame::new().fill(*BG_ELEV).stroke(Stroke::new(1.0, BORDER)).corner_radius(RADIUS_SM).inner_margin(Margin::symmetric(10, 7)).show(ui, |ui| {

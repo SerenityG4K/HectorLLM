@@ -152,6 +152,14 @@ fn tool_settings(ui: &mut Ui, tools: &mut Value) -> bool {
     switch(
         ui,
         tools,
+        "codeExecution",
+        "Exécution de code",
+        "Hector écrit et lance de petits programmes JavaScript pour calculer juste, trier un tableau joint ou convertir des données. Le code tourne à part, sans accès à Internet ni aux fichiers de l’ordinateur : il ne voit que les fichiers de la discussion.",
+        true,
+    );
+    switch(
+        ui,
+        tools,
         "widgets",
         "Widgets interactifs",
         "Graphiques, quiz, recettes, traductions, cartes, brouillons et questions cliquables. Les cartes et images distantes utilisent Internet. Le HTML du modèle est isolé sans réseau.",

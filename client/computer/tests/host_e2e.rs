@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use hector_computer::{ComputerHost, Corner};
 use hector_core::Api;
-use hector_core::computer::{self, App, Computer, Display, Element, ElementAction, Node, Rect, Step, Window};
+use hector_core::computer::{self, App, Computer, Display, Element, ElementAction, Node, Overlay, Rect, Step, Window};
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 
@@ -95,6 +95,12 @@ struct Log {
     values: Vec<(String, String)>,
     /// Saisies « lentes » coupées par `abort_input`.
     cut: u32,
+    /// La souris traverse la fenêtre (`click_through`), place du pointeur, réglages reçus.
+    through: bool,
+    pointer: Option<(i32, i32)>,
+    overlays: Vec<Overlay>,
+    yielded: u32,
+    expected: Vec<Option<u64>>,
 }
 
 struct Fake(Arc<Mutex<Log>>, Arc<AtomicBool>);
@@ -119,7 +125,23 @@ impl Computer for Fake {
     fn windows(&self) -> Vec<Window> {
         vec![paint()]
     }
-    fn input(&self, steps: &[Step]) -> Result<(i32, i32), String> {
+    fn click_through(&self) -> bool {
+        self.0.lock().through
+    }
+    fn pointer(&self) -> Option<(i32, i32)> {
+        self.0.lock().pointer
+    }
+    fn set_overlay(&self, overlay: Overlay) {
+        let mut log = self.0.lock();
+        if log.overlays.last() != Some(&overlay) {
+            log.overlays.push(overlay);
+        }
+    }
+    fn yield_foreground(&self) {
+        self.0.lock().yielded += 1;
+    }
+    fn input(&self, steps: &[Step], expect: Option<u64>) -> Result<(i32, i32), String> {
+        self.0.lock().expected.push(expect);
         // Un texte « lent » se tape pendant 3 s, sauf arrêt (comme `platform/input.rs`).
         if steps.iter().any(|s| matches!(s, Step::Text(t) if t == "lent")) {
             self.1.store(false, Ordering::SeqCst);
@@ -136,6 +158,7 @@ impl Computer for Fake {
         let mut log = self.0.lock();
         log.steps.extend_from_slice(steps);
         let at = log.steps.iter().rev().find_map(|s| if let Step::Move(x, y) = s { Some((*x, *y)) } else { None });
+        log.pointer = at.or(log.pointer);
         Ok(at.unwrap_or((0, 0)))
     }
     fn focus(&self, _id: u64) -> Result<Window, String> {
@@ -209,7 +232,7 @@ fn pump<T: Send + 'static>(host: &mut ComputerHost, f: impl FnOnce() -> T + Send
     loop {
         host.poll();
         let rect = host.pill().map(|p| pill_rect(p.corner));
-        host.set_pill_rect(rect);
+        host.set_pill_rect(rect, false);
         if let Ok(v) = rx.try_recv() {
             return v;
         }
@@ -286,6 +309,34 @@ fn server_and_window_speak_the_same_protocol() {
     assert_eq!(host.pill().map(|p| p.corner), Some(Corner::BottomLeft), "pastille éloignée du clic");
     assert!(log.lock().steps.iter().any(|s| matches!(s, Step::Move(x, _) if *x > 1700)));
 
+    // Fenêtre que la souris traverse : le clic part à travers la vue, qui ne bouge plus et
+    // s'estompe tant que l'utilisateur n'a pas repris la souris.
+    log.lock().through = true;
+    let a = api.clone();
+    pump(&mut host, move || {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while a.get("/fixture/computer/info").unwrap()["state"]["passthrough"] != json!(true) {
+            assert!(Instant::now() < deadline, "souris traversante jamais publiée");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    });
+    assert_eq!(log.lock().overlays.last(), Some(&Overlay::Through));
+    log.lock().steps.clear();
+    let a = api.clone();
+    // [79, 721] → (101, 920) : sous la vue, en bas à gauche.
+    let r = pump(&mut host, move || tool(&a, "ComputerAction", json!({ "action": "left_click", "coordinate": [79, 721] })));
+    assert!(r.get("error").is_none(), "{r}");
+    assert_eq!(host.pill().map(|p| p.corner), Some(Corner::BottomLeft), "la vue reste en place");
+    assert_eq!(log.lock().overlays.last(), Some(&Overlay::Faded), "estompée : le pointeur du modèle est dessous");
+    // L'utilisateur bouge la souris au-dessus de la vue : elle prend ses clics.
+    log.lock().pointer = Some((110, 925));
+    pump(&mut host, || std::thread::sleep(Duration::from_millis(60)));
+    assert_eq!(log.lock().overlays.last(), Some(&Overlay::Solid));
+    log.lock().pointer = Some((900, 500));
+    pump(&mut host, || std::thread::sleep(Duration::from_millis(60)));
+    assert_eq!(log.lock().overlays.last(), Some(&Overlay::Through));
+    assert!(log.lock().yielded >= 1, "premier plan rendu à l'appli pilotée");
+
     // Saisie et touches.
     log.lock().steps.clear();
     let a = api.clone();
@@ -295,6 +346,7 @@ fn server_and_window_speak_the_same_protocol() {
     let r = pump(&mut host, move || tool(&a, "ComputerAction", json!({ "action": "key", "text": "ctrl+s" })));
     assert!(r.get("error").is_none(), "{r}");
     let steps = log.lock().steps.clone();
+    assert_eq!(log.lock().expected.last(), Some(&Some(42)), "la fenêtre vérifiée doit rester devant");
     assert!(steps.contains(&Step::Text("héllo\n".into())), "{steps:?}");
     assert!(steps.iter().any(|s| matches!(s, Step::Keys(k) if k.iter().any(|x| x == "s"))), "{steps:?}");
 
@@ -387,5 +439,6 @@ fn server_and_window_speak_the_same_protocol() {
     });
     assert_eq!(stops, json!(["fixture-computer"]));
     assert_eq!(log.lock().excluded.last(), Some(&false), "fenêtre de nouveau visible aux captures");
+    assert_eq!(log.lock().overlays.last(), Some(&Overlay::Off), "fenêtre de nouveau ordinaire");
     host.shutdown();
 }

@@ -25,6 +25,7 @@ mod providers_panel;
 mod tools_tab;
 mod ui;
 mod update_tab;
+mod voice_tab;
 mod window;
 
 pub use onboarding::Onboarding;

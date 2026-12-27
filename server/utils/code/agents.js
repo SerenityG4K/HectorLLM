@@ -14,12 +14,12 @@ const fs = require('node:fs')
 const path = require('node:path')
 const { parseFrontmatter, listMarkdownFiles } = require('./commands')
 
-const READ_ONLY_TOOLS = ['Read', 'Grep', 'LSP', 'Bash', 'PowerShell', 'TaskOutput', 'WebSearch', 'WebFetch', 'ToolSearch', 'ListMcpResourcesTool', 'ReadMcpResourceTool']
+const READ_ONLY_TOOLS = ['Read', 'Grep', 'LSP', 'Bash', 'PowerShell', 'TaskOutput', 'WebSearch', 'WebFetch', 'ToolSearch', 'SessionSearch', 'ListMcpResourcesTool', 'ReadMcpResourceTool']
 
 const KNOWN_TOOLS = [
   'Bash', 'PowerShell', 'Monitor', 'TaskOutput', 'TaskStop', 'Read', 'Write', 'Edit', 'NotebookEdit',
   'Grep', 'LSP', 'WebSearch', 'WebFetch', 'TodoWrite', 'TaskCreate', 'TaskGet', 'TaskList', 'TaskUpdate',
-  'Agent', 'SendMessage', 'ListAgents', 'AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode', 'Skill', 'ToolSearch',
+  'Agent', 'SendMessage', 'ListAgents', 'AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode', 'Skill', 'ToolSearch', 'SessionSearch',
   'CronCreate', 'CronDelete', 'CronList', 'ScheduleWakeup', 'EnterWorktree', 'ExitWorktree', 'PushNotification',
   'SendUserFile', 'ReportFindings', 'Workflow', 'REPL', 'ListMcpResourcesTool', 'ReadMcpResourceTool',
 ]

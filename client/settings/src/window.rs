@@ -23,12 +23,13 @@ use crate::memory::MemoryModal;
 use crate::providers_panel::{PanelEvent, ProvidersPanel};
 use crate::ui;
 
-const TABS: [(SettingsTab, &str, &str); 8] = [
+const TABS: [(SettingsTab, &str, &str); 9] = [
     (SettingsTab::Providers, "bot", "Fournisseurs & modèle"),
     (SettingsTab::Privacy, "sparkles", "Confidentialité · Mémoire"),
     (SettingsTab::Instructions, "scroll-text", "Instructions"),
     (SettingsTab::Tools, "search", "Outils du chat"),
     (SettingsTab::Connectors, "plug", "Connecteurs"),
+    (SettingsTab::Voice, "mic", "Voix"),
     (SettingsTab::Code, "code", "Hector Code"),
     (SettingsTab::Appearance, "eye", "Apparence"),
     (SettingsTab::Updates, "download", "Mises à jour"),
@@ -60,6 +61,7 @@ pub struct SettingsWindow {
     code_tab: CodeTab,
     connectors: ConnectorsTab,
     updates: crate::update_tab::UpdateTab,
+    voice: crate::voice_tab::VoiceTab,
     catalogue: Vec<SearchProvider>,
     catalogue_task: Option<Task<Result<Value, ApiError>>>,
     fresh_task: Option<Task<Result<Value, ApiError>>>,
@@ -96,6 +98,7 @@ impl SettingsWindow {
             code_tab: CodeTab::default(),
             connectors: ConnectorsTab::default(),
             updates: Default::default(),
+            voice: Default::default(),
             catalogue: Vec::new(),
             catalogue_task,
             fresh_task,
@@ -267,6 +270,7 @@ impl SettingsWindow {
             }
         }
         self.connectors.dialogs(ctx, shared);
+        self.voice.dialogs(ctx, &shared.speech);
         if save {
             self.handle_save(shared);
         }
@@ -278,6 +282,9 @@ impl SettingsWindow {
     }
 
     fn panel(&mut self, ui: &mut Ui, shared: &mut Shared) {
+        if self.tab != SettingsTab::Voice {
+            self.voice.leave();
+        }
         match self.tab {
             SettingsTab::Providers => {
                 let panel = self.providers.get_or_insert_with(|| ProvidersPanel::new(std::mem::take(&mut self.initial_providers), shared));
@@ -320,6 +327,7 @@ impl SettingsWindow {
             }
             SettingsTab::Appearance => appearance(ui, shared),
             SettingsTab::Updates => self.updates.show(ui, shared),
+            SettingsTab::Voice => self.voice.show(ui, shared),
         }
     }
 

@@ -321,7 +321,7 @@ const conversionNote = 'Note: the file was not valid UTF-8 (it was read as Windo
 
 function binaryError(abs, size) {
   const ext = path.extname(abs).toLowerCase()
-  return new Error(`Cannot read binary file: ${abs} (${ext ? `${ext}, ` : ''}${size} bytes). Read supports text files, images (PNG, JPG, GIF, WEBP, BMP), PDF files and Jupyter notebooks. Use Bash if a converter for this format is installed.`)
+  return new Error(`Cannot read binary file: ${abs} (${ext ? `${ext}, ` : ''}${size} bytes). Read supports text files, images (PNG, JPG, GIF, WEBP, BMP), PDF files, audio, video and Jupyter notebooks. Use Bash if a converter for this format is installed.`)
 }
 
 function toInt(value) {
@@ -429,6 +429,75 @@ async function readPdfFile(abs, st, input, ctx) {
     display: {
       path: abs, displayPath: displayPath(abs, ctx.root), kind: 'pdf', startLine: null, endLine: null, totalLines: null,
       size: st.size, totalPages: r.total, pages: shown, blankPages: blank, images: r.pages.filter((p) => p.image).length,
+    },
+  }
+}
+
+/**
+ * Audio ou vidéo (utils/media) : durée, paroles horodatées si la reconnaissance vocale est
+ * installée, et images réparties d'une vidéo. `time` : un extrait ; 30 minutes au plus par appel.
+ */
+async function readMediaFile(abs, st, input, ctx) {
+  const media = require('../../media')
+  const { clock, clocks } = require('../../media/time')
+  if (!st.size) throw new Error(`${abs} is an empty file (0 bytes): it holds no sound and no picture.`)
+  const kind = media.kindOf(path.extname(abs).slice(1).toLowerCase())
+  const dp = displayPath(abs, ctx.root)
+  let shown = null
+  const onStage = (stage, progress = null) => {
+    // Quelques pas suffisent à une barre d'avancement.
+    if (shown && shown.stage === stage && progress !== null && progress < 1 && progress - shown.progress < 0.02) return
+    shown = { stage, progress }
+    try { ctx.progress?.({ display: { path: abs, displayPath: dp, kind, stage, progress } }) } catch { /* affichage seulement */ }
+  }
+  let r
+  try {
+    r = await media.readMedia(abs, st, { time: input.time, maxImages: require('../pdf').imageBudget(ctx?.contextLength), signal: ctx?.signal, onStage })
+  } catch (err) {
+    if (err.name === 'AbortError' || /^(Invalid time|time starts) /.test(err.message)) throw err
+    throw new Error(`Cannot read ${kind} file ${abs}: ${err.message}.`)
+  }
+  const video = r.kind === 'video'
+  const duration = r.durationMs === null ? null : r.durationMs / 1000
+  const facts = [duration === null ? 'unknown length' : `${clock(Math.round(duration))} long`, video && `${r.width}x${r.height}`, video && !r.hasAudio && 'no sound']
+  const range = `${clock(r.start)}-${clock(r.end)}`
+  const lines = [`${video ? 'Video' : 'Audio'} file ${abs} (${st.size} bytes): ${facts.filter(Boolean).join(', ')}.${r.whole ? '' : ` Part read: ${range}.`}`]
+  if (r.images.length) {
+    const times = clocks(r.images.map((i) => i.timeMs / 1000)).join(', ')
+    lines.push(`${r.images.length > 1 ? `${r.images.length} pictures of the video, taken` : 'One picture of the video, taken'} at ${times}${r.images.length > 1 ? ', in this order' : ''} (shown to you as images if the model supports vision).`)
+  } else if (video) lines.push(`No picture could be taken from the video${r.imagesError ? ` (${r.imagesError})` : ''}.`)
+
+  const t = r.transcript
+  let cutAt = null
+  if (t.state === 'ok') {
+    lines.push(`\nTranscript${t.language ? ` (language: ${t.language})` : ''}, each line with its time in the file:`)
+    const budget = outputBudget(ctx)
+    const head = lines.length
+    let size = lines.join('\n').length
+    for (const s of t.segments) {
+      const line = `[${clock(s.start, { pad: true })}] ${s.text}`
+      if (size + line.length + 1 > budget && lines.length > head) {
+        cutAt = s.start
+        break
+      }
+      lines.push(line)
+      size += line.length + 1
+    }
+  } else if (t.state === 'silent') lines.push(`\nNo speech was recognized in ${r.whole ? 'it' : 'this part'} (silence, music or noise).`)
+  else if (t.state === 'not_installed') lines.push('\nNo transcript: speech recognition is not installed in HectorLLM, so what is said is unknown.\nNext: if you need the words, tell the user to install it in Réglages › Voix, then Read this file again.')
+  else if (t.state === 'unsupported') lines.push('\nNo transcript: HectorLLM has no speech recognition for this system, so what is said is unknown.')
+  else if (t.state === 'failed') lines.push(`\nNo transcript, what is said is unknown: ${t.error || 'the sound could not be transcribed'}`)
+  if (r.soundEnd !== null) lines.push(`\n(The sound stops at ${clock(r.soundEnd)}: the file may be damaged or cut, or silent after that.)`)
+  const toEnd = r.more || (duration !== null && r.end >= duration - 1)
+  if (cutAt !== null) lines.push(`\n(The transcript stops at ${clock(cutAt)}: one result cannot hold more. Use time: "${clock(cutAt)}-${toEnd ? '' : clock(r.end)}" to read on.)`)
+  else if (r.more) lines.push(`\n(Read up to ${clock(r.end)} of ${clock(duration)}: one call reads at most ${media.MAX_SPAN / 60} minutes. Use time: "${clock(r.end)}-" to read on.)`)
+  return {
+    output: lines.join('\n'),
+    ...(r.images.length ? { images: r.images.map((i) => i.url) } : {}),
+    display: {
+      path: abs, displayPath: dp, kind: r.kind, startLine: null, endLine: null, totalLines: null, size: st.size,
+      durationMs: r.durationMs, part: r.whole ? null : { start: r.start, end: r.end }, width: r.width || null, height: r.height || null,
+      images: r.images.length, transcript: t.state, language: t.language || null,
     },
   }
 }
@@ -617,6 +686,10 @@ async function executeRead(input, ctx) {
   if (ext === 'pdf') return readPdfFile(abs, st, input, ctx)
   if (input.pages !== undefined && input.pages !== null && input.pages !== '') {
     throw new Error(`pages only applies to PDF files; ${abs} is not a PDF. Use offset and limit to read a part of a text file.`)
+  }
+  if (require('../../media').kindOf(ext)) return readMediaFile(abs, st, input, ctx)
+  if (input.time !== undefined && input.time !== null && input.time !== '') {
+    throw new Error(`time only applies to audio and video files; ${abs} is neither. Use offset and limit to read a part of a text file.`)
   }
   if (ext === 'ipynb' && st.size <= MAX_TEXT_BYTES) {
     let buffer
@@ -2019,6 +2092,26 @@ function parseRange(value) {
 }
 
 /**
+ * Extrait d'un enregistrement donné autrement que par une chaîne `time` : liste [60, 210], objet
+ * { start, end }, ou bornes à part (start_time / end_time, start / end, range), qui désignent
+ * des lignes pour un fichier texte : seule l'extension du fichier les distingue.
+ */
+function normalizeTime(out) {
+  const given = (v) => v !== undefined && v !== null && v !== ''
+  const join = (a, b) => `${given(a) ? a : 0}-${given(b) ? b : ''}`
+  if (Array.isArray(out.time)) out.time = out.time.join('-')
+  else if (typeof out.time === 'number') out.time = String(out.time)
+  else if (out.time && typeof out.time === 'object') out.time = join(out.time.start ?? out.time.from, out.time.end ?? out.time.to)
+  const file = out.file_path ?? out.path ?? out.filePath ?? out.file
+  if (given(out.time) || typeof file !== 'string' || !require('../../media').kindOf(path.extname(file.trim()).slice(1).toLowerCase())) return
+  const [range, from, to] = [['range', 'view_range'], ['start_time', 'start', 'from'], ['end_time', 'end', 'to']].map((keys) => keys.find((k) => given(out[k])))
+  if (!range && !from && !to) return
+  const value = out[range]
+  out.time = !range ? join(out[from], out[to]) : Array.isArray(value) ? value.join('-') : String(value)
+  for (const k of [range, from, to]) delete out[k]
+}
+
+/**
  * Hook du registre (appelé sur les clés brutes puis canoniques, donc idempotent) : une
  * fenêtre « start_line/end_line » ou une plage (« 10-20 », view_range) devient offset/limit
  * au lieu d'être ignorée ou refusée ; limit ≤ 0 (« sans limite ») = fenêtre par défaut.
@@ -2030,6 +2123,7 @@ function normalizeReadArgs(args) {
   if (out.pages !== undefined && out.pages !== null && typeof out.pages !== 'string') {
     out.pages = Array.isArray(out.pages) ? out.pages.join(',') : String(out.pages)
   }
+  normalizeTime(out)
   const has = (k) => out[k] !== undefined && out[k] !== null && out[k] !== ''
   for (const k of [...RANGE_KEYS, ...START_KEYS, ...LIMIT_KEYS]) {
     const range = has(k) ? parseRange(out[k]) : null
@@ -2070,6 +2164,7 @@ Usage:
 - The size of one result is limited (fewer than 2000 lines are shown when lines are long). When the file has more lines than shown, the result ends with a note giving the offset to use to continue reading.
 - This tool can read images (PNG, JPG, GIF, WEBP, BMP). When reading an image file the contents are presented visually to you (if the current model supports vision).
 - This tool can read PDF files (.pdf) like a PDF viewer: each page comes as its text and as an image of the page (shown to you if the current model supports vision), with blank pages and pages without text pointed out. For a PDF of more than 10 pages, you MUST provide the pages parameter (e.g. pages: "1-5"); at most 20 pages per call. To check a PDF you produced or downloaded, read it with this tool: do not judge it from its bytes or its size.
+- This tool can read audio files (MP3, WAV, M4A, AAC, OGG, OPUS, FLAC, WMA) and video files (MP4, M4V, MOV, MKV, WEBM, AVI, WMV): you get the length, a transcript of what is said with its times, and for a video pictures taken at regular intervals. Give the time parameter to read one part (e.g. time: "1:00-3:30"); a shorter part shows more detail. At most 30 minutes per call.
 - This tool can read Jupyter notebooks (.ipynb files) and returns all cells with their ids and text outputs.
 - This tool reads files, not directories. Given a directory it only lists its direct entries: explore directories with the shell (ls, find or Get-ChildItem).
 - You can call multiple tools in a single response. It is always better to speculatively read multiple files as a batch that are potentially useful.
@@ -2083,11 +2178,12 @@ Usage:
       offset: { type: 'integer', minimum: 0, description: 'The line number to start reading from (1 = first line). Only provide if the file is too large to read at once' },
       limit: { type: 'integer', minimum: 1, description: 'The number of lines to read. Only provide if the file is too large to read at once.' },
       pages: { type: 'string', description: 'Page range for PDF files (e.g. "1-5", "3", "10-20"). Only applicable to PDF files. At most 20 pages per request.' },
+      time: { type: 'string', description: 'Part of an audio or video file, in minutes:seconds (e.g. "1:00-3:30", "12:30-", "0:45"). Only applicable to audio and video files.' },
     },
     required: ['file_path'],
     additionalProperties: false,
   },
-  aliases: { path: 'file_path', filePath: 'file_path', file: 'file_path', start_line: 'offset', line: 'offset', lines: 'limit', max_lines: 'limit', page: 'pages', page_range: 'pages' },
+  aliases: { path: 'file_path', filePath: 'file_path', file: 'file_path', start_line: 'offset', line: 'offset', lines: 'limit', max_lines: 'limit', page: 'pages', page_range: 'pages', time_range: 'time', timestamp: 'time', timestamps: 'time', timecode: 'time', at: 'time' },
   normalize: normalizeReadArgs,
   target: pathTarget('file_path'),
   execute: executeRead,
@@ -2232,7 +2328,7 @@ Read.descriptionLarge = `Reads a file from the local filesystem.
 - By default, returns up to 2000 lines from the beginning of the file (fewer when lines are long; lines over 2000 characters are truncated). A longer file comes as its first part, with a note giving the offset to continue from.
 - When you already know which part of the file you need, only read that part (offset and limit). This can be important for larger files.
 - Results are returned using cat -n format, with line numbers starting at 1
-- Reads images (PNG, JPG, GIF, WEBP, BMP) and presents them visually. Reads PDFs as the text and an image of each page via the \`pages\` parameter (e.g. "1-5", max 20 pages/request; not needed up to 10 pages). Reads Jupyter notebooks (.ipynb) as cells with outputs.
+- Reads images (PNG, JPG, GIF, WEBP, BMP) and presents them visually. Reads PDFs as the text and an image of each page via the \`pages\` parameter (e.g. "1-5", max 20 pages/request; not needed up to 10 pages). Reads audio and video files (MP3, WAV, M4A, MP4, MOV, MKV, WEBM…) as their length, a timed transcript and, for a video, pictures taken at regular intervals; \`time\` (e.g. "1:00-3:30") reads one part, 30 minutes at most per call. Reads Jupyter notebooks (.ipynb) as cells with outputs.
 - Reading a directory lists its direct entries; a missing file returns an error with similar names, and an empty file a system reminder rather than content.
 - Do NOT re-read a file you just edited to verify — Edit/Write would have errored if the change failed, and Hector Code tracks file state for you.`
 Write.descriptionLarge = `Writes a file to the local filesystem, overwriting if one exists.

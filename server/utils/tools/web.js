@@ -11,6 +11,12 @@ const { resolveProvider, missingConfiguration, searchThroughProvider } = require
 
 const MAX_BYTES = 2 * 1024 * 1024
 
+// En deçà, une page HTML est « presque vide » : sans doute construite par JavaScript, ou page
+// d'attente. Seuil commun avec WebFetch d'Hector Code.
+const THIN_PAGE_CHARS = 400
+
+const isHtml = (type) => type === 'text/html' || type === 'application/xhtml+xml'
+
 // Formats lisibles par défaut (outils du chat). Un appelant peut en accepter
 // d'autres avec l'option `types` : type exact, ou « famille/* » (ex. text/*).
 const DEFAULT_TYPES = ['text/html', 'application/xhtml+xml', 'text/plain', 'application/json']
@@ -139,7 +145,7 @@ function extractPage({ text, type, url }, { full = false } = {}) {
   let title = url
   let content = text
   const links = []
-  if (type === 'text/html' || type === 'application/xhtml+xml') {
+  if (isHtml(type)) {
     const $ = cheerio.load(text)
     title = $('title').first().text().trim() || url
     $('script, style, noscript, nav, footer, header, aside, form, iframe, svg, [hidden], [aria-hidden="true"]').remove()
@@ -152,7 +158,7 @@ function extractPage({ text, type, url }, { full = false } = {}) {
     content = (main.length ? main : $('body')).text()
   }
   content = content.replace(/[ \t]+/g, ' ').replace(/ *\n */g, '\n').replace(/\n{3,}/g, '\n\n').trim()
-  if (!content) throw new Error('Aucun texte lisible dans cette page. Le site peut nécessiter JavaScript.')
+  if (!content) throw Object.assign(new Error('Aucun texte lisible dans cette page. Le site peut nécessiter JavaScript.'), { jsRendered: isHtml(type) })
   return { title: title.slice(0, 300), url, content: full ? content : content.slice(0, 10000), links, truncated: !full && content.length > 10000 }
 }
 
@@ -169,7 +175,18 @@ function collectUrls(value, urls = new Set()) {
 async function webFetch({ url }, context) {
   const target = parseUrl(url); target.hash = ''
   if (!context.knownUrls?.has(target.href)) throw new Error('Cette URL n’est pas encore apparue dans la conversation. Recherchez-la ou demandez-la à l’utilisateur.')
-  const result = extractPage(await requestText(url, { signal: context.signal }), { full: true })
+  const page = await requestText(url, { signal: context.signal })
+  // Le navigateur intégré n'est nommé que s'il est appelable dans ce tour : réglage actif, outil
+  // présent (la recherche approfondie n'a que les outils web) et utilisateur là pour donner son
+  // accord (pas dans une tâche planifiée).
+  const browser = !context.scheduled && context.canUse?.('browser_navigate') === true
+  let result
+  try {
+    result = extractPage(page, { full: true })
+  } catch (err) {
+    if (!err.jsRendered || !browser) throw err
+    throw new Error(`Aucun texte lisible dans cette page : elle est sans doute construite par JavaScript, que web_fetch n’exécute pas. Ensuite : ouvrez-la dans le navigateur intégré avec browser_navigate {"url": "${page.url}"}, puis lisez-la avec browser_page_text.`)
+  }
   if (context.conversationId) {
     const { saveArtifact } = require('./storage')
     result.file = saveArtifact(context.conversationId, `web/${require('node:crypto').randomUUID()}.txt`, result.content)
@@ -177,7 +194,8 @@ async function webFetch({ url }, context) {
   result.totalCharacters = result.content.length
   result.truncated = result.content.length > 16000
   result.content = result.content.slice(0, 16000)
-  const next = fetchNext(result, context.promptProfile)
+  const thin = browser && isHtml(page.type) && result.totalCharacters < THIN_PAGE_CHARS
+  const next = fetchNext(result, context.promptProfile, { thin })
   if (next) result.next = next
   return result
 }
@@ -186,8 +204,13 @@ async function webFetch({ url }, context) {
 // sous les yeux au moment de décider, bien plus que le prompt système du début.
 // Gros modèle (profile 'large', utils/modelSize) : seulement ce qu'il ne peut pas deviner (texte
 // coupé, chemin du texte complet), sans étape dictée.
-function fetchNext({ truncated, totalCharacters, file, url, title }, profile = null) {
+// `thin` : page HTML presque vide, et navigateur intégré appelable. « Complete page text » ferait
+// croire que la page a été lue. L'ouverture reste conditionnelle : une page peut être courte par
+// nature, et l'ouvrir demande l'accord de l'utilisateur.
+function fetchNext({ truncated, totalCharacters, file, url, title }, profile = null, { thin = false } = {}) {
+  const little = `Little text came back (${totalCharacters} characters): the page may be built by JavaScript, which web_fetch does not run, or show a placeholder.`
   if (profile === 'large') {
+    if (thin) return `${little} The built-in browser (browser_navigate) shows it as a person would see it.`
     if (!truncated) return ''
     return `Only the first 16000 of ${totalCharacters} characters are shown.` + (file ? ` The complete text is saved at "${file.path}" (readable with view).` : '')
   }
@@ -195,6 +218,7 @@ function fetchNext({ truncated, totalCharacters, file, url, title }, profile = n
   // à un petit modèle, lui donner le lien Markdown exact, si.
   const label = String(title || '').replace(/[[\]]/g, '').trim() || new URL(url).hostname
   const cite = `In your answer, cite this page with the Markdown link [${label.slice(0, 80)}](${url}) next to the facts taken from it.`
+  if (thin) return `${little} If what you need is not in this text, open the page in the built-in browser with browser_navigate {"url": "${url}"}, then read it with browser_page_text. ${cite}`
   if (!truncated) return `Complete page text. ${cite} If the question depends on details this page does not settle, read another result or search again with different words.`
   return `Only the first 16000 of ${totalCharacters} characters are shown.`
     + (file ? ` The complete text is saved at "${file.path}": call view with that path and a start_line to keep reading if the part you need is missing.` : '')
@@ -327,4 +351,4 @@ async function imageSearch({ query }, { settings, signal }) {
   return { query, images: usable }
 }
 
-module.exports = { parseUrl, isPublicAddress, acceptsType, requestText, extractPage, webFetch, webSearch, imageSearch, collectUrls, searchNext, fetchNext }
+module.exports = { parseUrl, isPublicAddress, acceptsType, requestText, extractPage, webFetch, webSearch, imageSearch, collectUrls, searchNext, fetchNext, THIN_PAGE_CHARS }

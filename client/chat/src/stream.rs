@@ -28,7 +28,7 @@ pub enum StreamEvent {
 
 /// Traduit un événement SSE ; `None` pour un événement inconnu ou illisible.
 pub fn decode(ev: &SseEvent) -> Option<StreamEvent> {
-    let parse = || serde_json::from_str::<Value>(&ev.data).ok();
+    let parse = || hector_core::api::parse_json(ev.data.as_bytes()).ok();
     match ev.event.as_str() {
         "attachments" => parse().and_then(|v| {
             let message_id = v.opt_str("messageId")?.to_owned();

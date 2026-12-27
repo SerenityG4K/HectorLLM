@@ -3,6 +3,7 @@ const fs = require('node:fs')
 const path = require('node:path')
 const { workspace, safePath, readText, replaceUnique, artifact } = require('./storage')
 const { text, integer, list } = require('./schema')
+const { markWritten, realPath } = require('./urlTrust')
 const enabled = (s) => s.tools?.files === true
 const filePath = text('Path relative to this conversation workspace, e.g. outputs/report.md.', 300, { minLength: 1 })
 
@@ -23,13 +24,23 @@ function extractedText(root, relative, file) {
   return fs.readFileSync(side, 'utf8')
 }
 
+/** Écrit un fichier de l'espace, sauf le texte extrait d'une pièce jointe, que `view` rend à la place du fichier. */
+function write(c, p, content, { create = false } = {}) {
+  const root = workspace(c.conversationId)
+  const file = safePath(root, p, { mkdir: create })
+  const [folder] = path.relative(realPath(root), realPath(path.dirname(file))).split(path.sep)
+  if (folder === EXTRACTED_DIR) throw new Error('Ce dossier est réservé au texte extrait des fichiers joints : écrivez dans outputs/.')
+  fs.writeFileSync(file, typeof content === 'function' ? content(file) : content, create ? { flag: 'wx' } : undefined)
+  markWritten(c, p)
+}
+
 const tools = [
   { name: 'create_file', label: 'Création d’un fichier', group: 'files', mutates: true, cache: false,
     description: 'Create a new UTF-8 file in this chat workspace. Fails if the path exists.', properties: { path: filePath, content: text('Exact contents, including newlines.', 200000) }, enabled,
-    execute: ({ path: p, content }, c) => { fs.writeFileSync(safePath(workspace(c.conversationId), p, { mkdir: true }), content, { flag: 'wx' }); return { created: p } } },
+    execute: ({ path: p, content }, c) => { write(c, p, content, { create: true }); return { created: p } } },
   { name: 'str_replace', label: 'Modification d’un fichier', group: 'files', mutates: true, cache: false,
     description: 'Replace exactly one literal occurrence in an existing text file. Fails if absent or ambiguous.', properties: { path: filePath, old_str: text('Exact unique text.', 100000, { minLength: 1 }), new_str: text('Replacement.', 100000) }, enabled,
-    execute: ({ path: p, old_str, new_str }, c) => { const f = safePath(workspace(c.conversationId), p); fs.writeFileSync(f, replaceUnique(readText(f), old_str, new_str)); return { updated: p } } },
+    execute: ({ path: p, old_str, new_str }, c) => { write(c, p, (f) => replaceUnique(readText(f), old_str, new_str)); return { updated: p } } },
   // Chargé d'emblée : c'est la suite naturelle d'une page web tronquée par web_fetch,
   // et un modèle qui doit d'abord découvrir l'outil renonce plutôt que de continuer.
   { name: 'view', label: 'Lecture d’un fichier', group: 'files', core: true, cache: false,

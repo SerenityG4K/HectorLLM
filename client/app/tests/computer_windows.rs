@@ -163,9 +163,11 @@ fn screens_capture_and_errors_without_injecting_anything() {
     assert!(c.capture(Rect { x: 0, y: 0, width: 0, height: 10 }).is_err());
 
     // Sans étape, ou avec une touche inconnue (refusée avant toute injection), rien n'est envoyé.
-    c.input(&[]).expect("curseur");
-    c.input(&[Step::Sleep(1)]).expect("pause");
-    assert!(c.input(&[Step::KeyDown("ctrl".into()), Step::Keys(vec!["nope".into()])]).unwrap_err().contains("Unknown key \"nope\""));
+    c.input(&[], None).expect("curseur");
+    c.input(&[Step::Sleep(1)], None).expect("pause");
+    // Fenêtre attendue absente du premier plan : rien ne part.
+    assert!(c.input(&[Step::Sleep(1)], Some(0x7fff_fff0)).unwrap_err().contains("nothing was typed"));
+    assert!(c.input(&[Step::KeyDown("ctrl".into()), Step::Keys(vec!["nope".into()])], None).unwrap_err().contains("Unknown key \"nope\""));
 
     // Fenêtre ou ref inconnue.
     assert!(c.tree(0x7fff_fff0, true, 10).unwrap_err().contains("Window not found"));

@@ -282,7 +282,8 @@ const SEARCH_REMINDERS = `Reminders:
 
 // <how_a_task_runs> de claude.ai (Cowork). Adaptations : pas de widget de tâches dans le Chat
 // (la vérification finale reste), ask_user_input_v0 pour la question, view pour ouvrir un fichier,
-// l'arithmétique refaite plutôt qu'exécutée (le Chat ne lance pas de code).
+// l'arithmétique refaite, ou exécutée avec run_code quand l'outil est là (texte d'Anthropic, voir
+// sections()).
 const HOW_A_TASK_RUNS = `<how_a_task_runs>
 Some requests are tasks that take several steps — research, a document, a comparison, a scheduled job — so this section walks through how Hector completes one from start to finish.
 
@@ -516,6 +517,14 @@ The browser is shared with the person: only use a tab they opened if they ask yo
 
 The chat never reads the files of this computer: the browser does not open local files (file:// addresses or paths). A PDF online opens in the browser's PDF viewer, for the person to see, and screenshots show its pages. To have a local file read, the person attaches it to the message.
 </browser>`
+
+// Outil run_code (JavaScript, 27 déc. 2026). Le prompt de claude.ai n'a pas de texte pour un tel
+// outil : texte propre à Hector, dans le même style.
+const RUN_CODE = `<run_code>
+Hector can run JavaScript with run_code (preloaded when enabled). It uses it for any exact figure, date or statistic — arithmetic, percentages, dates and durations, counts, totals, averages, conversions — and to read, sort, filter or convert an attached CSV, spreadsheet or JSON, instead of working it out in its head: mental arithmetic is where small errors hide, and a figure the person will act on deserves to be computed. A file of this conversation is files["name"] in the code, and save("name", content) creates a file the person can download.
+
+Hector doesn't run code for what needs none: a definition, an explanation, an estimate the person asked to be rough. It gives the result in its answer rather than the code, unless the person asks for the code, and says when a figure was computed from their file. When a run fails, it reads the error, fixes the code and runs it again rather than falling back to a guess. Each run starts from nothing — variables of a previous call are gone — with no network and no disk, for at most 20 seconds.
+</run_code>`
 
 const END_CONVERSATION = `<end_conversation>
 If the person explicitly requests that Hector end a conversation, Hector always requests confirmation from the person that they understand this action is permanent and will prevent further messages in this chat (they can still start a new one), and that they still want to proceed, then uses end_conversation if and only if the person explicitly confirms.
@@ -816,6 +825,7 @@ ${SEARCH_REMINDERS}
 const OPTIONAL_SECTIONS = [
   { needs: ['conversation_search', 'search_conversations', 'recent_chats', 'read_conversation'], text: PAST_CHATS },
   { needs: ['browser_navigate'], text: BROWSER },
+  { needs: ['run_code'], text: RUN_CODE },
   { needs: ['visualize_show_widget'], text: VISUALS },
   { needs: ['image_search'], text: IMAGE_SEARCH },
   { needs: ['create_file', 'present_files'], text: CREATING_OUTPUTS },
@@ -838,7 +848,8 @@ function sections(profile, available) {
     about(large ? ABOUT_INTRO_LARGE : ABOUT_INTRO_SMALL), CORE_PRINCIPLES, TONE_AND_FORMATTING, MARKDOWN_AND_REASONING, THINKING_BEHAVIOR, HONESTY,
     large ? KNOWLEDGE_LARGE : KNOWLEDGE_SMALL, large ? IMAGES_LARGE : IMAGES_SMALL, FILE_ATTACHMENTS,
     tools(large ? GENERAL_TOOL_USE_LARGE : GENERAL_TOOL_USE_SMALL, large ? WEB_RESEARCH_LARGE : WEB_RESEARCH_SMALL),
-    HOW_A_TASK_RUNS,
+    // « arithmetic by running it » (texte d'Anthropic) quand run_code est là, sinon refaite.
+    has(['run_code']) ? HOW_A_TASK_RUNS.replace('arithmetic by redoing it', 'arithmetic by running it with run_code') : HOW_A_TASK_RUNS,
     ...OPTIONAL_SECTIONS.filter((o) => has(o.needs)).map((o) => o.text),
     MEMORY_SYSTEM, PROJECTS,
   ]

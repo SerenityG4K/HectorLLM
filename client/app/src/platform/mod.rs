@@ -337,6 +337,8 @@ impl hector_core::desktop::Desktop for WinDesktop {
 #[cfg(windows)]
 mod apps;
 #[cfg(windows)]
+mod audio;
+#[cfg(windows)]
 mod clipboard;
 #[cfg(windows)]
 mod computer;
@@ -345,13 +347,21 @@ mod hook;
 #[cfg(windows)]
 mod input;
 #[cfg(windows)]
+mod media_extract;
+#[cfg(windows)]
 mod uia;
 #[cfg(windows)]
 mod video;
 
 #[cfg(windows)]
 pub use computer::WinComputer;
+/// Son et images d'un fichier pour l'outil Read (`crate::media_extract`).
+#[cfg(windows)]
+pub(crate) use media_extract::extract as extract_media;
 /// Vidéos et aperçus de la visionneuse (`hector_core::media::Backend`), installés au
 /// démarrage (`main.rs`).
 #[cfg(windows)]
 pub use video::WinMedia;
+/// Micro de la saisie vocale (`hector_core::speech::Microphone`).
+#[cfg(windows)]
+pub use audio::WinMicrophone;

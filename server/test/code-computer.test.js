@@ -59,7 +59,7 @@ class FakeClient {
   }
 
   publish() {
-    host.updateState({ available: true, displays: [DISPLAY], pill: this.pill, expanded: this.expanded || null })
+    host.updateState({ available: true, displays: [DISPLAY], pill: this.pill, passthrough: this.passthrough, expanded: this.expanded || null })
   }
 
   onFrame(text) {
@@ -335,6 +335,53 @@ test('pastille : évitement d’un clic qui tombe dessus ; arrêt (Arrêter / É
   assert.deepEqual(client.steps[0], { move: [1800, 40] })
   host.stop({ sessionId: ctx.sessionId })
   assert.deepEqual(client.events.at(-1), { type: 'pill', sessionId: ctx.sessionId, active: false, label: null })
+})
+
+test('petite vue : traversée par la souris, elle ne bouge pas pour un clic ; la fenêtre vérifiée est gardée pour la frappe', async () => {
+  client.passthrough = true
+  client.publish()
+  const ctx = ctxFor()
+  await ComputerAccess.execute({ apps: ['Bloc-notes', 'Visual Studio Code'] }, ctx)
+  await ComputerAction.execute({ action: 'screenshot' }, ctx)
+  // [860, 20] → 1720, 40 : sous la pastille.
+  await ComputerAction.execute({ action: 'left_click', coordinate: [860, 20] }, ctx)
+  assert.ok(client.steps.some((s) => s.move?.[0] === 1720 && s.move?.[1] === 40), 'le clic part au même endroit')
+  assert.ok(!client.events.some((e) => e.avoid), 'la vue n’est pas écartée')
+  await ComputerAction.execute({ action: 'type', text: 'abc' }, ctx)
+  assert.equal(client.requests.filter((r) => r.op === 'input').at(-1).args.expect, 11)
+})
+
+test('la pastille est en place avant de lire la fenêtre au premier plan (frappe, arbre)', async () => {
+  for (const [tool, input, label] of [[ComputerAction, { action: 'key', text: 'ctrl+s' }, 'Touches : Ctrl+S'], [ComputerReadScreen, {}, 'Lecture de l’écran']]) {
+    client = new FakeClient()
+    client.connect()
+    // Hector est devant tant que sa fenêtre n'est pas réduite.
+    const base = client.answer.bind(client)
+    client.answer = (op, a) => (op === 'foreground' && !client.pill ? { window: WINDOWS[3] } : base(op, a))
+    const ctx = ctxFor()
+    await ComputerAccess.execute({ apps: ['Bloc-notes'] }, ctx)
+    const r = await tool.execute(input, ctx)
+    assert.match(r.output, /Bloc-notes/)
+    assert.equal(client.events.find((e) => e.type === 'pill').label, label)
+  }
+})
+
+test('sans accès accordé, une frappe refusée ne réduit pas la fenêtre', async () => {
+  await assert.rejects(ComputerAction.execute({ action: 'type', text: 'x' }, ctxFor()))
+  assert.ok(!client.events.some((e) => e.type === 'pill'))
+})
+
+test('attente : annoncée dans la pastille, coupée par l’arrêt du tour', async () => {
+  const stop = new AbortController()
+  const ctx = ctxFor({ signal: stop.signal })
+  await ComputerAccess.execute({ apps: ['Bloc-notes'] }, ctx)
+  await ComputerAction.execute({ action: 'screenshot' }, ctx)
+  const started = Date.now()
+  const waiting = ComputerAction.execute({ action: 'wait', duration: 20 }, ctx)
+  setTimeout(() => stop.abort(), 50)
+  await assert.rejects(waiting, /Interrupted/)
+  assert.ok(Date.now() - started < 2000)
+  assert.equal(client.events.filter((e) => e.type === 'pill').at(-1).label, 'Attente de 20 s')
 })
 
 test('pastille : une demande à l’utilisateur de la session qui pilote rend la fenêtre (la carte y est)', async () => {

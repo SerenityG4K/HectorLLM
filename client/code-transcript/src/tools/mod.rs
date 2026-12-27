@@ -1,7 +1,7 @@
 //! Rendus par famille d'outils (`blocks/{File,Search,Shell,Web,Meta}Tools.jsx`, puis les
 //! outils ajoutés depuis : sous-agents, tâches, planification, worktrees et LSP, remises
 //! à l'utilisateur, MCP, navigateur intégré et serveurs de dev, terminal intégré,
-//! contrôle de l'ordinateur) et
+//! contrôle de l'ordinateur, sessions passées) et
 //! petites lectures tolérantes du JSON des outils (sémantique JavaScript : `Number()`,
 //! `typeof`, valeurs « vraies »).
 
@@ -14,6 +14,7 @@ pub(crate) mod meta;
 pub(crate) mod report;
 pub(crate) mod schedule;
 pub(crate) mod search;
+pub(crate) mod sessions;
 pub(crate) mod shell;
 pub(crate) mod tasks;
 pub(crate) mod terminal;

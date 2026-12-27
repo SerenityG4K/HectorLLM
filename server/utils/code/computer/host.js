@@ -23,7 +23,7 @@ class HostError extends Error {
 }
 
 function emptyState() {
-  return { available: false, error: null, displays: [], pill: null, expanded: null }
+  return { available: false, error: null, displays: [], pill: null, passthrough: false, expanded: null }
 }
 
 const int = (v) => (Number.isFinite(Number(v)) ? Math.round(Number(v)) : null)
@@ -53,6 +53,8 @@ function normalizeState(body) {
     }
   }
   out.pill = rect(body.pill)
+  // La souris du modèle traverse la pastille : rien à écarter avant un clic.
+  out.passthrough = body.passthrough === true
   // Session dont l'utilisateur a agrandi la fenêtre (« Agrandir ») : pas de pastille pour elle
   // jusqu'à la fin de son tour.
   if (typeof body.expanded === 'string' && body.expanded && body.expanded.length <= 200) out.expanded = body.expanded

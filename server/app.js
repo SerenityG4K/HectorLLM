@@ -56,6 +56,8 @@ function createApp() {
   app.use('/api/research', require('./endpoints/research'))
   // Mises à jour de l'application (versions publiées sur GitHub).
   app.use('/api/update', require('./endpoints/update'))
+  // Reconnaissance vocale locale (dictée, lecture audio et vidéo).
+  app.use('/api/speech', require('./endpoints/speech'))
   // Hector Code (agent de programmation) : sessions, tours en SSE, rewind…
   // Routeurs facultatifs d'Hector Code (serveurs MCP, serveurs de langage, navigateur, terminal, git) :
   // absents = ignorés.

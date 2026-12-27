@@ -564,9 +564,6 @@ const WEB_SEARCH_DESCRIPTION = `Searches the web and returns the top results (ti
 - Write short keyword queries. Account for today's date given in <env>: when the user wants the latest information, search for the current year, not a past one.
 - If nothing relevant comes back, search again with different words (a synonym, the other language, the official product name); never repeat the same query.`
 
-// En deçà, une page « vide » : sans doute construite par JavaScript (navigateur intégré).
-const THIN_PAGE_CHARS = 400
-
 const WEB_FETCH_DESCRIPTION = `Fetches a public web page and returns its content as Markdown.
 - Takes a URL and an optional prompt describing what you are looking for in the page.
 - HTML is converted to Markdown (navigation, scripts and page chrome removed); text, Markdown, JSON and source files are returned as is.
@@ -742,7 +739,7 @@ const WebFetch = {
     // Très peu de texte dans une page HTML : page construite par JavaScript ou page d'attente.
     // Pas pour une réponse JSON ou texte, courte par nature (essai n° 60 du 18 déc. 2026 : un
     // taux de change de 94 caractères signalé comme page JavaScript).
-    if (doc.html && total < THIN_PAGE_CHARS && ctx?.toolset?.byName?.BrowserNavigate) {
+    if (doc.html && total < webTools().THIN_PAGE_CHARS && ctx?.toolset?.byName?.BrowserNavigate) {
       note += `\nLittle text came back: the page may be built by JavaScript or show a placeholder. Next: open it in the built-in browser with BrowserNavigate {"url": "${doc.finalUrl}"} to see it as a person would.`
     }
     return {

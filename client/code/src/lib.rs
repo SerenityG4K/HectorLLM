@@ -21,6 +21,7 @@ mod git;
 mod header;
 mod images;
 mod meter;
+mod mini;
 mod model_menu;
 mod new_session;
 mod paint;
@@ -47,6 +48,8 @@ use hector_core::util::now_ms;
 use hector_core::widgets::{self as w, Tone};
 use hector_core::{Request, SettingsTab, Shared, Task, native};
 use hector_terminal::TerminalPanel;
+
+pub use mini::MiniSession;
 
 use agents_dialog::{AgentsDialog, AgentsOut};
 use bar::{BarReasoning, BarView};
@@ -247,6 +250,8 @@ impl CodeMode {
         browser.set_session(active.as_deref());
         if active != self.last_active {
             self.last_active = active.clone();
+            // Ce qu'on dictait à l'autre session ne va pas dans celle-ci.
+            self.composer.dictation.leave();
             self.transcript.reset();
             self.menu = None;
             self.tasks_panel = None;
@@ -276,6 +281,9 @@ impl CodeMode {
             None => (None, None),
         };
         self.terminal.shortcuts(&ctx, term_cwd.as_deref(), term_session.as_deref());
+        // Dictée au clavier : son Échap l'annule, sans interrompre le tour.
+        let free = self.dialog.is_none() && self.confirm.is_none() && self.menu.is_none() && !self.terminal.has_focus(&ctx);
+        self.composer.dictation.keys(&ctx, &shared.speech, composer::input_id(), active.is_some(), free);
         self.global_keys(&ctx);
 
         // --- Barre latérale ---
@@ -397,6 +405,7 @@ impl CodeMode {
                             agent,
                             blocked: self.dialog.is_some() || self.confirm.is_some() || self.git_panel.open && self.git_panel.modal() || self.menu.is_some() || self.tasks_panel.is_some() || egui::Popup::is_any_open(ui.ctx()),
                             bar: bar_view.as_ref(),
+                            voice: Some(&shared.speech),
                         };
                         composer_out = self.composer.show(ui, &view);
                     });
@@ -1099,6 +1108,9 @@ impl CodeMode {
         }
         if let Some(id) = out.remove_queued {
             self.store.remove_queued(&id);
+        }
+        if out.voice_settings {
+            shared.request(Request::OpenSettings(SettingsTab::Voice));
         }
         if out.interrupt {
             self.store.interrupt();

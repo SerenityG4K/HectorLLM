@@ -305,13 +305,46 @@ fn decode_json(status: u16, raw: &[u8]) -> ApiResult<Value> {
     let parsed = if raw.iter().all(u8::is_ascii_whitespace) {
         Ok(Value::Null)
     } else {
-        serde_json::from_slice::<Value>(raw)
+        parse_json(raw)
     };
     if (200..300).contains(&status) {
         parsed.map_err(|_| ApiError { status, message: "Réponse du serveur illisible.".into(), data: None })
     } else {
         Err(http_error(status, parsed.ok()))
     }
+}
+
+/// JSON venu du serveur. JavaScript accepte un demi-caractère (un émoji coupé en deux par un
+/// outil ou un modèle), pas `serde_json` : il devient « � », au lieu de rendre toute la réponse
+/// illisible.
+pub fn parse_json(raw: &[u8]) -> serde_json::Result<Value> {
+    serde_json::from_slice(raw).or_else(|e| if raw.windows(3).any(|w| w.eq_ignore_ascii_case(b"\\ud")) { serde_json::from_slice(&mend_surrogates(raw)) } else { Err(e) })
+}
+
+/// Remplace les demi-caractères échappés (`\ud83d` sans sa moitié) par `\ufffd`.
+fn mend_surrogates(raw: &[u8]) -> Vec<u8> {
+    let unit = |at: usize| -> Option<u16> {
+        let s = raw.get(at..at + 6).filter(|s| s.starts_with(b"\\u"))?;
+        u16::from_str_radix(std::str::from_utf8(&s[2..]).ok()?, 16).ok()
+    };
+    let mut out = Vec::with_capacity(raw.len());
+    let mut i = 0;
+    while i < raw.len() {
+        let take = match unit(i) {
+            Some(0xD800..=0xDBFF) if matches!(unit(i + 6), Some(0xDC00..=0xDFFF)) => 12,
+            Some(0xD800..=0xDFFF) => {
+                out.extend_from_slice(b"\\ufffd");
+                i += 6;
+                continue;
+            }
+            _ if raw[i] == b'\\' => 2,
+            _ => 1,
+        };
+        let end = (i + take).min(raw.len());
+        out.extend_from_slice(&raw[i..end]);
+        i = end;
+    }
+    out
 }
 
 /// Raccourcis de lecture dans une valeur JSON.
@@ -372,6 +405,10 @@ mod tests {
         let e = decode_json(400, br#"{"error":"Nom requis."}"#).unwrap_err();
         assert_eq!(e.status, 400);
         assert_eq!(e.message, "Nom requis.");
+        // Émoji coupé en deux : la réponse reste lisible.
+        let v = decode_json(200, br#"{"a":"x\ud83d","b":"\ud83d\ude00 \\ud83d","c":"\uDE00\ud83d\ud83d\ude00"}"#).unwrap();
+        assert_eq!((v.str_of("a"), v.str_of("b"), v.str_of("c")), ("x\u{fffd}", "\u{1f600} \\ud83d", "\u{fffd}\u{fffd}\u{1f600}"));
+        assert!(parse_json(br#"{"a":"\ud83d"#).is_err());
         let e = decode_json(502, b"<html>").unwrap_err();
         assert_eq!(e.message, "HTTP 502");
         assert_eq!(decode_json(204, b"").unwrap(), Value::Null);

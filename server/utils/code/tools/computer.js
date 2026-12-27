@@ -362,6 +362,8 @@ const ComputerReadScreen = {
     const sessionId = ctx.sessionId
     const signal = ctx.signal
     let w = null
+    // La pastille d'abord : sinon la fenêtre au premier plan serait celle d'Hector.
+    if (c.access.hasAny(sessionId)) await c.pillOn(sessionId, 'Lecture de l’écran', { signal })
     if (input.window || input.app) {
       const { windows = [] } = await c.host.request('windows', {}, { signal })
       if (input.window) w = windows.find((x) => String(x.id) === String(input.window))
@@ -571,7 +573,7 @@ After an action you get the window in front, not a screenshot: take one (or read
     if (action === 'zoom') return zoom(c, input, ctx)
     if (action === 'wait') {
       const s = Math.max(0, Math.min(30, Number(input.duration) || 1))
-      await new Promise((resolve) => setTimeout(resolve, s * 1000))
+      await c.pause(sessionId, s, { signal })
       return { output: `Waited ${s} s.`, display: { action, duration: s } }
     }
     if (action === 'cursor_position') {
@@ -597,6 +599,10 @@ After an action you get the window in front, not a screenshot: take one (or read
     if (action === 'type' || action === 'key' || action === 'hold_key') {
       if (typeof input.text !== 'string' || !input.text) throw new Error(`text is required for ${action}.`)
       const chords = action === 'type' ? null : c.parseKeys(input.text)
+      if (action === 'hold_key' && chords.length !== 1) throw new Error('hold_key takes one combination (e.g. "shift" or "ctrl+alt").')
+      const label = action === 'type' ? 'Saisie de texte' : `${action === 'key' ? 'Touches' : 'Touches maintenues'} : ${keyLabel(chords)}`
+      // La pastille d'abord : tant que la fenêtre d'Hector est devant, c'est elle qui serait lue.
+      if (c.access.hasAny(sessionId)) await c.pillOn(sessionId, label, { signal })
       const fg = (await c.host.request('foreground', {}, { signal })).window
       const denied = c.access.check(sessionId, action, fg)
       if (denied) throw new Error(denied)
@@ -606,20 +612,10 @@ After an action you get the window in front, not a screenshot: take one (or read
         if (shell) throw new Error(`The Windows key acts on the Windows shell: ${shell}`)
       }
       let steps
-      let label
-      if (action === 'type') {
-        steps = [{ text: input.text }]
-        label = 'Saisie de texte'
-      } else if (action === 'key') {
-        steps = c.keySteps(chords, Math.max(1, Math.min(100, Number(input.repeat) || 1)))
-        label = `Touches : ${keyLabel(chords)}`
-      } else {
-        if (chords.length !== 1) throw new Error('hold_key takes one combination (e.g. "shift" or "ctrl+alt").')
-        steps = c.holdSteps(chords[0], Number(input.duration) || 1)
-        label = `Touches maintenues : ${keyLabel(chords)}`
-      }
-      await c.pillOn(sessionId, label, { signal })
-      await c.input(steps, { signal })
+      if (action === 'type') steps = [{ text: input.text }]
+      else if (action === 'key') steps = c.keySteps(chords, Math.max(1, Math.min(100, Number(input.repeat) || 1)))
+      else steps = c.holdSteps(chords[0], Number(input.duration) || 1)
+      await c.input(steps, { signal, expect: fg?.id })
       const what = action === 'type' ? `Typed ${input.text.length} characters` : action === 'key' ? `Pressed ${input.text}${Number(input.repeat) > 1 ? ` ×${input.repeat}` : ''}` : `Held ${input.text} for ${Number(input.duration) || 1} s`
       return afterInput(c, ctx, [`${what} in ${windowLine(fg, sessionId)}.`], { action, keys: action === 'type' ? null : keyLabel(chords), text: action === 'type' ? clip(input.text, 200) : null })
     }

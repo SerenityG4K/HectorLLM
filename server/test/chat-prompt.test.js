@@ -61,7 +61,7 @@ test('prompt Chat : passages de claude.ai repris en entier', () => {
 })
 
 test('prompt Chat : les sections propres à un outil suivent les outils disponibles', () => {
-  const OPTIONAL = { '<browser>': 'browser_navigate', '<past_chats_tools>': 'conversation_search', '<visuals>': 'visualize_show_widget', '<using_image_search_tool>': 'image_search', '<creating_outputs>': 'create_file', '<end_conversation>': 'end_conversation' }
+  const OPTIONAL = { '<run_code>': 'run_code', '<browser>': 'browser_navigate', '<past_chats_tools>': 'conversation_search', '<visuals>': 'visualize_show_widget', '<using_image_search_tool>': 'image_search', '<creating_outputs>': 'create_file', '<end_conversation>': 'end_conversation' }
   const none = chat.chatSystemPrompt('small', { tools: ['web_search', 'web_fetch'] })
   for (const tag of Object.keys(OPTIONAL)) assert.ok(!none.includes(tag), `sans l'outil : ${tag}`)
   for (const [tag, tool] of Object.entries(OPTIONAL)) {
@@ -90,4 +90,14 @@ test('prompt Chat : section navigateur (textes d’Anthropic adaptés), seulemen
     'the browser does not open local files',
   ]) assert.ok(p.includes(expected), `absent : ${expected.slice(0, 80)}`)
   assert.ok(!p.includes('Claude'))
+})
+
+test('prompt Chat : run_code, et la vérification de l’arithmétique qui suit l’outil', () => {
+  const withCode = chat.chatSystemPrompt('small', { tools: ['run_code'] })
+  assert.ok(withCode.includes('<run_code>'))
+  assert.ok(withCode.includes('instead of working it out in its head'))
+  assert.ok(withCode.includes('arithmetic by running it with run_code'))
+  const without = chat.chatSystemPrompt('small', { tools: ['web_search'] })
+  assert.ok(!without.includes('<run_code>'))
+  assert.ok(without.includes('arithmetic by redoing it'))
 })

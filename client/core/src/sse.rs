@@ -15,12 +15,12 @@ pub struct SseEvent {
 impl SseEvent {
     /// Données JSON de l'événement (objet vide si illisible).
     pub fn json(&self) -> Value {
-        serde_json::from_str(&self.data).unwrap_or(Value::Object(Default::default()))
+        crate::api::parse_json(self.data.as_bytes()).unwrap_or(Value::Object(Default::default()))
     }
 
     /// Objet `{ type, seq?, … }` des flux Hector Code (None si illisible).
     pub fn decode_typed(&self) -> Option<Value> {
-        let mut obj = match serde_json::from_str::<Value>(&self.data) {
+        let mut obj = match crate::api::parse_json(self.data.as_bytes()) {
             Ok(Value::Object(m)) => m,
             _ => return None,
         };

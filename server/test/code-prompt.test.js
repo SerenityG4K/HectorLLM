@@ -844,7 +844,7 @@ test('listAgents / getAgent : intégrés, personnalisés, compatibilité et alia
   assert.equal(general.tools, null)
   assert.ok(!general.readOnly)
   // LS et Glob retirés (17 déc. 2026) : les fichiers se listent et se cherchent avec le shell.
-  assert.deepEqual(explore.tools, ['Read', 'Grep', 'LSP', 'Bash', 'PowerShell', 'TaskOutput', 'WebSearch', 'WebFetch', 'ToolSearch', 'ListMcpResourcesTool', 'ReadMcpResourceTool'])
+  assert.deepEqual(explore.tools, ['Read', 'Grep', 'LSP', 'Bash', 'PowerShell', 'TaskOutput', 'WebSearch', 'WebFetch', 'ToolSearch', 'SessionSearch', 'ListMcpResourcesTool', 'ReadMcpResourceTool'])
   for (const a of [general, explore, plan]) assert.doesNotMatch(a.systemPrompt, /\bGlob\b|\bLS\b|MultiEdit/, a.name)
   assert.match(explore.systemPrompt, /the shell to list a directory or find files by name/)
   assert.equal(explore.readOnly, true)
@@ -1017,4 +1017,20 @@ test('section « Computer use » : textes d’Anthropic, démarche commune, seul
   const noBrowser = section(await prompt.buildSystemPrompt({ ...base, tools: tools.filter((t) => t !== 'BrowserNavigate') }))
   assert.match(noBrowser, /the web tools \(WebFetch\)/)
   assert.doesNotMatch(noBrowser, /BrowserNavigate/)
+})
+
+test('outils SessionSearch et Read (audio, vidéo) : une consigne dans les deux versions, seulement avec l’outil', async () => {
+  const root = dir('sessions-media')
+  const base = { root, platform: 'linux', shellInfo: { bash: '/bin/bash', powershell: null }, model: 'm', memoryFiles: [], git: { isRepo: false } }
+  for (const profile of ['small', 'large']) {
+    const text = await prompt.buildSystemPrompt({ ...base, profile, tools: ['Read', 'Edit', 'Write', 'Bash', 'ToolSearch', 'SessionSearch'] })
+    assert.match(text, /Read also opens audio and video files/)
+    assert.match(text, /instead of asking (them|the user) what it contains/)
+    assert.match(text, /look it up with SessionSearch \(load it with ToolSearch( first)?\) instead of asking them to repeat it/)
+  }
+  const small = await prompt.buildSystemPrompt({ ...base, profile: 'small', tools: ['Read', 'Bash', 'ToolSearch', 'SessionSearch'] })
+  assert.match(small, /People naturally write as if you share their history/)
+  assert.match(small, /Never say you don't see a previous session about that without having searched first\./)
+  const without = await prompt.buildSystemPrompt({ ...base, profile: 'small', tools: ['Edit', 'Bash'] })
+  assert.doesNotMatch(without, /SessionSearch|Read also opens audio/)
 })

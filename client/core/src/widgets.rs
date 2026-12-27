@@ -26,6 +26,36 @@ pub fn cull_despite_accessibility(on: bool) {
     CULL_DESPITE_ACCESSIBILITY.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// Bouton flottant d'une zone qui défile (« Aller en bas »), posé contre `anchor` à 14 px du
+/// bord. Il monte en fondu quand l'utilisateur quitte le bas (`away`) et repart de même ; il
+/// ne se clique que présent.
+pub fn jump_button(ui: &mut Ui, id: Id, area: Rect, anchor: Align2, away: bool, label: &str) -> bool {
+    let shown = motion::toward(ui.ctx(), id.with("shown"), away, motion::BASE);
+    if shown <= 0.0 {
+        return false;
+    }
+    let g = ui.fonts_mut(|f| f.layout_no_wrap(label.to_owned(), FontId::proportional(12.5), *TEXT));
+    let w = 12.0 + 14.0 + 6.0 + g.size().x + 12.0;
+    let rect = anchor.align_size_within_rect(vec2(w, 30.0), area.shrink(14.0));
+    let resp = away.then(|| {
+        let resp = ui.interact(rect, id, Sense::click());
+        resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
+        resp.on_hover_cursor(CursorIcon::PointingHand)
+    });
+    let h = motion::hover(ui.ctx(), id, resp.as_ref().is_some_and(Response::hovered));
+    let press = motion::press(ui.ctx(), id, resp.as_ref().is_some_and(Response::is_pointer_button_down_on));
+    let ((), painted) = motion::record(ui, shown, |ui| {
+        ui.painter().add(Elevation::Raised.shadow().as_shape(rect, CornerRadius::same(RADIUS_SM)));
+        let face = Key::outlined(h).paint(ui.painter(), rect, press, true);
+        icons::paint_centered(ui, pos2(rect.left() + 12.0 + 7.0, face.center().y), 14.0, "chevron-down", TEXT);
+        ui.painter().galley(pos2(rect.left() + 32.0, face.center().y - g.size().y / 2.0), g, *TEXT);
+    });
+    painted.transform(ui.ctx(), motion::offset(vec2(0.0, 8.0 * (1.0 - shown))));
+    let Some(resp) = resp else { return false };
+    focus_ring(ui, &resp, RADIUS_SM);
+    resp.clicked()
+}
+
 /// Contour de focus clavier, identique partout.
 pub fn focus_ring(ui: &Ui, resp: &Response, radius: u8) {
     if resp.has_focus() {

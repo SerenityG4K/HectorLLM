@@ -98,7 +98,7 @@ fn line_with_open(ui: &mut Ui, env: &mut Env<'_>, tone: Tone, segs: &[Seg], tab:
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing = vec2(8.0, 0.0);
             let (_, hit) = rich::show_hits(ui, segs, RichStyle::new(RESULT, tone.color(), LINE));
-            if let Some(id) = tab {
+            if let Some(id) = tab.filter(|_| !env.compact) {
                 ui.add_space(-6.0);
                 ui.vertical(|ui| {
                     ui.add_space(-2.0);

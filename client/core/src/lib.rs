@@ -21,6 +21,7 @@ pub mod providers;
 pub mod quote;
 pub mod reasoning;
 pub mod shared;
+pub mod speech;
 pub mod sse;
 pub mod task;
 pub mod theme;

@@ -251,6 +251,9 @@ fn sent_text(ui: &mut Ui, env: &mut Env<'_>, b: &ToolBlock, label: &str, text: &
 
 /// « Voir les échanges » : fil complet de l'agent (consigne, travail, messages, rapports).
 fn thread_button(ui: &mut Ui, env: &mut Env<'_>, b: &ToolBlock, agent: Option<String>) {
+    if env.compact {
+        return;
+    }
     let id = ui.make_persistent_id(("ct-agent-thread", &b.id));
     let resp = result_block(ui, env, |ui, _| {
         action_button(ui, id, "message-square", Some("Voir les échanges"), "Ouvrir le fil de cet agent : la consigne, ce qu’il écrit et fait, les messages et ses rapports", true, true)

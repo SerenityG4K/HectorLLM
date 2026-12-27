@@ -55,7 +55,7 @@ pub(crate) fn orchestrator_message(ui: &mut Ui, env: &mut Env<'_>, m: &Message, 
     let (name, role) = header(m);
     let label = header_label(m);
     let (text, copy) = user_texts(m);
-    let can_rewind = !m.optimistic && !m.id.is_empty();
+    let can_rewind = !m.optimistic && !m.id.is_empty() && !env.compact;
     let base = ui.make_persistent_id(("ct-orchestrator", &m.id));
     let frame = Frame::new()
         .fill(ACCENT.gamma_multiply(VEIL))
@@ -68,7 +68,7 @@ pub(crate) fn orchestrator_message(ui: &mut Ui, env: &mut Env<'_>, m: &Message, 
         let top = ui.cursor().min;
         // Actions (droite de l'en-tête) : largeur fixe.
         let rewind_w = ui.fonts_mut(|f| f.layout_no_wrap("Revenir ici".into(), FontId::proportional(SMALL), *TEXT_DIM).size().x) + 6.0 + 14.0 + 5.0 + 6.0;
-        let actions_w = 8.0 + 26.0 + if can_rewind { 2.0 + rewind_w } else { 0.0 };
+        let actions_w = if env.compact { 0.0 } else { 8.0 + 26.0 + if can_rewind { 2.0 + rewind_w } else { 0.0 } };
 
         // En-tête : robot, auteur (tronqué s'il le faut), rôle.
         let role_g = role.map(|r| ui.fonts_mut(|f| f.layout_no_wrap(format!(" · {r}"), FontId::proportional(NOTE), *TEXT_DIM)));
@@ -108,14 +108,16 @@ pub(crate) fn orchestrator_message(ui: &mut Ui, env: &mut Env<'_>, m: &Message, 
         // Actions au survol de la bulle.
         let row = Rect::from_min_max(top, pos2(top.x + w, bottom));
         let hovered = ui.rect_contains_pointer(row.expand2(vec2(10.0, 7.0)));
-        let actions_rect = Rect::from_min_size(pos2(top.x + w - actions_w + 8.0, top.y - 1.0), vec2(actions_w - 8.0, 24.0));
-        let mut actions = ui.new_child(UiBuilder::new().max_rect(actions_rect).layout(Layout::left_to_right(Align::Min)));
-        actions.spacing_mut().item_spacing = vec2(2.0, 0.0);
-        copy_action(&mut actions, base.with("copy"), "Copier le message", hovered, move || copy);
-        if can_rewind {
-            let tip = if running { "Disponible une fois le tour terminé" } else { "Revenir à ce message (conversation et/ou fichiers)" };
-            if action_button(&mut actions, base.with("rewind"), "rotate-ccw", Some("Revenir ici"), tip, !running, hovered).clicked() {
-                env.actions.push(crate::TranscriptAction::Rewind { message_id: m.id.clone() });
+        if !env.compact {
+            let actions_rect = Rect::from_min_size(pos2(top.x + w - actions_w + 8.0, top.y - 1.0), vec2(actions_w - 8.0, 24.0));
+            let mut actions = ui.new_child(UiBuilder::new().max_rect(actions_rect).layout(Layout::left_to_right(Align::Min)));
+            actions.spacing_mut().item_spacing = vec2(2.0, 0.0);
+            copy_action(&mut actions, base.with("copy"), "Copier le message", hovered, move || copy);
+            if can_rewind {
+                let tip = if running { "Disponible une fois le tour terminé" } else { "Revenir à ce message (conversation et/ou fichiers)" };
+                if action_button(&mut actions, base.with("rewind"), "rotate-ccw", Some("Revenir ici"), tip, !running, hovered).clicked() {
+                    env.actions.push(crate::TranscriptAction::Rewind { message_id: m.id.clone() });
+                }
             }
         }
         ui.allocate_rect(row, Sense::hover());

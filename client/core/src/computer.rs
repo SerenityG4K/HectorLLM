@@ -136,6 +136,21 @@ pub enum Step {
     Sleep(u64),
 }
 
+/// La fenêtre d'Hector pendant que le modèle pilote (contrat §4) : posée par-dessus tout, sans
+/// jamais prendre le premier plan à l'appli pilotée.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Overlay {
+    /// Fenêtre ordinaire.
+    #[default]
+    Off,
+    /// La souris de l'utilisateur est dessus : elle reçoit clics et molette.
+    Solid,
+    /// La souris la traverse : un clic du modèle va à l'appli en dessous.
+    Through,
+    /// Comme `Through`, à demi transparente : le modèle vient d'agir dessous.
+    Faded,
+}
+
 /// Accès natif à l'ordinateur.
 pub trait Computer: Send + Sync {
     /// Écrans, le principal d'abord.
@@ -149,8 +164,9 @@ pub trait Computer: Send + Sync {
     fn window_at(&self, x: i32, y: i32) -> Option<Window>;
     /// Fenêtres visibles, de haut en bas (ordre Z), sans celles de HectorLLM.
     fn windows(&self) -> Vec<Window>;
-    /// Injecte les étapes ; rend la position du curseur après.
-    fn input(&self, steps: &[Step]) -> Result<(i32, i32), String>;
+    /// Injecte les étapes ; rend la position du curseur après. `expect` : fenêtre qui doit être
+    /// au premier plan pour que les touches partent (celle que le serveur a vérifiée).
+    fn input(&self, steps: &[Step], expect: Option<u64>) -> Result<(i32, i32), String>;
     /// Coupe la saisie en cours (« Arrêter », Échap, requête annulée par le serveur) : `input`
     /// rend une erreur sans envoyer la suite. Appelé depuis un autre fil.
     fn abort_input(&self) {}
@@ -168,6 +184,25 @@ pub trait Computer: Send + Sync {
     fn clipboard(&self, write: Option<&str>) -> Result<String, String>;
     /// Rend la fenêtre principale d'Hector invisible aux captures (pastille) ou visible.
     fn set_capture_excluded(&self, excluded: bool);
+    /// La fenêtre d'Hector est-elle vraiment invisible aux captures ? (Windows avant la version
+    /// 2004 ne sait pas le faire.)
+    fn capture_excluded(&self) -> bool {
+        true
+    }
+    /// Comportement de la fenêtre d'Hector pendant le pilotage. Appelé à chaque image et avant
+    /// chaque entrée injectée : ne change que ce qui diffère.
+    fn set_overlay(&self, _overlay: Overlay) {}
+    /// `set_overlay` sait-il laisser passer la souris ? Sinon le serveur fait écarter la fenêtre
+    /// avant un clic qui tomberait dessus.
+    fn click_through(&self) -> bool {
+        false
+    }
+    /// Position du curseur.
+    fn pointer(&self) -> Option<(i32, i32)> {
+        None
+    }
+    /// Si une fenêtre d'Hector est au premier plan, le rend à la fenêtre juste en dessous.
+    fn yield_foreground(&self) {}
     /// Appelle `on_escape` à chaque appui PHYSIQUE sur Échap (les touches injectées sont
     /// ignorées) tant que `watching` est vrai. Installé une fois.
     fn watch_escape(&self, on_escape: Box<dyn Fn() + Send + Sync>);

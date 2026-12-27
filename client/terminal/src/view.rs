@@ -22,7 +22,7 @@ use egui::epaint::text::FontsView;
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Color32, CornerRadius, CursorIcon, Event, EventFilter, FontId, Id, ImeEvent, Key, MouseWheelUnit, PointerButton, Pos2, Rect, Role, Sense, Shape, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, pos2, vec2};
 use hector_core::theme::{self, *};
-use hector_core::widgets;
+use hector_core::{motion, widgets};
 
 use crate::emu::Emu;
 use crate::keys::{self, KeyMode, MouseButton};
@@ -34,6 +34,12 @@ pub const FONT_SIZE: f32 = 13.0;
 const LINE_FACTOR: f32 = 1.12;
 /// Marge intérieure autour de la grille.
 const PAD: Vec2 = vec2(8.0, 4.0);
+/// Lignes d'historique par cran de molette (valeur d'origine de Windows).
+const WHEEL_LINES: f32 = 3.0;
+/// Bande de la barre de défilement, dans la marge droite de la grille.
+const BAR_W: f32 = 10.0;
+/// Hauteur minimale de la poignée.
+const BAR_MIN: f32 = 28.0;
 /// Atténuation du texte « dim » (SGR 2).
 const DIM: f32 = 0.62;
 
@@ -111,6 +117,8 @@ pub(crate) struct ViewState {
     last_cell: Option<(usize, usize)>,
     /// Glissement de sélection en cours.
     selecting: bool,
+    /// Poignée de la barre de défilement tenue : distance du pointeur à son haut.
+    grab: Option<f32>,
     /// Polices des écritures non latines (CJK, thaï…), chargées à la première rencontre.
     lazy_fonts: hector_core::fonts::LazyFonts,
 }
@@ -120,6 +128,7 @@ impl ViewState {
         self.held = None;
         self.last_cell = None;
         self.selecting = false;
+        self.grab = None;
         self.wheel = 0.0;
     }
 }
@@ -148,13 +157,14 @@ pub(crate) fn show(p: &mut TerminalPanel, ui: &mut Ui, area: Rect, tab_id: &str,
     let (fit_cols, fit_rows) = grid_size(area, &m);
     let mut origin = pos2(snap(area.left() + PAD.x, m.ppp), snap(area.top() + PAD.y, m.ppp));
     let (cols, rows) = if exited {
-        let (size, cursor_line) = {
+        let (size, cursor_line, offset) = {
             let e = emu.lock();
             let content = e.term.renderable_content();
-            (e.size(), point_to_viewport(content.display_offset, content.cursor.point).map_or(0, |v| v.line))
+            (e.size(), content.cursor.point.line.0.max(0) as usize, content.display_offset)
         };
-        // Lignes masquées en haut pour garder le curseur visible.
-        let hidden = (cursor_line + 1).saturating_sub(fit_rows as usize);
+        // Lignes masquées en haut pour garder le curseur visible ; elles se découvrent en
+        // remontant, sinon le début de l'historique resterait hors de vue.
+        let hidden = hidden_rows(cursor_line, fit_rows as usize, offset);
         origin.y -= hidden as f32 * m.ch;
         (size.cols, size.rows)
     } else {
@@ -168,7 +178,14 @@ pub(crate) fn show(p: &mut TerminalPanel, ui: &mut Ui, area: Rect, tab_id: &str,
     let id = view_id();
     let resp = ui.interact(area, id, Sense::click_and_drag());
     let ctx = ui.ctx().clone();
-    if p.take_focus_request() {
+    // Barre de défilement et bouton « Aller en bas », posés sur la vue : ils ne sont pas au
+    // programme qui a pris la souris, et un clic dessus laisse le clavier au terminal (egui le
+    // retire à un widget, au relâchement, dès que le clic tombe sur un autre).
+    let strip = Rect::from_min_max(pos2(area.right() - BAR_W, area.top()), area.max);
+    let jump_id = id.with("jump");
+    let covers = [(emu.lock().history() > 0).then_some(strip), ctx.read_response(jump_id).map(|r| r.rect)];
+    let on_cover = resp.contains_pointer() && ui.input(|i| (i.pointer.any_pressed() || i.pointer.any_click()) && i.pointer.interact_pos().is_some_and(|q| covers.iter().flatten().any(|r| r.contains(q))));
+    if p.take_focus_request() || on_cover {
         resp.request_focus();
     }
     if resp.is_pointer_button_down_on() && !resp.has_focus() {
@@ -207,8 +224,9 @@ pub(crate) fn show(p: &mut TerminalPanel, ui: &mut Ui, area: Rect, tab_id: &str,
     let shift = ui.input(|i| i.modifiers.shift);
     let report = mode.intersects(TermMode::MOUSE_MODE) && !shift;
     if allowed {
-        mouse(p, ui, &resp, &emu, tab_id, origin, &m, cols, rows, mode, report);
+        mouse(p, ui, &resp, &emu, tab_id, origin, &m, cols, rows, mode, report, covers);
     }
+    let bar = scroll_bar(p, ui, &emu, strip);
     if resp.hovered() {
         ctx.set_cursor_icon(if report { CursorIcon::Default } else { CursorIcon::Text });
     }
@@ -262,6 +280,14 @@ pub(crate) fn show(p: &mut TerminalPanel, ui: &mut Ui, area: Rect, tab_id: &str,
         shapes
     };
     ui.painter().with_clip_rect(area.intersect(ui.clip_rect())).extend(shapes);
+    if let Some((handle, color)) = bar {
+        ui.painter().rect_filled(handle, CornerRadius::same((handle.width() / 2.0) as u8), color);
+    }
+    let away = emu.lock().display_offset() > 0;
+    let room = area.with_max_x(strip.left());
+    if widgets::jump_button(ui, jump_id, room, egui::Align2::RIGHT_BOTTOM, away, "Aller en bas") {
+        emu.lock().scroll_to_bottom();
+    }
 
     // --- Accessibilité ---------------------------------------------------------------------
     let label = format!("Terminal « {title} »");
@@ -283,7 +309,8 @@ pub(crate) fn show(p: &mut TerminalPanel, ui: &mut Ui, area: Rect, tab_id: &str,
 }
 
 /// Saisie clavier de la vue qui a le focus : toutes les touches vont au shell, sauf les
-/// raccourcis du terminal (Ctrl+PageHaut/PageBas, Maj+PageHaut/PageBas, Ctrl+Maj+C/V).
+/// raccourcis du terminal (Ctrl+PageHaut/PageBas, Ctrl+Maj+C/V) et ceux de l'historique
+/// (Maj+PageHaut/PageBas, Ctrl+Maj+Début/Fin/Haut/Bas), rendus au programme en plein écran.
 fn keyboard(p: &mut TerminalPanel, ui: &mut Ui, emu: &crate::emu::SharedEmu, tab_id: &str, mode: TermMode) {
     let km = KeyMode { app_cursor: mode.contains(TermMode::APP_CURSOR) };
     let bracketed = mode.contains(TermMode::BRACKETED_PASTE);
@@ -292,7 +319,8 @@ fn keyboard(p: &mut TerminalPanel, ui: &mut Ui, emu: &crate::emu::SharedEmu, tab
     let mut copy = false;
     let mut paste = false;
     let mut tab_delta = 0;
-    let mut page = 0;
+    let mut scrolls: Vec<Scroll> = Vec::new();
+    let has_history = !mode.contains(TermMode::ALT_SCREEN);
     ui.input_mut(|i| {
         let mut last = i.modifiers;
         let now = i.modifiers;
@@ -305,7 +333,12 @@ fn keyboard(p: &mut TerminalPanel, ui: &mut Ui, emu: &crate::emu::SharedEmu, tab
                 let m = *modifiers;
                 match key {
                     Key::PageUp | Key::PageDown if m.ctrl && !m.shift && !m.alt => tab_delta += if *key == Key::PageUp { -1 } else { 1 },
-                    Key::PageUp | Key::PageDown if m.shift && !m.ctrl && !m.alt => page += if *key == Key::PageUp { 1 } else { -1 },
+                    Key::PageUp if has_history && m.shift && !m.ctrl && !m.alt => scrolls.push(Scroll::PageUp),
+                    Key::PageDown if has_history && m.shift && !m.ctrl && !m.alt => scrolls.push(Scroll::PageDown),
+                    Key::Home if has_history && m.ctrl && m.shift && !m.alt => scrolls.push(Scroll::Top),
+                    Key::End if has_history && m.ctrl && m.shift && !m.alt => scrolls.push(Scroll::Bottom),
+                    Key::ArrowUp if has_history && m.ctrl && m.shift && !m.alt => scrolls.push(Scroll::Delta(1)),
+                    Key::ArrowDown if has_history && m.ctrl && m.shift && !m.alt => scrolls.push(Scroll::Delta(-1)),
                     Key::C if m.ctrl && m.shift => copy = true,
                     Key::V if m.ctrl && m.shift => paste = true,
                     _ => {
@@ -357,8 +390,8 @@ fn keyboard(p: &mut TerminalPanel, ui: &mut Ui, emu: &crate::emu::SharedEmu, tab
     if paste {
         ui.ctx().send_viewport_cmd(egui::ViewportCommand::RequestPaste);
     }
-    if page != 0 {
-        emu.lock().scroll(if page > 0 { Scroll::PageUp } else { Scroll::PageDown });
+    for s in scrolls {
+        emu.lock().scroll(s);
     }
     if !out.is_empty() {
         {
@@ -374,6 +407,56 @@ fn keyboard(p: &mut TerminalPanel, ui: &mut Ui, emu: &crate::emu::SharedEmu, tab
     }
 }
 
+/// Lignes du haut masquées dans un shell arrêté dont l'écran dépasse la vue : le curseur
+/// reste visible tant qu'on n'a pas remonté l'historique de `offset` lignes.
+fn hidden_rows(cursor_line: usize, fit_rows: usize, offset: usize) -> usize {
+    (cursor_line + 1).saturating_sub(fit_rows).saturating_sub(offset)
+}
+
+/// Poignée de la barre : haut et hauteur, dans une piste de `track` pixels.
+fn bar_handle(track: f32, rows: usize, history: usize, offset: usize) -> (f32, f32) {
+    let h = (track * rows as f32 / (rows + history).max(1) as f32).max(BAR_MIN).min(track);
+    let above = history.saturating_sub(offset) as f32 / history.max(1) as f32;
+    ((track - h) * above, h)
+}
+
+/// Barre de défilement de l'historique : fine et discrète, plus large sous le pointeur.
+/// La poignée se tire ; un appui ailleurs sur la piste l'y amène. Traite la souris et
+/// renvoie la poignée à peindre par-dessus la grille (rien sans historique).
+fn scroll_bar(p: &mut TerminalPanel, ui: &mut Ui, emu: &crate::emu::SharedEmu, strip: Rect) -> Option<(Rect, Color32)> {
+    let (history, rows) = {
+        let e = emu.lock();
+        (e.history(), e.size().rows as usize)
+    };
+    if history == 0 {
+        p.view.grab = None;
+        return None;
+    }
+    let track = strip.shrink2(vec2(0.0, 3.0));
+    let id = view_id().with("scroll");
+    // Pas d'arrêt de Tab ici : au clavier, l'historique a ses raccourcis.
+    let resp = ui.interact(strip, id, Sense::CLICK | Sense::DRAG);
+    resp.widget_info(|| WidgetInfo::labeled(Role::ScrollBar, true, "Défilement du terminal"));
+    let held = resp.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_down());
+    if let Some(pos) = resp.interact_pointer_pos().filter(|_| held) {
+        let (top, h) = bar_handle(track.height(), rows, history, emu.lock().display_offset());
+        let y = pos.y - track.top();
+        let grab = *p.view.grab.get_or_insert(if (top..=top + h).contains(&y) { y - top } else { h / 2.0 });
+        let span = track.height() - h;
+        if span > 0.0 {
+            let above = ((y - grab) / span).clamp(0.0, 1.0);
+            emu.lock().scroll_to(((1.0 - above) * history as f32).round() as usize);
+        }
+    } else {
+        p.view.grab = None;
+    }
+    let (top, h) = bar_handle(track.height(), rows, history, emu.lock().display_offset());
+    let on = motion::hover(ui.ctx(), id, held || resp.hovered());
+    let w = egui::lerp(4.0..=7.0, on);
+    let handle = Rect::from_min_size(pos2(track.right() - 2.0 - w, track.top() + top), vec2(w, h));
+    Some((handle, motion::mix(MUTED.gamma_multiply(0.55), MUTED, on)))
+}
+
 /// Cellule sous un point (colonne, ligne) et côté de la cellule, bornés à la grille.
 fn cell_at(pos: Pos2, origin: Pos2, m: &Metrics, cols: u16, rows: u16) -> (usize, usize, Side) {
     let x = ((pos.x - origin.x) / m.cw).max(0.0);
@@ -385,7 +468,7 @@ fn cell_at(pos: Pos2, origin: Pos2, m: &Metrics, cols: u16, rows: u16) -> (usize
 }
 
 #[allow(clippy::too_many_arguments)]
-fn mouse(p: &mut TerminalPanel, ui: &mut Ui, resp: &egui::Response, emu: &crate::emu::SharedEmu, tab_id: &str, origin: Pos2, m: &Metrics, cols: u16, rows: u16, mode: TermMode, report: bool) {
+fn mouse(p: &mut TerminalPanel, ui: &mut Ui, resp: &egui::Response, emu: &crate::emu::SharedEmu, tab_id: &str, origin: Pos2, m: &Metrics, cols: u16, rows: u16, mode: TermMode, report: bool, covers: [Option<Rect>; 2]) {
     let hovered = resp.contains_pointer();
     let sgr = mode.contains(TermMode::SGR_MOUSE);
     let km = KeyMode { app_cursor: mode.contains(TermMode::APP_CURSOR) };
@@ -396,7 +479,8 @@ fn mouse(p: &mut TerminalPanel, ui: &mut Ui, resp: &egui::Response, emu: &crate:
         match e {
             Event::MouseWheel { unit, delta, .. } if hovered => {
                 let lines = match unit {
-                    MouseWheelUnit::Line => delta.y,
+                    // Le programme qui a pris la souris reçoit un événement par cran.
+                    MouseWheelUnit::Line => delta.y * if report { 1.0 } else { WHEEL_LINES },
                     MouseWheelUnit::Page => delta.y * rows as f32,
                     MouseWheelUnit::Point => delta.y / m.ch,
                 };
@@ -406,7 +490,7 @@ fn mouse(p: &mut TerminalPanel, ui: &mut Ui, resp: &egui::Response, emu: &crate:
                 wheel_lines += whole as i32;
             }
             Event::PointerButton { pos, button, pressed, modifiers } if report => {
-                let inside = resp.rect.contains(*pos);
+                let inside = resp.rect.contains(*pos) && !covers.iter().flatten().any(|r| r.contains(*pos));
                 let b = match button {
                     PointerButton::Primary => MouseButton::Left,
                     PointerButton::Secondary => MouseButton::Right,
@@ -891,6 +975,18 @@ impl TerminalPanel {
 mod tests {
     use super::*;
     use egui::epaint::TextShape;
+
+    #[test]
+    fn scroll_bar_handle_and_exited_rows() {
+        // En bas, puis tout en haut ; jamais plus petite que le minimum ni hors de la piste.
+        assert_eq!(bar_handle(400.0, 20, 60, 0), (300.0, 100.0));
+        assert_eq!(bar_handle(400.0, 20, 60, 60), (0.0, 100.0));
+        assert_eq!(bar_handle(400.0, 20, 9980, 0), (400.0 - BAR_MIN, BAR_MIN));
+        assert_eq!(bar_handle(20.0, 20, 9980, 0), (0.0, 20.0));
+        // Shell arrêté, 3 lignes de trop : masquées en bas, découvertes en remontant.
+        assert_eq!([0, 1, 3, 50].map(|o| hidden_rows(22, 20, o)), [3, 2, 0, 0]);
+        assert_eq!(hidden_rows(5, 20, 0), 0);
+    }
 
     /// Formes de la grille d'un émulateur nourri de `bytes`, et dimensions des cellules.
     fn grid(bytes: &[u8], cols: u16, rows: u16, focused: bool) -> (Vec<Shape>, Metrics) {

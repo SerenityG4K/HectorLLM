@@ -218,8 +218,14 @@ impl TerminalPanel {
 - Curseur : bloc / barre / souligné selon le mode ; **pas de clignotement** (aucune
   animation continue au repos) ; contour creux quand la vue n'a pas le focus ; caché si le
   programme le cache.
-- Défilement : molette (historique) ; en écran alternatif sans mode souris, la molette envoie
-  des flèches ; Maj+PageHaut/PageBas défilent ; toute saisie ramène en bas.
+- Défilement (revu le 27 déc. 2026) : molette, 3 lignes par cran, sans avoir à cliquer dans la
+  vue ; barre à droite dès qu'il y a un historique (la poignée se tire, un appui sur la piste
+  l'y amène) ; bouton « Aller en bas » dès qu'on a remonté ; Maj+PageHaut/PageBas,
+  Ctrl+Maj+Début/Fin et Ctrl+Maj+Haut/Bas ; toute saisie ramène en bas, une sortie qui arrive
+  ne déplace pas la lecture. Shell arrêté : pareil, jusqu'à la première ligne. Écran alternatif
+  (vim, htop…) : pas d'historique, donc pas de barre, ces touches vont au programme et la
+  molette envoie des flèches ; programme qui a pris la souris : un événement par cran (Maj pour
+  défiler quand même), la barre et le bouton restent à la fenêtre.
 - Sélection à la souris (glisser, double-clic mot, triple-clic ligne) quand le programme n'a
   pas pris la souris (Maj force la sélection) ; menu contextuel « Copier », « Coller »,
   « Tout sélectionner », « Effacer ».

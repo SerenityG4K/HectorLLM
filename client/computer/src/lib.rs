@@ -7,9 +7,11 @@
 //! `POST host/result`, publie son état (écrans, place de la pastille) par `POST host/state` et
 //! signale l'arrêt demandé par l'utilisateur (« Arrêter », Échap physique) par `POST host/stop`.
 //!
-//! Pastille : pendant que le modèle pilote, la fenêtre d'Hector se réduit en une pastille
-//! toujours au premier plan, invisible aux captures. Ce crate tient son état ([`Pill`]) ; la
-//! coquille applique les commandes de fenêtre et la dessine ([`pill_ui`]).
+//! Pastille : pendant que le modèle pilote, la fenêtre d'Hector se réduit en une petite vue de
+//! la discussion ([`PANEL_SIZE`], ou repliée en une ligne, [`PILL_SIZE`]), toujours au premier
+//! plan, invisible aux captures et traversée par la souris du modèle. Ce crate tient son état
+//! ([`Pill`]), décide quand elle prend la souris ([`overlay_for`]) et dessine son cadre
+//! ([`pill_ui`]) ; la coquille applique les commandes de fenêtre et y dessine la discussion.
 
 pub mod exec;
 
@@ -18,7 +20,7 @@ use std::sync::mpsc::{self, Sender};
 use std::time::{Duration, Instant};
 
 use hector_core::api::{Api, ApiError, Cancel, Flow, StreamEnd, StreamOptions};
-use hector_core::computer::{self, Rect};
+use hector_core::computer::{self, Overlay, Rect};
 use hector_core::{Inbox, Outbox, Task};
 use parking_lot::Mutex;
 use serde_json::{Value, json};
@@ -57,6 +59,28 @@ pub struct Pill {
     pub session: String,
     pub label: Option<String>,
     pub corner: Corner,
+    /// La fenêtre n'apparaît vraiment pas dans les captures : la discussion peut s'y afficher.
+    /// Sinon (vieux Windows), le modèle la verrait et elle cacherait l'écran : pastille seule.
+    pub private: bool,
+}
+
+/// La souris vue par la petite vue : injection en cours, dernière place donnée par le modèle.
+#[derive(Default)]
+struct Mouse {
+    injecting: bool,
+    last: Option<(i32, i32)>,
+}
+
+/// Qui a la souris au-dessus de la petite vue ? `inside` : le pointeur est dessus ;
+/// `injecting` : le modèle s'en sert ; `parked` : il est resté là où le modèle l'a laissé ;
+/// `held` : l'utilisateur tient un bouton (glissement en cours).
+pub fn overlay_for(inside: bool, injecting: bool, parked: bool, held: bool) -> Overlay {
+    match (inside, injecting || (parked && !held)) {
+        (true, true) => Overlay::Faded,
+        (false, true) => Overlay::Through,
+        (inside, false) if inside || held => Overlay::Solid,
+        _ => Overlay::Through,
+    }
 }
 
 /// Événement du serveur (contrat §1.1).
@@ -144,6 +168,8 @@ pub struct ComputerHost {
     displays: Option<(Instant, Value)>,
     /// Requête en cours et requêtes annulées, partagées avec le fil de travail.
     jobs_state: Arc<Mutex<Jobs>>,
+    /// Souris du modèle, partagée avec le fil de travail.
+    mouse: Arc<Mutex<Mouse>>,
 }
 
 impl ComputerHost {
@@ -157,6 +183,9 @@ impl ComputerHost {
         let worker_api = api.clone();
         let jobs_state = Arc::new(Mutex::new(Jobs::default()));
         let worker_jobs = jobs_state.clone();
+        let current = Arc::new(Mutex::new(None::<String>));
+        let mouse = Arc::new(Mutex::new(Mouse::default()));
+        let (worker_current, worker_mouse) = (current.clone(), mouse.clone());
         std::thread::Builder::new()
             .name("hector-computer".into())
             .spawn(move || {
@@ -173,10 +202,26 @@ impl ComputerHost {
                     };
                     let body = match computer::get() {
                         _ if skipped => json!({ "id": job.id, "ok": false, "error": "Canceled before it started." }),
-                        Some(c) => match exec::execute(c, &job.op, &job.args) {
-                            Ok(result) => json!({ "id": job.id, "ok": true, "result": result }),
-                            Err(error) => json!({ "id": job.id, "ok": false, "error": error }),
-                        },
+                        Some(c) => {
+                            // La souris du modèle traverse la petite vue. Le verrou est rendu
+                            // avant de toucher la fenêtre : Windows attend le fil d'interface.
+                            let mouse = exec::uses_mouse(&job.op, &job.args);
+                            if mouse {
+                                worker_mouse.lock().injecting = true;
+                                if worker_current.lock().is_some() {
+                                    c.set_overlay(Overlay::Through);
+                                }
+                            }
+                            let done = exec::execute(c, &job.op, &job.args);
+                            if mouse {
+                                let at = c.pointer();
+                                *worker_mouse.lock() = Mouse { injecting: false, last: at };
+                            }
+                            match done {
+                                Ok(result) => json!({ "id": job.id, "ok": true, "result": result }),
+                                Err(error) => json!({ "id": job.id, "ok": false, "error": error }),
+                            }
+                        }
                         None => json!({ "id": job.id, "ok": false, "error": "Computer use is unavailable on this system." }),
                     };
                     worker_jobs.lock().running = None;
@@ -186,7 +231,6 @@ impl ComputerHost {
                 }
             })
             .ok();
-        let current = Arc::new(Mutex::new(None::<String>));
         if let Some(c) = computer::get() {
             let (stop_api, session) = (api.clone(), current.clone());
             c.watch_escape(Box::new(move || {
@@ -217,6 +261,7 @@ impl ComputerHost {
             inflight: None,
             displays: None,
             jobs_state,
+            mouse,
         }
     }
 
@@ -229,9 +274,29 @@ impl ComputerHost {
         self.pill.as_ref()
     }
 
-    /// Place de la pastille à l'écran (pixels physiques), à chaque image où elle est affichée.
-    pub fn set_pill_rect(&mut self, rect: Option<Rect>) {
+    /// Place de la pastille à l'écran (pixels physiques), à chaque image où elle est affichée ;
+    /// `held` : l'utilisateur tient un bouton de la souris. Règle qui a la souris.
+    pub fn set_pill_rect(&mut self, rect: Option<Rect>, held: bool) {
+        let settled = rect.is_some() && self.pill_rect.is_none();
         self.pill_rect = rect;
+        let Some(c) = computer::get() else { return };
+        if self.pill.is_none() {
+            return;
+        }
+        if settled {
+            // Fenêtre en place : l'appli pilotée reprend le premier plan avant que le serveur
+            // apprenne que la pastille est là.
+            c.yield_foreground();
+        }
+        // Verrou tenu jusqu'à la fin : le fil de travail ne peut pas commencer un clic entre la
+        // décision et son application.
+        let mouse = self.mouse.lock();
+        let at = c.pointer();
+        let inside = at.zip(rect).is_some_and(|((x, y), r)| r.contains(x, y));
+        c.set_overlay(overlay_for(inside, mouse.injecting, at.is_some() && at == mouse.last, held));
+        drop(mouse);
+        // Traversée par la souris, la fenêtre n'en reçoit plus les mouvements : la relire.
+        self.ctx.request_repaint_after(Duration::from_millis(60));
     }
 
     /// « Arrêter » : le serveur interrompt le tour de la session.
@@ -259,7 +324,9 @@ impl ComputerHost {
     fn leave_pill(&mut self) {
         if self.pill.take().is_some() {
             *self.current.lock() = None;
+            self.mouse.lock().last = None;
             if let Some(c) = computer::get() {
+                c.set_overlay(Overlay::Off);
                 c.set_capture_excluded(false);
                 c.set_escape_watch(false);
             }
@@ -274,14 +341,17 @@ impl ComputerHost {
             (None, Some(p)) => p.corner,
             (None, None) => Corner::TopRight,
         };
-        if self.pill.is_none() {
-            if let Some(c) = computer::get() {
+        let private = match (&self.pill, computer::get()) {
+            (Some(p), _) => p.private,
+            (None, Some(c)) => {
                 c.set_capture_excluded(true);
                 c.set_escape_watch(true);
+                c.capture_excluded()
             }
-        }
+            (None, None) => false,
+        };
         *self.current.lock() = Some(session.clone());
-        self.pill = Some(Pill { session, label, corner });
+        self.pill = Some(Pill { session, label, corner, private });
     }
 
     /// À chaque image : événements du serveur, requêtes, publication de l'état.
@@ -353,6 +423,8 @@ impl ComputerHost {
             "error": if available { Value::Null } else { json!("Computer use is only available in the Hector desktop app on Windows.") },
             "displays": displays,
             "pill": if self.pill.is_some() { self.pill_rect.as_ref().map(exec::rect_json).unwrap_or(Value::Null) } else { Value::Null },
+            // La souris du modèle traverse la pastille : pas besoin de l'écarter avant un clic.
+            "passthrough": computer::get().is_some_and(|c| c.click_through()),
             // Session agrandie par l'utilisateur : le serveur n'attend plus de pastille pour elle.
             "expanded": self.expanded,
         })
@@ -449,43 +521,79 @@ fn listen(api: Api, cancel: Cancel, out: Outbox<Msg>) {
     }
 }
 
-/// Taille de la pastille (points logiques).
-pub const PILL_SIZE: egui::Vec2 = egui::vec2(300.0, 56.0);
+/// Taille de la pastille repliée (points logiques) ; c'est aussi l'en-tête de la petite vue.
+pub const PILL_SIZE: egui::Vec2 = egui::vec2(320.0, 56.0);
+/// Taille de la petite vue de la discussion.
+pub const PANEL_SIZE: egui::Vec2 = egui::vec2(360.0, 440.0);
 
 /// Ce que l'utilisateur a demandé depuis la pastille.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PillAction {
     Stop,
     Expand,
+    /// Montrer ou replier la discussion.
+    Panel(bool),
 }
 
-/// Dessine le contenu de la pastille (la fenêtre entière en mode pastille).
-pub fn pill_ui(ui: &mut egui::Ui, pill: &Pill) -> Option<PillAction> {
-    use hector_core::theme::{ACCENT, BG_ELEV, BORDER, TEXT, TEXT_DIM};
-    use hector_core::widgets::Btn;
+/// Pastille dessinée : action demandée, et l'en-tête (déplacer la fenêtre).
+pub struct PillOut {
+    pub action: Option<PillAction>,
+    pub grip: egui::Response,
+}
+
+/// Dessine la pastille (la fenêtre entière en mode pastille) : en-tête et, si `panel`, la
+/// discussion par `body`.
+pub fn pill_ui(ui: &mut egui::Ui, pill: &Pill, panel: bool, body: impl FnOnce(&mut egui::Ui)) -> PillOut {
+    use egui::{Align, CornerRadius, Layout, Rect, RichText, Sense, Stroke, StrokeKind, UiBuilder, vec2};
+    use hector_core::theme::{ACCENT, BG, BG_ELEV, BORDER, TEXT, TEXT_DIM};
+    use hector_core::widgets::{Btn, IconBtn};
     let mut action = None;
-    let frame = egui::Frame::new().fill(*BG_ELEV).stroke(egui::Stroke::new(1.0, BORDER)).corner_radius(12).inner_margin(egui::Margin::symmetric(12, 8));
-    frame.show(ui, |ui| {
-        ui.set_min_size(ui.available_size());
-        ui.horizontal_centered(|ui| {
-            hector_core::motion::spinner(ui, 14.0, ACCENT);
-            ui.add_space(6.0);
-            ui.vertical(|ui| {
-                ui.label(egui::RichText::new("Hector pilote l’ordinateur").size(12.0).color(TEXT_DIM));
-                let label = pill.label.as_deref().unwrap_or("En cours…");
-                ui.add(egui::Label::new(egui::RichText::new(label).size(13.0).color(TEXT)).truncate());
-            });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if Btn::primary("Arrêter").show(ui).on_hover_text("Arrête le tour (ou appuyez sur Échap)").clicked() {
-                    action = Some(PillAction::Stop);
-                }
-                if Btn::ghost("Agrandir").show(ui).on_hover_text("Revenir à la fenêtre d’Hector ; le tour continue").clicked() {
-                    action = Some(PillAction::Expand);
-                }
-            });
+    let full = ui.max_rect();
+    let head = Rect::from_min_size(full.min, vec2(full.width(), PILL_SIZE.y.min(full.height())));
+    ui.painter().rect_filled(full, CornerRadius::ZERO, *BG_ELEV);
+    // Sous les boutons : tout l'en-tête se tire.
+    let grip = ui.interact(head, egui::Id::unique("computer-pill-grip"), Sense::drag());
+    let grip = grip.on_hover_cursor(egui::CursorIcon::Grab);
+    let mut h = ui.new_child(UiBuilder::new().max_rect(head.shrink2(vec2(12.0, 8.0))).layout(Layout::right_to_left(Align::Center)));
+    h.spacing_mut().item_spacing.x = 4.0;
+    if Btn::primary("Arrêter").small().show(&mut h).on_hover_text("Arrête le tour (ou appuyez sur Échap)").clicked() {
+        action = Some(PillAction::Stop);
+    }
+    h.add_space(2.0);
+    if IconBtn::new("maximize", "Revenir à la fenêtre d’Hector ; le tour continue").label("Agrandir").size(26.0, 14.0).show(&mut h).clicked() {
+        action = Some(PillAction::Expand);
+    }
+    if pill.private {
+        let (icon, tip, label) = if panel { ("chevron-up", "Ne garder que cette ligne", "Replier la discussion") } else { ("chevron-down", "Suivre la discussion ici ; Hector ne la voit pas dans ses captures", "Afficher la discussion") };
+        if IconBtn::new(icon, tip).label(label).size(26.0, 15.0).show(&mut h).clicked() {
+            action = Some(PillAction::Panel(!panel));
+        }
+    }
+    h.add_space(2.0);
+    h.with_layout(Layout::left_to_right(Align::Center), |ui| {
+        hector_core::motion::spinner(ui, 14.0, ACCENT);
+        ui.add_space(4.0);
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 1.0;
+            ui.add_space(2.0);
+            // Texte non sélectionnable : il se tire avec l'en-tête.
+            ui.add(egui::Label::new(RichText::new("Hector pilote l’ordinateur").size(12.0).color(TEXT_DIM)).truncate().selectable(false));
+            let label = pill.label.as_deref().unwrap_or("En cours…");
+            ui.add(egui::Label::new(RichText::new(label).size(13.0).color(TEXT)).truncate().selectable(false));
         });
     });
-    action
+    if panel && full.height() > head.height() {
+        let rest = Rect::from_min_max(egui::pos2(full.left(), head.bottom()), full.max);
+        ui.painter().rect_filled(rest, CornerRadius::ZERO, *BG);
+        ui.painter().hline(rest.x_range(), rest.top(), Stroke::new(1.0, BORDER));
+        let mut b = ui.new_child(UiBuilder::new().max_rect(rest.with_min_y(rest.top() + 1.0)).layout(Layout::top_down(Align::Min)));
+        b.set_clip_rect(rest.intersect(ui.clip_rect()));
+        body(&mut b);
+    }
+    // Bord de la fenêtre, arrondi comme Windows 11 arrondit la fenêtre elle-même.
+    ui.painter().rect_stroke(full, CornerRadius::same(8), Stroke::new(1.0, BORDER), StrokeKind::Inside);
+    ui.allocate_rect(full, Sense::hover());
+    PillOut { action, grip }
 }
 
 #[cfg(test)]
@@ -510,6 +618,22 @@ mod tests {
         assert_eq!(parse_event(&json!({"type":"request","op":"x"})), None);
         assert_eq!(parse_event(&json!({"type":"pill","active":true})), None);
         assert_eq!(parse_event(&json!({"type":"inconnu"})), None);
+    }
+
+    #[test]
+    fn the_mouse_belongs_to_whoever_moved_it_last() {
+        // L'utilisateur vient sur la vue : elle prend ses clics et sa molette.
+        assert_eq!(overlay_for(true, false, false, false), Overlay::Solid);
+        // Le modèle clique dessous : la vue laisse passer et s'estompe, même après le clic,
+        // jusqu'à ce que l'utilisateur bouge la souris.
+        assert_eq!(overlay_for(true, true, false, false), Overlay::Faded);
+        assert_eq!(overlay_for(true, false, true, false), Overlay::Faded);
+        // Une injection passe avant un glissement de l'utilisateur.
+        assert_eq!(overlay_for(true, true, false, true), Overlay::Faded);
+        // Glissement : le pointeur peut sortir un instant de la fenêtre.
+        assert_eq!(overlay_for(false, false, false, true), Overlay::Solid);
+        assert_eq!(overlay_for(false, false, false, false), Overlay::Through);
+        assert_eq!(overlay_for(false, true, true, false), Overlay::Through);
     }
 
     #[test]

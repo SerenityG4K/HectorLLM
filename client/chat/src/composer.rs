@@ -10,6 +10,9 @@
 //!    en a tiré (« PDF · 12 pages ») ou pourquoi il n'a pas pu. L'envoi du message attend que
 //!    chaque fichier soit prêt.
 //!
+//! Le micro dicte un message (`hector_core::speech`) : pendant l'écoute et la transcription,
+//! sa barre remplace la rangée de boutons.
+//!
 //! « @ » ouvre le menu des mentions (`hector_core::mention_picker`) : fichiers et dossiers de
 //! cette machine, sessions, conversations, applications et fenêtres ouvertes.
 
@@ -19,6 +22,7 @@ use egui::text::{CCursor, CCursorRange};
 use egui::{Align, CornerRadius, CursorIcon, Frame, Id, Key, KeyboardShortcut, Layout, Margin, Modifiers, Rect, Role, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui, Vec2, WidgetInfo, pos2, vec2};
 use hector_core::mention_picker::Picker;
 use hector_core::mentions::{self, Mention, SearchOpts};
+use hector_core::speech::{self, Dictation};
 use hector_core::theme::*;
 use hector_core::widgets::{self, IconBtn, focus_ring};
 use hector_core::{Api, Task, icons, motion, native, task};
@@ -47,6 +51,8 @@ pub struct Out {
     pub remove_queued: Option<String>,
     /// Message de la file à envoyer tout de suite, sans attendre la fin du tour.
     pub push_queued: Option<String>,
+    /// Ouvrir les réglages de la voix.
+    pub voice_settings: bool,
 }
 
 #[derive(Default)]
@@ -69,6 +75,8 @@ pub struct Composer {
     caret: Option<usize>,
     /// Focus à redonner à la zone de texte à la prochaine image.
     focus: bool,
+    /// Saisie vocale.
+    pub dictation: Dictation,
 }
 
 struct Pending {
@@ -133,11 +141,12 @@ impl Composer {
     /// `footer` (modèle, raisonnement et jauge). `tools` dessine le menu rapide des outils,
     /// à côté du trombone ; `api` sert à la recherche des mentions « @ ».
     #[allow(clippy::too_many_arguments)]
-    pub fn show(&mut self, ui: &mut Ui, disabled: bool, streaming: bool, queue: &[Queued], tools: impl FnOnce(&mut Ui), footer: impl FnOnce(&mut Ui), cache: &mut ImageCache, api: &Api) -> Out {
+    pub fn show(&mut self, ui: &mut Ui, disabled: bool, streaming: bool, queue: &[Queued], tools: impl FnOnce(&mut Ui), footer: impl FnOnce(&mut Ui), cache: &mut ImageCache, api: &Api, voice: &speech::Store) -> Out {
         let mut out = Out::default();
         let attach_enabled = !disabled && !streaming;
         self.poll(ui.ctx(), api);
         self.incoming(ui, api, attach_enabled);
+        self.dictated(ui.ctx(), voice);
         let avail = ui.available_width();
         let col = (avail - 48.0).clamp(200.0, READING_WIDTH);
         ui.spacing_mut().item_spacing = Vec2::ZERO;
@@ -151,7 +160,7 @@ impl Composer {
                     queue_row(ui, queue, &mut out);
                     ui.add_space(8.0);
                 }
-                self.card(ui, disabled, streaming, attach_enabled, tools, cache, api, &mut out);
+                self.card(ui, disabled, streaming, attach_enabled, tools, cache, api, voice, &mut out);
                 ui.add_space(8.0);
                 // Modèle, raisonnement et jauge de contexte.
                 footer(ui);
@@ -161,9 +170,18 @@ impl Composer {
         out
     }
 
+    /// Texte reconnu par la dictée : au curseur, comme un collage.
+    fn dictated(&mut self, ctx: &egui::Context, voice: &speech::Store) {
+        if let Some(text) = self.dictation.update(ctx, voice, input_id()) {
+            speech::insert(ctx, input_id(), &mut self.text, &text);
+            self.focus |= ctx.memory(|m| m.focused().is_none());
+        }
+        self.focus |= self.dictation.take_focus();
+    }
+
     /// La carte de saisie.
     #[allow(clippy::too_many_arguments)]
-    fn card(&mut self, ui: &mut Ui, disabled: bool, streaming: bool, attach_enabled: bool, tools: impl FnOnce(&mut Ui), cache: &mut ImageCache, api: &Api, out: &mut Out) {
+    fn card(&mut self, ui: &mut Ui, disabled: bool, streaming: bool, attach_enabled: bool, tools: impl FnOnce(&mut Ui), cache: &mut ImageCache, api: &Api, voice: &speech::Store, out: &mut Out) {
         let id = input_id();
         let focused = self.take_focus(ui, disabled);
         let dragging = attach_enabled && ui.input(|i| !i.raw.hovered_files.is_empty());
@@ -190,8 +208,13 @@ impl Composer {
             }
             let submit = Frame::new().inner_margin(Margin::symmetric(6, 0)).show(ui, |ui| self.field(ui, disabled, streaming, dragging)).inner;
             ui.add_space(9.0);
-            let ok = can_send(disabled, &self.text, self.attachments.len(), self.pending.len());
+            let ok = can_send(disabled, &self.text, self.attachments.len(), self.pending.len()) && !self.dictation.active();
             go = submit && ok;
+            if self.dictation.active() {
+                let width = ui.available_width();
+                self.dictation.bar(ui, voice, id, width);
+                return;
+            }
             ui.allocate_ui_with_layout(vec2(ui.available_width(), widgets::SEND_SIZE.y), Layout::left_to_right(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 let tip = "Joindre des fichiers : documents, tableurs, présentations, code, images… (ou glissez-les sur la fenêtre)";
@@ -208,6 +231,9 @@ impl Composer {
                     }
                     if streaming && widgets::stop_button(ui, "Arrêter la réponse").clicked() {
                         out.stop = true;
+                    }
+                    if speech::available() {
+                        out.voice_settings = self.dictation.button(ui, voice, id, !disabled);
                     }
                 });
             });
@@ -429,7 +455,7 @@ impl Composer {
 }
 
 /// Identifiant de la zone de texte (focus, curseur).
-fn input_id() -> Id {
+pub fn input_id() -> Id {
     Id::unique("chat-composer-input")
 }
 

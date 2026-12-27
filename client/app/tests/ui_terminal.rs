@@ -20,7 +20,7 @@ mod support;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use egui::{Event, Frame, Key, Modifiers, Theme, Vec2, vec2};
+use egui::{Event, Frame, Key, Modifiers, Theme, Vec2, pos2, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use hector_code_model::*;
@@ -311,10 +311,9 @@ fn simulated_pane_grid_and_keyboard() {
         assert!(!h.state().p().screen_text("term-1").unwrap().contains("ligne 0\n"));
         let center = h.get_by_label(&view_label("PowerShell")).rect().center();
         h.hover_at(center);
-        h.event(Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: vec2(0.0, 40.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel, modifiers: Modifiers::NONE });
-        steps(&mut h, 3);
+        wheel(&mut h, 12.0);
         let scrolled = h.state().p().screen_text("term-1").unwrap();
-        assert!(scrolled.contains("ligne 1\n"), "historique affiché par la molette : {scrolled}");
+        assert!(scrolled.contains("ligne 5\n") && !scrolled.contains("ligne 59"), "historique affiché par la molette : {scrolled}");
         h.get_by_label(&view_label("PowerShell")).type_text("y");
         steps(&mut h, 2);
         assert!(h.state().p().screen_text("term-1").unwrap().contains("ligne 59"), "la saisie ramène en bas");
@@ -335,6 +334,138 @@ fn simulated_pane_grid_and_keyboard() {
         h.event(ctrl_backtick);
         steps(&mut h, 4);
         assert!(h.state().p().is_open() && h.state().p().has_focus(&h.ctx), "rouvert, focus dans la vue");
+    }
+}
+
+/// Crans de molette (positifs : vers le haut) sous le pointeur.
+fn wheel(h: &mut Harness<'_, Pane>, notches: f32) {
+    h.event(Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: vec2(0.0, notches), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel, modifiers: Modifiers::NONE });
+    steps(h, 3);
+}
+
+/// Première ligne affichée.
+fn first_line(h: &Harness<'_, Pane>, tab: &str) -> String {
+    h.state().p().screen_text(tab).unwrap().lines().next().unwrap_or_default().to_owned()
+}
+
+fn button(h: &mut Harness<'_, Pane>, pos: egui::Pos2, pressed: bool) {
+    h.event(Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+    steps(h, 2);
+}
+
+/// Historique : molette, barre, bouton « Aller en bas », clavier ; shell arrêté compris.
+#[test]
+fn simulated_pane_scrolls_its_history() {
+    let _gpu = gpu();
+    for t in [Theme::Light, Theme::Dark] {
+        let mut h = pane(vec2(900.0, 560.0), 340.0, t);
+        let inject = |h: &mut Harness<'_, Pane>, v: Value| {
+            h.state_mut().p_mut().inject(&v);
+            steps(h, 3);
+        };
+        h.step();
+        inject(&mut h, json!({ "type": "hello", "available": true, "error": null, "terminals": [term("term-1", "PowerShell", json!({}))] }));
+        inject(&mut h, json!({ "type": "snapshot", "id": "term-1", "cols": 100, "rows": 20, "data": "invite> " }));
+        assert!(!exact(&h, "Défilement du terminal") && !exact(&h, "Aller en bas"), "pas de barre sans historique");
+        let lines: String = (0..200).map(|i| format!("ligne {i}\r\n")).collect();
+        inject(&mut h, json!({ "type": "output", "id": "term-1", "data": lines }));
+        let rows = h.state().p().grid_size("term-1").unwrap().1 as usize;
+        // 200 lignes et la ligne du curseur ; la dernière affichée est vide.
+        let bottom = 201 - rows;
+        assert_eq!(first_line(&h, "term-1"), format!("ligne {bottom}"));
+        assert!(exact(&h, "Défilement du terminal"), "barre dès qu'il y a un historique");
+        assert!(!exact(&h, "Aller en bas"), "déjà en bas");
+        shot(&mut h, &format!("terminal-07-barre-{}", theme_tag(t)));
+
+        // Un cran de molette : trois lignes, sans avoir cliqué dans la vue.
+        let view = h.get_by_label(&view_label("PowerShell")).rect();
+        h.hover_at(view.center());
+        wheel(&mut h, 1.0);
+        assert_eq!(first_line(&h, "term-1"), format!("ligne {}", bottom - 3));
+        assert!(exact(&h, "Aller en bas"));
+        // Une sortie qui arrive ne déplace pas la lecture.
+        inject(&mut h, json!({ "type": "output", "id": "term-1", "data": "encore\r\n" }));
+        assert_eq!(first_line(&h, "term-1"), format!("ligne {}", bottom - 3));
+        shot(&mut h, &format!("terminal-08-remonte-{}", theme_tag(t)));
+        h.get_by_label("Aller en bas").click();
+        steps(&mut h, 3);
+        assert_eq!(first_line(&h, "term-1"), format!("ligne {}", bottom + 1));
+        assert!(h.state().p().has_focus(&h.ctx), "le bouton rend le clavier au terminal");
+        steps(&mut h, 20);
+        assert!(!exact(&h, "Aller en bas"));
+
+        // Barre : la poignée se tire jusqu'en haut ; un appui en bas de la piste y ramène.
+        let bar = h.get_by_label("Défilement du terminal").rect();
+        let grab = pos2(bar.center().x, bar.bottom() - 8.0);
+        h.hover_at(grab);
+        button(&mut h, grab, true);
+        assert_eq!(first_line(&h, "term-1"), format!("ligne {}", bottom + 1), "prendre la poignée ne bouge rien");
+        h.hover_at(pos2(grab.x - 60.0, bar.top() - 40.0));
+        steps(&mut h, 2);
+        assert_eq!(first_line(&h, "term-1"), "invite> ligne 0");
+        shot(&mut h, &format!("terminal-09-barre-tiree-{}", theme_tag(t)));
+        button(&mut h, pos2(grab.x, bar.top() + 2.0), false);
+        assert!(h.state().p().has_focus(&h.ctx), "la barre ne prend pas le clavier");
+        h.hover_at(grab);
+        button(&mut h, grab, true);
+        button(&mut h, grab, false);
+        assert_eq!(first_line(&h, "term-1"), format!("ligne {}", bottom + 1));
+        assert!(h.state().p().has_focus(&h.ctx), "un simple clic sur la barre non plus");
+
+        // Clavier : Maj+PageHaut, Ctrl+Maj+Début, Haut, Fin ; rien n'est envoyé au shell.
+        let before = sent(&h, "term-1").len();
+        let both = Modifiers::CTRL | Modifiers::SHIFT;
+        for (mods, key, first) in [
+            (Modifiers::SHIFT, Key::PageUp, format!("ligne {}", bottom + 1 - rows)),
+            (both, Key::Home, "invite> ligne 0".to_owned()),
+            (both, Key::ArrowDown, "ligne 1".to_owned()),
+            (both, Key::ArrowUp, "invite> ligne 0".to_owned()),
+            (both, Key::End, format!("ligne {}", bottom + 1)),
+        ] {
+            h.key_press_modifiers(mods, key);
+            steps(&mut h, 2);
+            assert_eq!(first_line(&h, "term-1"), first, "{key:?}");
+        }
+        assert_eq!(sent(&h, "term-1").len(), before);
+
+        // Le programme a pris la souris : un événement par cran, et la barre reste à nous.
+        inject(&mut h, json!({ "type": "output", "id": "term-1", "data": "\x1b[?1000h\x1b[?1006h" }));
+        h.hover_at(view.center());
+        wheel(&mut h, 1.0);
+        let got = sent(&h, "term-1")[before..].to_owned();
+        assert!(got.starts_with("\x1b[<64;") && got.matches("\x1b[<").count() == 1, "{got:?}");
+        h.hover_at(pos2(bar.center().x, bar.top() + 4.0));
+        button(&mut h, pos2(bar.center().x, bar.top() + 4.0), true);
+        button(&mut h, pos2(bar.center().x, bar.top() + 4.0), false);
+        assert_eq!(first_line(&h, "term-1"), "invite> ligne 0");
+        assert_eq!(sent(&h, "term-1")[before..], got, "clic sur la barre : pas pour le programme");
+        // Plein écran (vim, htop) : pas d'historique, donc pas de barre ; la molette va au programme.
+        inject(&mut h, json!({ "type": "output", "id": "term-1", "data": "\x1b[?1000l\x1b[?1006l\x1b[?1049h" }));
+        assert!(!exact(&h, "Défilement du terminal"));
+        let before = sent(&h, "term-1").len();
+        h.hover_at(view.center());
+        wheel(&mut h, -1.0);
+        assert_eq!(&sent(&h, "term-1")[before..], "\x1b[B\x1b[B\x1b[B");
+        h.key_press_modifiers(Modifiers::SHIFT, Key::PageUp);
+        steps(&mut h, 2);
+        assert!(sent(&h, "term-1").ends_with("\x1b[5;2~"), "Maj+PageHaut rendu au programme");
+        inject(&mut h, json!({ "type": "output", "id": "term-1", "data": "\x1b[?1049l" }));
+
+        // Shell arrêté : la vue perd deux lignes au profit du bandeau, on remonte quand même
+        // jusqu'à la première.
+        h.key_press_modifiers(both, Key::End);
+        steps(&mut h, 2);
+        inject(&mut h, json!({ "type": "exited", "id": "term-1", "exitCode": 0 }));
+        let ends = |h: &mut Harness<'_, Pane>| {
+            let view = h.get_by_label(&view_label("PowerShell")).rect();
+            h.hover_at(view.center());
+            wheel(h, 100.0);
+        };
+        ends(&mut h);
+        assert_eq!(first_line(&h, "term-1"), "invite> ligne 0");
+        shot(&mut h, &format!("terminal-10-arrete-remonte-{}", theme_tag(t)));
+        wheel(&mut h, -100.0);
+        shot(&mut h, &format!("terminal-11-arrete-bas-{}", theme_tag(t)));
     }
 }
 

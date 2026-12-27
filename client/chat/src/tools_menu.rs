@@ -44,9 +44,10 @@ pub const WEB: [Switch; 4] = [
 ];
 
 /// Autres outils (valeurs par défaut de `server/models/setting.js`).
-pub const OTHERS: [Switch; 6] = [
+pub const OTHERS: [Switch; 7] = [
     sw("schedules", "Tâches planifiées", "clock", true),
     sw("files", "Fichiers", "file-plus", true),
+    sw("codeExecution", "Exécution de code", "code", true),
     sw("widgets", "Widgets", "image", true),
     sw("weather", "Météo", "cloud", false),
     sw("places", "Lieux", "house", false),

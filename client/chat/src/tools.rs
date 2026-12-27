@@ -13,6 +13,8 @@ use crate::paint;
 use crate::widgets::parts::{self, Cell};
 use crate::widgets::{self, Cx};
 
+mod run_code;
+
 /// Statut affiché d'un appel ; un appel resté « en cours » après la fin de la
 /// réponse a été interrompu.
 pub fn status(event: &Value, pending: bool) -> &'static str {
@@ -118,7 +120,7 @@ fn details(ui: &mut Ui, event: &Value, st: &str, cx: &mut Cx<'_>) {
     });
 }
 
-/// Icône d'un appel : recherche web, navigateur intégré, outil de connecteur, autre outil.
+/// Icône d'un appel : recherche web, navigateur intégré, outil de connecteur, code, autre outil.
 pub fn tool_icon(name: &str) -> &'static str {
     if name.starts_with("web_") {
         "search"
@@ -126,6 +128,8 @@ pub fn tool_icon(name: &str) -> &'static str {
         "globe"
     } else if name.starts_with("mcp__") || name.starts_with("connector_") {
         "plug"
+    } else if name == "run_code" {
+        "code"
     } else {
         "sparkles"
     }
@@ -445,6 +449,10 @@ fn detail_body(ui: &mut Ui, event: &Value, cx: &mut Cx<'_>) {
     let base = Id::unique(("tool-detail", cx.message_id, event.str_of("id")));
     if event.str_of("name").starts_with("browser_") {
         browser_detail(ui, event, base);
+        return;
+    }
+    if event.str_of("name") == "run_code" {
+        run_code::detail(ui, event, base);
         return;
     }
     if let Some(input) = main_input(args) {
@@ -785,6 +793,7 @@ mod tests {
         assert_eq!(tool_icon("mcp__notion__search"), "plug");
         assert_eq!(tool_icon("web_fetch"), "search");
         assert_eq!(tool_icon("create_file"), "sparkles");
+        assert_eq!(tool_icon("run_code"), "code");
         assert_eq!(APPROVAL_CHOICES.map(|(v, _)| v), ["once", "always", "deny"]);
     }
 

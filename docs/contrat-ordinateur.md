@@ -19,6 +19,9 @@ Décisions de l'utilisateur (18 déc. 2026) :
   une pastille toujours au premier plan (ce que fait le modèle + « Arrêter »), invisible dans
   les captures du modèle.
 - **Hector Code d'abord** ; le Chat pourra suivre.
+- **Petite vue de la discussion** (27 déc. 2026) : la pastille montre le fil de la session qui
+  pilote, pour l'utilisateur seul. Le modèle ne la voit pas (absente de ses captures) et elle
+  ne le gêne pas (sa souris la traverse). Repliable en une ligne.
 
 ```
  Client Rust (HectorLLM.exe)                          Serveur Node (server/)
@@ -68,10 +71,13 @@ window disconnected »).
 ```json
 { "available": true, "error": null,
   "displays": [ { "id": 0, "primary": true, "x": 0, "y": 0, "width": 2560, "height": 1440, "scale": 1.5 } ],
-  "pill": { "x": 2300, "y": 24, "width": 300, "height": 56 } | null,
+  "pill": { "x": 2300, "y": 24, "width": 360, "height": 440 } | null,
+  "passthrough": true,
   "expanded": "<sessionId>" | null }
 ```
 `x/y/width/height` en pixels physiques du bureau virtuel ; `scale` = facteur DPI de l'écran.
+`passthrough` : la souris du modèle traverse la pastille (§4), le serveur n'a rien à écarter
+avant un clic ; absent ou `false` : il demande l'évitement (`pill.avoid`).
 `expanded` : session dont l'utilisateur a agrandi la fenêtre (« Agrandir », §4) : le serveur
 n'attend plus la pastille pour elle.
 `stop` : l'utilisateur a demandé l'arrêt (bouton « Arrêter » de la pastille, ou touche Échap
@@ -88,7 +94,7 @@ Le client exécute dans l'ordre d'arrivée ; délai côté serveur 30 s par requ
 | `foreground` | — | `{ window }` (voir `Window` ci-dessous) |
 | `window_at` | `x`, `y` (physiques) | `{ window }` : fenêtre racine sous le point (la pastille exclue) |
 | `windows` | — | `{ windows: [Window] }` : fenêtres visibles de haut en bas (ordre Z) |
-| `input` | `steps: [Step]` | `{ cursor:{x,y} }` ; voir `Step` |
+| `input` | `steps: [Step]`, `expect` (id de fenêtre, facultatif) | `{ cursor:{x,y} }` ; voir `Step`. `expect` : la fenêtre que le serveur a vérifiée doit être au premier plan (attendue 600 ms au plus), sinon rien n'est envoyé et l'erreur dit quelle fenêtre est devant |
 | `focus` | `window` (id) | `{ window }` : restaurée si réduite, mise au premier plan |
 | `open_app` | `name` | `{ window | null, launched: "…" }` : résolu par le client (raccourcis du menu Démarrer, applis du Store), lancé, puis attente de sa fenêtre (≤ 10 s) |
 | `apps` | `query` (facultatif) | `{ apps: [ { name, exe } ] }` : applis installées (menu Démarrer + Store) |
@@ -180,16 +186,31 @@ modèle comme ailleurs).
 Permissions (`tool.permission`) : la logique d'accès du §2 ; aucune demande au fil des
 actions une fois l'accès accordé (comme Claude). `ComputerAccess` est la seule demande.
 
-## 4. Pastille (client)
+## 4. Pastille et petite vue (client)
 
 - Entrée (événement `pill active`) : la fenêtre principale mémorise sa place et sa taille, se
-  met sans décorations, toujours au premier plan, 300 × 56 px logiques dans le coin haut
-  droit de l'écran principal, et devient **invisible aux captures**
+  met sans décorations, toujours au premier plan, 360 × 440 px logiques (320 × 56 repliée)
+  dans le coin haut droit de l'écran principal, et devient **invisible aux captures**
   (`SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)`, Windows 10 2004 et plus). Les vues du
   navigateur intégré sont masquées. Contenu : icône animée sobre, libellé de l'action en
   cours (« Clic sur « Enregistrer » », « Saisie de texte »…), bouton « Arrêter », bouton
-  « Agrandir » (retour à la fenêtre normale, le tour continue).
-- **Évitement** : avant un clic dont le point tombe sur la pastille, le serveur demande au
+  « Agrandir » (retour à la fenêtre normale, le tour continue), et dessous la discussion.
+- **Discussion** : le fil de la session qui pilote, en direct et en lecture seule
+  (`transcript_mini` : même rendu que la transcription, marges serrées, captures réduites,
+  aucun bouton d'action), avec son propre abonnement (`hector_code::MiniSession`) : la session
+  qui pilote n'est pas forcément celle qui est ouverte. « Replier la discussion » ne garde que
+  l'en-tête ; le choix (`computer.view`) et la place où l'utilisateur l'a tirée par l'en-tête
+  (`computer.anchor`, coin haut droit) sont gardés dans les préférences du client. Si Windows
+  ne sait pas cacher la fenêtre aux captures (avant Windows 10 2004), la discussion ne
+  s'affiche pas : seulement la ligne.
+- **À qui est la souris** (`overlay_for`) : la fenêtre est « en couches » et transparente aux
+  clics (`WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE`). Elle ne prend la souris que si
+  c'est l'utilisateur qui l'a amenée dessus. Tant que le pointeur laissé par le modèle est
+  dessous, elle s'estompe. Un clic du modèle ne l'atteint donc jamais : il va à l'appli en dessous.
+  Elle ne prend jamais le premier plan, et le rend si elle l'a en se réduisant.
+- Fenêtre d'Hector réduite dans la barre des tâches : les requêtes sont quand même traitées
+  (`App::logic`), et la petite vue réapparaît dès que le modèle pilote.
+- **Évitement** (sans `passthrough`) : avant un clic dont le point tombe sur la pastille, le serveur demande au
   client de la déplacer dans un autre coin (`host/state.pill` donne sa place) ; le clic n'est
   jamais envoyé à la pastille.
 - **Arrêt** : « Arrêter » ou la touche **Échap physique** (crochet clavier bas niveau sur un
@@ -216,7 +237,8 @@ seulement — terminal ou éditeur », « Lecture seule — navigateur ») ; bou
   exécution des requêtes sur un fil de travail (jamais le fil d'interface), pastille
   (état et dessin, `pill_ui`), envoi de `state`/`result`/`stop`. Possédé par la coquille
   (`app/src/shell.rs`, créé avec le navigateur), qui applique les commandes de fenêtre et
-  dessine la pastille à la place de l'interface, et publie sa place (`set_pill_rect`).
+  dessine la pastille à la place de l'interface, publie sa place (`set_pill_rect`) et suit la
+  discussion (`MiniSession`).
 - **Natif** dans `app/src/platform/` (le seul endroit avec `unsafe`, voir `client/AGENTS.md`),
   derrière un trait `hector_core::computer::Computer` installé au démarrage (comme
   `desktop::Desktop`) : écrans (`EnumDisplayMonitors`, DPI par écran), capture (GDI
@@ -251,7 +273,8 @@ nécessaires, le web par le navigateur intégré, les commandes par le shell.
 - Serveur : hôte factice (tests `code-computer.test.js`) : accès et niveaux, refus, conversion
   des coordonnées, refs, file et délais, arrêt, mode plan.
 - Client : réducteurs et protocole en fonctions pures ; **bout en bout**
-  (`client/computer/tests/host_e2e.rs`) : vrai serveur de test (`demo+computer`, outils réels
+  (`client/computer/tests/host_e2e.rs`, et pour l'application entière avec la petite vue
+  `client/app/tests/ui_computer.rs`) : vrai serveur de test (`demo+computer`, outils réels
   par `/fixture/computer/tool`) ↔ vrai `ComputerHost` sur un ordinateur simulé ; natif sur une fenêtre de test ouverte hors écran (comme
   `tests/desktop_windows.rs`) pour l'arbre et la capture.
 - **Essai réel** (souris et clavier de l'utilisateur) : seulement avec son accord, sur une

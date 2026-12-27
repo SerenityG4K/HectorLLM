@@ -758,6 +758,62 @@ function buildModelHistory(sessionId) {
 }
 
 // ---------------------------------------------------------------------------
+// Recherche dans les sessions passées (outil SessionSearch, utils/code/tools/sessions.js)
+//
+// Seulement les tables code_* : jamais les conversations du Chat. Une session supprimée n'a
+// plus de ligne ici (deleteSession efface tout).
+
+/** Sessions en bref (ni prompt système, ni état, ni messages), les plus récentes d'abord. */
+function listSessionHeads() {
+  return getDb()
+    .prepare('SELECT id, title, root, created_at, updated_at FROM code_sessions ORDER BY updated_at DESC, rowid DESC')
+    .all()
+    .map((r) => ({ id: r.id, title: r.title, root: r.root, createdAt: r.created_at, updatedAt: r.updated_at }))
+}
+
+// Messages lisibles : demandes, réponses et résumés de compaction ; ni les notifications de
+// tâches (écrites par Hector, sorties comprises), ni les avis de l'interface.
+const READABLE_SQL = `(role = 'assistant' OR (role = 'user' AND kind <> 'notification') OR (role = 'system' AND kind = 'compact'))`
+// Demande telle que tapée (`display`) : le contenu envoyé au modèle porte en plus des rappels, le
+// texte d'une commande « / » ou la sortie d'une commande « ! ».
+const READABLE_TEXT_SQL = `substr(CASE WHEN role = 'user' THEN COALESCE(NULLIF(display, ''), content) ELSE content END, 1, ?)`
+
+/**
+ * Messages lisibles d'une session, dans l'ordre : [{ role, kind, text }]. Sans `details`, les
+ * colonnes lourdes (blocs et sorties d'outils, journal du modèle, images) ne sont pas lues, ni
+ * celles rangées après elles (dates) : SQLite devrait parcourir toute la ligne pour les atteindre.
+ * `details` ajoute { author, blocks, error, createdAt }.
+ */
+function readSessionTexts(sessionId, { offset = 0, limit = 200, maxChars = 100000, details = false } = {}) {
+  return getDb()
+    .prepare(
+      `SELECT role, kind, ${READABLE_TEXT_SQL} AS text${details ? ', author, blocks, error, created_at' : ''} FROM code_messages
+        WHERE session_id = ? AND ${READABLE_SQL} ORDER BY seq ASC LIMIT ? OFFSET ?`
+    )
+    .all(maxChars, sessionId, limit, offset)
+    .map((r) => ({
+      role: r.role,
+      kind: r.kind,
+      text: r.text ?? '',
+      ...(details ? { author: r.author ?? null, blocks: parseList(r.blocks), error: r.error ?? null, createdAt: r.created_at } : {}),
+    }))
+}
+
+/** Nombre de messages lisibles d'une session. */
+function countSessionTexts(sessionId) {
+  return getDb().prepare(`SELECT COUNT(*) AS n FROM code_messages WHERE session_id = ? AND ${READABLE_SQL}`).get(sessionId).n
+}
+
+/** Chemins des fichiers modifiés par une session, dans l'ordre (sans charger leur contenu). */
+function changedPaths(sessionId) {
+  const seen = new Map()
+  for (const { path: p } of getDb().prepare('SELECT path FROM code_snapshots WHERE session_id = ? ORDER BY id ASC').all(sessionId)) {
+    if (!seen.has(pathKey(p))) seen.set(pathKey(p), p)
+  }
+  return [...seen.values()]
+}
+
+// ---------------------------------------------------------------------------
 // Instantanés (checkpoints) et rewind
 
 function rowToSnapshot(r) {
@@ -908,6 +964,10 @@ module.exports = {
   deleteMessagesFrom,
   buildModelHistory,
   listUserRequests,
+  listSessionHeads,
+  readSessionTexts,
+  countSessionTexts,
+  changedPaths,
   addSnapshot,
   listSnapshotsFrom,
   deleteSnapshotsFrom,
