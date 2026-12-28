@@ -5,6 +5,7 @@
 //
 //   POST /fixture/update { hold }   true : l'archive s'arrête à mi-chemin jusqu'à false
 //   POST /fixture/update { busy }   true : une réponse du chat est en cours, false : finie
+//   POST /fixture/update { server } nom d'un serveur d'aperçu qui tourne, null : arrêté
 //   POST /fixture/update { broken } true : l'empreinte publiée ne correspond pas
 
 const fs = require('node:fs')
@@ -36,7 +37,9 @@ module.exports = (ctx) => {
   const base = `http://127.0.0.1:${port}/fake-github`
   const runtimeState = require(path.resolve(__dirname, '../../../../../server/utils/runtimeState'))
   const zip = archive()
-  const control = { hold: false, busy: false, broken: false }
+  const control = { hold: false, busy: false, server: null, broken: false }
+  const preview = require(path.resolve(__dirname, '../../../../../server/utils/code/preview'))
+  preview.list = () => (control.server ? [{ name: control.server, status: 'running' }] : [])
   app.get('/fake-github/repos/exemple/HectorLLM/releases/latest', (_req, res) => res.json({
     tag_name: 'v9.9.0',
     name: 'HectorLLM 9.9.0',

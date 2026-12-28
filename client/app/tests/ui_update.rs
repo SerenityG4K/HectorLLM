@@ -100,8 +100,15 @@ fn one_click_downloads_waits_and_restarts() {
     }
     assert!(plans.borrow().is_empty(), "attend la fin de la réponse");
 
-    // La réponse finie : compte à rebours, puis l'installation.
-    control(&server, json!({ "busy": false }));
+    // La réponse finie, un serveur lancé par Hector Code tourne encore : il est nommé.
+    control(&server, json!({ "busy": false, "server": "ComfyUI" }));
+    settle(&mut h, "serveur", |h| has_text(h, "Elle s’installera quand le serveur « ComfyUI », lancé par Hector Code, sera arrêté."));
+    assert_card_in_place(&h, "Version 9.9.0 prête");
+    capture(&mut h, "update-03-serveur");
+    assert!(plans.borrow().is_empty(), "attend l'arrêt du serveur");
+
+    // Plus rien ne travaille : compte à rebours, puis l'installation.
+    control(&server, json!({ "server": null }));
     settle(&mut h, "compte à rebours", |h| has_text(h, "Redémarrage dans"));
     assert!(has_button(&h, "Plus tard"));
     capture_now(&mut h, "update-04-compte-a-rebours");

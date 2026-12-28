@@ -85,7 +85,7 @@ impl DownloadState {
 }
 
 /// Ce que la fermeture de l'application interromprait.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Activity {
     /// Sessions d'Hector Code dont un tour est en cours.
     pub sessions: u64,
@@ -93,6 +93,8 @@ pub struct Activity {
     pub chats: u64,
     /// Commandes en cours : tâches de fond et terminaux.
     pub commands: u64,
+    /// Serveurs d'aperçu lancés par Hector Code, par leur nom. Ils ne finissent pas d'eux-mêmes.
+    pub servers: Vec<String>,
     /// Message écrit et pas encore envoyé (connu du client seul).
     pub unsent: bool,
 }
@@ -111,6 +113,10 @@ impl Activity {
             "Elle s’installera quand la réponse en cours sera écrite.".to_owned()
         } else if self.commands > 0 {
             format!("Elle s’installera quand {}.", wait(self.commands, "la commande en cours aura fini", "commandes en cours auront fini"))
+        } else if let [name] = self.servers.as_slice() {
+            format!("Elle s’installera quand le serveur « {name} », lancé par Hector Code, sera arrêté.")
+        } else if !self.servers.is_empty() {
+            format!("Elle s’installera quand {} serveurs lancés par Hector Code seront arrêtés : {}.", self.servers.len(), self.servers.join(", "))
         } else {
             "Elle s’installera quand votre message sera envoyé : non envoyé, il serait perdu.".to_owned()
         }
@@ -164,6 +170,7 @@ impl Status {
         });
         let d = v.get("download").cloned().unwrap_or(Value::Null);
         let running = |k: &str| v.pointer(&format!("/activity/{k}")).and_then(Value::as_u64).unwrap_or(0);
+        let servers = v.pointer("/activity/servers").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
         Status {
             repo: s(v, "repo").unwrap_or_default(),
             current: s(v, "current").unwrap_or_else(|| VERSION.to_owned()),
@@ -177,7 +184,7 @@ impl Status {
             total: d.get("total").and_then(Value::as_u64).unwrap_or(0),
             download_error: s(&d, "error"),
             staged: s(&d, "dir").map(PathBuf::from),
-            activity: Activity { sessions: running("sessions"), chats: running("chats"), commands: running("commands"), unsent: false },
+            activity: Activity { sessions: running("sessions"), chats: running("chats"), commands: running("commands"), servers, unsent: false },
         }
     }
 
@@ -312,7 +319,7 @@ impl UpdateStore {
     }
 
     fn activity(&self) -> Activity {
-        Activity { unsent: self.unsent.contains(&true), ..self.status.as_ref().map(|s| s.activity).unwrap_or_default() }
+        Activity { unsent: self.unsent.contains(&true), ..self.status.as_ref().map(|s| s.activity.clone()).unwrap_or_default() }
     }
 
     /// Copie des sources dont la version installée à côté est au moins la dernière publiée.
@@ -714,6 +721,24 @@ mod tests {
         u.install_now();
         u.advance(20.1, false);
         assert!(u.take_plan().is_some());
+    }
+
+    #[test]
+    fn a_preview_server_holds_the_restart_and_is_named() {
+        let mut u = store(installed(), published("ready", json!({ "servers": ["ComfyUI"] })));
+        u.wanted = true;
+        u.advance(1.0, false);
+        let Stage::Waiting(a) = u.stage() else { panic!("{:?}", u.stage()) };
+        assert_eq!(a.reason(), "Elle s’installera quand le serveur « ComfyUI », lancé par Hector Code, sera arrêté.");
+        u.receive(Call::Status, Ok(published("ready", json!({ "servers": ["web", "api"] }))), 30.0);
+        u.advance(30.0, false);
+        let Stage::Waiting(a) = u.stage() else { panic!("{:?}", u.stage()) };
+        assert_eq!(a.reason(), "Elle s’installera quand 2 serveurs lancés par Hector Code seront arrêtés : web, api.");
+        assert!(u.take_plan().is_none());
+        // Arrêtés : le compte à rebours part. Un serveur qui n'en dit rien n'en a pas.
+        u.receive(Call::Status, Ok(published("ready", json!({}))), 40.0);
+        u.advance(40.0, false);
+        assert_eq!(u.stage(), Stage::Countdown(5));
     }
 
     #[test]

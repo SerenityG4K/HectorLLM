@@ -78,16 +78,24 @@ function count(read) {
 
 /**
  * Ce que la fermeture de l'application interromprait : tours d'Hector Code, réponses du
- * chat, commandes en cours (tâches de fond et terminaux). Le client attend que tout soit à
- * zéro avant de redémarrer. Modules lus ici : aucun n'est nécessaire pour chercher une mise
- * à jour.
+ * chat, commandes en cours (tâches de fond et terminaux), serveurs d'aperçu (PreviewStart),
+ * par leur nom. Le client attend que tout soit fini avant de redémarrer. Modules lus ici :
+ * aucun n'est nécessaire pour chercher une mise à jour.
  */
 function activity() {
   return {
     sessions: count(() => require('./code/runtime').busyCount()),
     chats: count(() => require('./runtimeState').chatCount()),
     commands: count(() => require('./code/background').runningCount()) + count(() => require('./code/terminal').list().filter((t) => t.running && t.busy).length),
+    servers: previewServers(),
   }
+}
+
+/** Noms des serveurs d'aperçu qui tournent : ils s'arrêtent avec l'application. */
+function previewServers() {
+  try {
+    return require('./code/preview').list().filter((s) => s.status === 'running' || s.status === 'starting').map((s) => s.name)
+  } catch { return [] }
 }
 
 function snapshot() {

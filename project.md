@@ -1580,7 +1580,8 @@ publishes the version:
 **Server** (`server/utils/update.js`, `/api/update` routes): the network work, since the
 client has no TLS.
 - `GET /` gives the state, and what closing the application would interrupt (`activity`: Hector
-  Code turns, chat replies, background tasks and running terminal commands).
+  Code turns, chat replies, background tasks and running terminal commands, and `servers`: the
+  names of the preview servers started by `PreviewStart`, which stop with the application).
 - `POST /check { current }` reads `releases/latest` (neither draft nor pre-release) and compares
   the versions (major.minor.patch).
 - `POST /download` downloads the archive and the checksum in the background:
@@ -1599,7 +1600,8 @@ client has no TLS.
   « Mises à jour » (Updates) tab offer « Installer » (Install). HectorLLM downloads, checks, then closes and
   reopens in its new version.
   - Nothing is interrupted: the restart waits for the end of running sessions, replies and
-    commands, and for a started message to be sent. « Installer maintenant » (Install now) overrides this.
+    commands, for preview servers to be stopped (named in the card, since they never end on their
+    own; ComfyUI started this way was missed until 0.2.5), and for a started message to be sent. « Installer maintenant » (Install now) overrides this.
   - A 5-second countdown precedes the restart; typing restarts it, « Plus
     tard » (Later) cancels it.
   - A failure is reported in the card, with « Réessayer » (Retry).

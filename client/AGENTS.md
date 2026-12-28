@@ -551,11 +551,13 @@ Hector Code ; `Shared::speech` (`speech::Store`) garde l'état de `/api/speech`.
   - Il lit la dernière version publiée sur GitHub.
   - Il télécharge `HectorLLM-<version>-windows-x64.zip`, vérifie son `.sha256` et le
     décompresse dans `<données>/updates/<version>/HectorLLM`.
-  - Son état dit aussi ce qui travaille (`activity` : sessions, réponses, commandes).
+  - Son état dit aussi ce qui travaille (`activity` : sessions, réponses, commandes, et
+    `servers`, les noms des serveurs d'aperçu lancés par `PreviewStart`).
 - `Shared::update` (`UpdateStore`) garde l'état et mène le parcours. **Un seul clic,
   « Installer »**, va du téléchargement au redémarrage. `stage()` donne l'étape à dessiner :
-  - `Waiting` : rien n'est interrompu. On attend la fin de ce qui travaille et l'envoi d'un
-    message commencé (`set_unsent`, dit à chaque image par le mode affiché) ;
+  - `Waiting` : rien n'est interrompu. On attend la fin de ce qui travaille, l'arrêt des
+    serveurs d'aperçu (la carte les nomme) et l'envoi d'un message commencé (`set_unsent`,
+    dit à chaque image par le mode affiché) ;
   - `Countdown` : 5 secondes, reprises à zéro par une frappe. Pas de compte à rebours si
     tout était déjà téléchargé au moment du clic ;
   - l'état du serveur doit dater de moins de 2 secondes pour redémarrer ;

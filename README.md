@@ -77,8 +77,9 @@ Versions are published on GitHub, under
 - **Update:** when a new version is out, a card appears at the bottom of the sidebar. Click
   « Installer » (Install) and HectorLLM does the rest: it downloads the version, checks its
   SHA-256 fingerprint, then closes and reopens in the new version.
-  - Nothing is cut short: the restart waits for running sessions, replies and commands, and
-    for a message you have started to write. « Installer maintenant » (Install now) skips
+  - Nothing is cut short: the restart waits for running sessions, replies and commands, for
+    the preview servers Hector Code started (the card names them), and for a message you have
+    started to write. « Installer maintenant » (Install now) skips
     the wait, « Plus tard » (Later) cancels.
   - The same button is in **Réglages › Mises à jour** (Settings › Updates), with the release
     notes.
