@@ -788,7 +788,7 @@ each. Simulated tests do not prove the reliability of a real model.
 ## Documentation
 
 Full architecture, REST/SSE API, and a guide to **adding a provider** or **workspaces**:
-**[project.md](project.md)** (in French).
+**[project.md](project.md)**.
 
 ## License
 
