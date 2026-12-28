@@ -101,6 +101,12 @@ pub(super) enum Act {
     Send(f32),
     /// Un long texte collé d'un coup : elle en reste bouche bée.
     Gasp,
+
+    // Au calme, avant de dormir
+    /// Quelques pages d'un livre.
+    Read,
+    /// Une partie sur sa console, gagnée ou perdue.
+    Game(bool),
 }
 
 /// Vitesses (points par seconde) : à pied, en glissade, sur la vague.
@@ -111,6 +117,10 @@ const WAVE: f32 = 52.0;
 const SLEDGE: f32 = 92.0;
 const DIG: f32 = 64.0;
 const SHOT: f32 = 270.0;
+
+/// Livre et console : sortis en ce temps, rangés à partir de là (avancement).
+pub(super) const TAKEN: f32 = 0.04;
+pub(super) const PUT_AWAY: f32 = 0.95;
 
 /// Moments des gestes où quelque chose se passe autour d'elle (avancement).
 pub(super) const RELEASE: f32 = 0.5;
@@ -169,7 +179,13 @@ impl Act {
             Act::Catch => 2.1,
             Act::Send(_) => 1.6,
             Act::Gasp => 1.0,
+            Act::Read | Act::Game(_) => 14.0,
         }
+    }
+
+    /// Un passe-temps : long et tranquille, à peu d'images par seconde.
+    pub fn quiet(self) -> bool {
+        matches!(self, Act::Read | Act::Game(_))
     }
 
     /// Départ et arrivée d'un geste qui la déplace.
@@ -252,6 +268,10 @@ pub(super) enum Extra {
     Mug { held: f32, raise: f32, secs: f32 },
     /// Cornet de glace, de même ; `lick` : la langue sort.
     Cone { held: f32, raise: f32, lick: bool },
+    /// Livre ouvert devant elle ; `turn` : une page qui se tourne (0 à 1).
+    Book { held: f32, turn: f32 },
+    /// Console portable : présence, hauteur, secondes, joie d'une partie gagnée (0 à 1).
+    Console { held: f32, raise: f32, secs: f32, glee: f32 },
     /// Ballon au-dessus de la tête : hauteur, tours, opacité.
     Ball { height: f32, spin: f32, alpha: f32 },
     /// Éclats de glace derrière une glissade (`dir` : 1 vers la droite).

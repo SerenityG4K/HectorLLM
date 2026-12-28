@@ -1717,7 +1717,8 @@ change.
 - Seasonal outfit according to the calendar, or by choice (local preference `buddy.season`).
 - Application icon: the same design, without an outfit, so that it is valid all year round.
 - Its gestures follow the state the client already knows: no model call, nothing on the server side.
-- At rest, it falls asleep and requests no more frames: the GPU stays with the model.
+- At rest, it reads a book or plays on a handheld console for a moment (the user's request,
+  Dec. 28, 2026), then falls asleep and requests no more frames: the GPU stays with the model.
 - Click: petting. Drag: moving. Right-click or « Réglages » › « Apparence » (Settings › Appearance): hide it
   (local preference `buddy`).
 

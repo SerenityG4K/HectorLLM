@@ -6,7 +6,7 @@ use std::f32::consts::{PI, TAU};
 
 use egui::vec2;
 
-use super::pose::{Act, DIVE_IN, Extra, Eyes, FREE, LANDED, Mouth, PEEK, Pose, RELEASE, SHRUG, TOSSED, TUNNEL, arc, between, jump};
+use super::pose::{Act, DIVE_IN, Extra, Eyes, FREE, LANDED, Mouth, PEEK, PUT_AWAY, Pose, RELEASE, SHRUG, TAKEN, TOSSED, TUNNEL, arc, between, jump};
 use crate::motion::{ease, lerp};
 
 /// Assez bas pour disparaître tout entière, bonnet compris.
@@ -31,6 +31,16 @@ fn surge(p: &mut Pose, t: f32) {
     p.squash = 0.14 * (between(t, 0.86, 1.0) * PI).sin();
     p.eyes = if t < 0.55 { Eyes::Closed } else { Eyes::Happy };
     p.ears = 0.7 * arc(t);
+}
+
+/// Présence d'un livre ou d'une console qu'elle sort, puis range.
+fn taken(t: f32) -> f32 {
+    ease::out_cubic(between(t, 0.0, TAKEN)) * (1.0 - ease::in_cubic(between(t, PUT_AWAY, 1.0)))
+}
+
+/// Un clignement de temps en temps, pendant un long geste.
+fn wink(secs: f32) -> f32 {
+    if (secs + 1.0) % 3.4 < 0.13 { 0.1 } else { 1.0 }
 }
 
 /// Lève la patte de ce côté à la hauteur `h`.
@@ -287,6 +297,56 @@ pub(super) fn gesture(mut p: Pose, act: Act, t: f32, secs: f32, hold: f32) -> Po
             p.eyes = Eyes::Open(1.0 + 0.32 * hold);
             p.mouth = Mouth::Round(1.0 + 0.6 * hold);
             p.ears = hold;
+        }
+        Act::Read => {
+            let held = taken(t);
+            let turn = [0.3, 0.62].map(|k| between(t, k, k + 0.05)).into_iter().find(|u| *u > 0.0 && *u < 1.0).unwrap_or(0.0);
+            // Ses yeux suivent les lignes ; une surprise, puis un passage drôle.
+            let line = (secs / 1.5).fract();
+            let scan = if line < 0.86 { lerp(-1.0, 1.0, line / 0.86) } else { lerp(1.0, -1.0, (line - 0.86) / 0.14) };
+            let gasp = between(t, 0.44, 0.455) * (1.0 - between(t, 0.53, 0.55));
+            let laugh = between(t, 0.75, 0.765) * (1.0 - between(t, 0.86, 0.88));
+            p.look = vec2(0.8 * scan * (1.0 - gasp), 0.8) * held;
+            p.eyes = if laugh > 0.5 { Eyes::Happy } else { Eyes::Open(wink(secs) * (1.0 + 0.25 * gasp)) };
+            p.mouth = if gasp > 0.4 { Mouth::Round(1.1) } else { Mouth::Cat };
+            p.ears += 0.2 * held + 0.7 * gasp;
+            p.squash += 0.05 * laugh * (secs * TAU * 3.0).sin();
+            p.lean += 0.035 * (secs * TAU * 0.12).sin() * held;
+            p.tail = (0.5 * (secs * TAU * 0.4).sin() + 0.5 * laugh * (secs * TAU * 2.0).sin()) * held;
+            // Une patte accompagne la page.
+            p.paws = Some([1.5 * held, 1.5 * held + 3.0 * arc(turn)]);
+            p.extra = Extra::Book { held, turn };
+        }
+        Act::Game(won) => {
+            let held = taken(t);
+            let over = between(t, 0.78, 0.8) * (1.0 - between(t, 0.92, 0.945));
+            let play = held * (1.0 - over);
+            // Elle se penche dans les virages, et passe tout près d'un obstacle.
+            let bend = (secs * TAU * 0.23).sin() * (0.65 + 0.35 * (secs * TAU * 0.61).cos());
+            let close = between(t, 0.42, 0.435) * (1.0 - between(t, 0.5, 0.52));
+            p.lean += 0.15 * bend * play;
+            p.look = vec2(0.55 * bend * play, 0.35 * held);
+            p.eyes = Eyes::Open(wink(secs) * (1.0 + 0.28 * close));
+            p.mouth = if close > 0.4 { Mouth::Round(1.0) } else if held > 0.5 { Mouth::Flat } else { Mouth::Cat };
+            p.ears += (0.15 + 0.7 * close) * play;
+            p.tail = 0.35 * (secs * TAU * 0.5).sin() * play;
+            let mut raise = 0.0;
+            if over > 0.3 && won {
+                (p.eyes, p.mouth) = (Eyes::Happy, Mouth::Cat);
+                raise = 1.5 * over * (0.6 + 0.4 * (secs * TAU * 2.6).sin());
+                p.squash += 0.05 * over * (secs * TAU * 2.6).sin();
+                p.tail = (secs * TAU * 2.2).sin() * over;
+                p.ears += 0.6 * over;
+            } else if over > 0.3 {
+                (p.eyes, p.mouth) = (Eyes::Open(0.72), Mouth::Sad);
+                p.ears -= over;
+                p.squash += 0.06 * over;
+                p.shake = 1.4 * (1.0 - between(t, 0.8, 0.83)) * (secs * TAU * 8.0).sin() * over;
+            }
+            // Les pouces, chacun à son rythme.
+            let press = |beat: f32, k: f32| 1.0 * arc((secs * beat + k).fract()) * play;
+            p.paws = Some([0.2 * held + raise + press(2.3, 0.0), 0.2 * held + raise + press(3.4, 0.4)]);
+            p.extra = Extra::Console { held, raise, secs, glee: if won { over } else { 0.0 } };
         }
         _ => {}
     }

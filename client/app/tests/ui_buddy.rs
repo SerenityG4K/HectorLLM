@@ -155,9 +155,13 @@ fn it_falls_asleep_and_stops_asking_for_images() {
         waits += (next_image(&h) > Duration::from_millis(200)) as usize;
     }
     assert!(waits > 100, "elle passe l'essentiel de son temps sans rien demander : {waits} images sur 400");
-    for _ in 0..200 {
+    // Au bout de 45 secondes, elle lit ou joue un moment, à peu d'images par seconde.
+    let mut calm = 0;
+    for _ in 0..250 {
         h.step();
+        calm += (Duration::from_millis(30)..Duration::from_millis(40)).contains(&next_image(&h)) as usize;
     }
+    assert!(calm > 120, "une détente avant de dormir : {calm} images");
     assert_eq!(next_image(&h), Duration::MAX, "endormie, elle ne demande plus rien");
     save(&mut h, "buddy-endormie");
 
@@ -389,6 +393,21 @@ fn it_plays_in_the_snow() {
             y.save(&format!("buddy-neige-{part}-{tag}"));
             assert_eq!(y.image(MAN).is_some(), part == "c", "un bonhomme seulement quand elle l'a fait");
         }
+    }
+}
+
+/// Un livre, une partie gagnée, une partie perdue, dans chaque tenue.
+#[test]
+fn it_reads_and_plays_to_unwind() {
+    let _gpu = gpu();
+    for (theme, wardrobe, tag) in [(Theme::Light, Wardrobe::Plain, "simple-clair"), (Theme::Dark, Wardrobe::Plain, "simple-sombre"), (Theme::Light, Wardrobe::Winter, "hiver"), (Theme::Dark, Wardrobe::Summer, "ete")] {
+        let mut y = Yard::new(theme);
+        let _restore = Restore(y.h.ctx.clone());
+        buddy::set_wardrobe(&y.h.ctx, wardrobe);
+        for game in ["lit", "gagne", "perd"] {
+            y.play(game);
+        }
+        y.save(&format!("buddy-detente-{tag}"));
     }
 }
 

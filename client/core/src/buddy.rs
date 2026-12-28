@@ -52,7 +52,7 @@ use crate::motion;
 use crate::widgets;
 
 use draw::{HALF, ISLAND, Ink};
-use pose::{Act, DIVE_IN, DIVE_OUT, FREE, PEEK, Pose, RELEASE, SHRUG, TOSSED, TUNNEL, ZZZ, between, gesture, posture};
+use pose::{Act, DIVE_IN, DIVE_OUT, FREE, PEEK, PUT_AWAY, Pose, RELEASE, SHRUG, TOSSED, TUNNEL, ZZZ, between, gesture, posture};
 pub use season::{Season, Wardrobe, season, set_wardrobe, wardrobe};
 pub use stage::{Level, celebrate, front};
 
@@ -347,7 +347,7 @@ pub fn portrait(p: &Painter, at: Pos2, size: f32, tail: bool) {
 }
 
 /// Gestes de saison et de jeu, dans l'ordre de [`plate`] (planches des tests).
-pub const PLATES: [(&str, Season); 29] = [
+pub const PLATES: [(&str, Season); 32] = [
     ("frisson", Season::Winter),
     ("neige", Season::Winter),
     ("glissade", Season::Winter),
@@ -377,6 +377,9 @@ pub const PLATES: [(&str, Season); 29] = [
     ("attrape", Season::Plain),
     ("envoi", Season::Plain),
     ("surprise", Season::Plain),
+    ("lit", Season::Plain),
+    ("gagne", Season::Plain),
+    ("perd", Season::Plain),
 ];
 
 /// Le geste `index` de [`PLATES`], joué depuis `from`.
@@ -412,6 +415,9 @@ fn rehearsal(index: usize, from: f32) -> Act {
         Act::Catch,
         Act::Send(-1.0),
         Act::Gasp,
+        Act::Read,
+        Act::Game(true),
+        Act::Game(false),
     ][index]
 }
 
@@ -564,6 +570,10 @@ struct Buddy {
     pointer_at: f64,
     typed_at: f64,
     asleep: Option<f64>,
+    /// Livre ou console : lequel la prochaine fois, et déjà sorti depuis le dernier signe de
+    /// l'utilisateur.
+    reads: bool,
+    unwound: bool,
     /// Distance entre son milieu et le bout droit du bord, à sa taille.
     x: f32,
     /// Côté de la queue, à l'opposé de sa marche.
@@ -599,6 +609,8 @@ impl Default for Buddy {
             pointer_at: f64::NEG_INFINITY,
             typed_at: f64::NEG_INFINITY,
             asleep: None,
+            reads: true,
+            unwound: false,
             x: HOME,
             side: 1.0,
             held: false,
@@ -726,9 +738,16 @@ impl Buddy {
             p if p < 0.74 => Act::Twitch,
             p if p < 0.84 => Act::Wag,
             p if p < 0.90 => Act::Hop,
+            p if p < 0.92 => self.pastime(),
             _ if span.0 < span.1 => self.stroll(span),
             _ => Act::Blink,
         }
+    }
+
+    /// Un livre ou une partie de console, à tour de rôle.
+    fn pastime(&mut self) -> Act {
+        self.reads = !self.reads;
+        if self.reads { Act::Game(self.chance() < 0.65) } else { Act::Read }
     }
 
     /// Un jeu dans la neige de la saisie.
@@ -822,13 +841,17 @@ impl Buddy {
             (moved, typed, !i.events.is_empty(), i.pointer.latest_pos(), long)
         });
         if any {
-            self.active_at = now;
+            (self.active_at, self.unwound) = (now, false);
         }
         if moved {
             self.pointer_at = now;
         }
         if typed {
             self.typed_at = now;
+            // Elle range son livre : l'utilisateur écrit.
+            if let Some((act, start)) = self.act.as_mut().filter(|a| a.0.quiet()) {
+                *start = start.min(now - (act.duration() * PUT_AWAY) as f64);
+            }
         }
         let near = moved && pointer.is_some_and(|p| p.distance(head) < NEAR);
         if self.asleep.is_some() && self.mood != Mood::Off && (typed || near) {
@@ -913,6 +936,11 @@ impl Buddy {
             if self.mood == Mood::Idle && now - self.active_at >= REST {
                 if still {
                     self.asleep = Some(now);
+                } else if !self.unwound && ctx.input(|i| i.focused) {
+                    // Un moment de détente, puis le sommeil.
+                    self.unwound = true;
+                    let act = self.pastime();
+                    self.play(act, now);
                 } else {
                     self.play(Act::Yawn, now);
                 }
@@ -1206,7 +1234,9 @@ impl Buddy {
             return;
         }
         let entering = self.mood == Mood::Waiting && now - self.since < motion::ENTER as f64;
-        if self.act.is_some() || moving || self.held || self.eager || entering {
+        if self.act.is_some_and(|a| a.0.quiet()) && !self.held {
+            motion::ambient(ctx);
+        } else if self.act.is_some() || moving || self.held || self.eager || entering {
             ctx.request_repaint_after(FRAME);
         } else if let Some(t) = self.asleep {
             if now - t < ZZZ as f64 {
@@ -1256,7 +1286,10 @@ mod tests {
     /// Gestes qui se passent en partie dans la neige, ou qui commencent en l'air.
     const DEEP: [Act; 3] = [Act::Dive, Act::Tunnel { from: 40.0, to: 140.0 }, Act::Drop(24.0)];
 
-    const GAMES: [Act; 20] = [
+    const GAMES: [Act; 23] = [
+        Act::Read,
+        Act::Game(true),
+        Act::Game(false),
         Act::Shake,
         Act::Kick(1.0),
         Act::Throw(-1.0),
@@ -1486,6 +1519,25 @@ mod tests {
             }
         }
         assert_eq!(Buddy::default().finish(&field(200.0, 1.0)), None);
+    }
+
+    #[test]
+    fn it_puts_its_book_away_when_the_user_writes() {
+        let ctx = Context::default();
+        let mut b = Buddy { act: Some((Act::Read, 100.0)), ..awake("a", Mood::Idle) };
+        let mut write = |now: f64| {
+            let input = egui::RawInput { events: vec![Event::Text("a".into())], ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                b.watch(ui.ctx(), Pos2::ZERO, now);
+            });
+            out.textures_delta.clear();
+            let (act, start) = b.act.expect("elle le range, il ne disparaît pas d'un coup");
+            start + act.duration() as f64
+        };
+        let end = write(103.0);
+        assert!((103.3..104.0).contains(&end), "{end}");
+        // Écrire encore ne rallonge rien.
+        assert_eq!(write(103.4), end);
     }
 
     #[test]

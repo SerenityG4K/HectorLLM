@@ -291,6 +291,11 @@ pub(super) fn creature(ink: &Ink<'_>, pose: &Pose, side: f32, season: Season, ca
         Extra::Mug { held, raise, secs } => mug(&b, held, raise, secs),
         Extra::Cone { held, raise, lick } => cone(&b, held, raise, lick),
         Extra::Paper(t) => sheet(&b, t),
+        Extra::Book { held, turn } => {
+            spectacles(&b, (fx, fy), held);
+            book(&b, held, turn);
+        }
+        Extra::Console { held, raise, secs, glee } => console(&b, held, raise, secs, glee),
         Extra::Shovel { side, held, swing } => shovel(&b, side, held, swing),
         Extra::Splat(left) => splat(&b, left),
         _ => {}
@@ -299,8 +304,13 @@ pub(super) fn creature(ink: &Ink<'_>, pose: &Pose, side: f32, season: Season, ca
     // Pattes avant, qui tapotent le bord de la carte ; en hiver, des moufles.
     let (top, under) = if winter { (*BUDDY_WOOL, *BUDDY_WOOL_EDGE) } else { (skin, edge) };
     if let Some(taps) = pose.paws {
-        // Autour d'une tasse, elles s'écartent.
-        let apart = if let Extra::Mug { held, .. } = pose.extra { 4.6 + 2.0 * held } else { 4.6 };
+        // Autour de ce qu'elle tient, elles s'écartent.
+        let apart = match pose.extra {
+            Extra::Mug { held, .. } => 4.6 + 2.0 * held,
+            Extra::Book { held, .. } => 4.6 + 4.4 * held,
+            Extra::Console { held, .. } => 4.6 + 8.0 * held,
+            _ => 4.6,
+        };
         for (i, s) in [-1.0f32, 1.0].into_iter().enumerate() {
             let y = -2.4 - taps[i];
             b.fill(ellipse(s * apart, y + 0.9, 2.9, 2.1), under);
@@ -685,6 +695,82 @@ fn sheet(b: &Body<'_>, t: f32) {
     }
 }
 
+/// Livre ouvert, dont on voit la couverture ; `turn` : une page qui se tourne (0 à 1).
+fn book(b: &Body<'_>, held: f32, turn: f32) {
+    if held < 0.05 {
+        return;
+    }
+    let (w, h) = (10.2 * held, 7.2 * held);
+    let (top, bottom) = (0.2 - h, 0.2);
+    if turn > 0.0 {
+        // Elle passe d'un côté à l'autre, au-dessus de la reliure.
+        let (sin, cos) = (turn * PI).sin_cos();
+        let (x, y) = (w * 0.86 * cos, top - 0.4 - 5.0 * sin);
+        b.fill([(0.0, top + 0.4), (x, y), (x, y + 2.6), (0.0, top + 2.6)], *BUDDY_CREAM);
+        b.line([(0.0, top + 0.4), (x, y)], 0.7, *BUDDY_CREAM_EDGE);
+    }
+    for s in [-1.0f32, 1.0] {
+        // La reliure est plus basse que les bords : il est à demi refermé vers elle.
+        let panel = |up: f32, down: f32, w: f32| [(0.0, top + 1.3 + up), (s * w, top + up), (s * w * 0.97, bottom - 1.0 + down), (0.0, bottom + down)];
+        b.fill(panel(-1.5, -2.0, w * 0.93), *BUDDY_CREAM_EDGE);
+        b.fill(panel(-1.2, -2.0, w * 0.91), *BUDDY_CREAM);
+        b.fill(panel(0.0, 0.7, w), *BUDDY_FIR_EDGE);
+        b.fill(panel(0.0, 0.0, w), *BUDDY_FIR);
+    }
+    b.line([(0.0, top + 1.7), (0.0, bottom)], 0.9, *BUDDY_FIR_EDGE);
+    // Un poisson en couverture.
+    let (x, y, k) = (-w * 0.42, (top + bottom) / 2.0 + 0.2, held);
+    b.fill([(x + 1.2 * k, y), (x + 3.0 * k, y - 1.3 * k), (x + 3.0 * k, y + 1.3 * k)], *BUDDY_STRAW);
+    b.fill(ellipse(x, y, 2.1 * k, 1.25 * k), *BUDDY_STRAW);
+}
+
+/// Petites lunettes rondes, pour lire ; `on` : présence.
+fn spectacles(b: &Body<'_>, (fx, fy): Pt, on: f32) {
+    let color = ON_ACCENT.gamma_multiply(0.85 * on);
+    let y = -13.0 + fy;
+    for s in [-1.0f32, 1.0] {
+        let x = s * 4.9 + fx;
+        let ring: Vec<Pt> = ellipse(x, y, 3.5, 3.5).collect();
+        b.line(ring.iter().chain(ring.first()).copied(), 0.8, color);
+        b.line([(x + s * 3.5, y - 0.4), (s * (HALF - 0.6), y - 1.4)], 0.8, color);
+    }
+    b.line(bow(fx, y - 0.4, 1.4, 0.9, true), 0.8, color);
+}
+
+/// Console portable tenue à deux pattes, vue de dos : une manette de chaque côté ; `glee` :
+/// partie gagnée.
+fn console(b: &Body<'_>, held: f32, raise: f32, secs: f32, glee: f32) {
+    if held < 0.05 {
+        return;
+    }
+    let (w, h) = (14.2 * held, 6.5 * held);
+    let bottom = -0.2 - raise;
+    let top = bottom - h;
+    // La lueur de l'écran sur son museau.
+    let glow = 0.15 + 0.06 * (secs * 7.3).sin() * (secs * 3.1).cos();
+    b.fill(ellipse(0.0, top + 0.6, 9.0 * held, 3.0 * held), ON_COLOR.gamma_multiply(glow * held));
+    b.fill(slab(-w, top + 0.7, w, bottom + 0.8, 2.3 * held), *ON_ACCENT);
+    for (s, color) in [(-1.0f32, *DANGER), (1.0, *BUDDY_SEA)] {
+        let (a, c) = (s * w * 0.4, s * w);
+        b.fill(slab(a.min(c), top, a.max(c), bottom, 2.3 * held), color);
+    }
+    b.fill(slab(-w * 0.55, top, w * 0.55, bottom, 0.5 * held), *ON_ACCENT);
+    // Une petite tête de chat au dos.
+    let (y, k) = ((top + bottom) / 2.0 + 0.5 * held, 1.5 * held);
+    let mark = BUDDY_CREAM.gamma_multiply(0.8);
+    b.fill([(-k, y - k * 1.3), (-k * 0.3, y - k * 0.6), (k * 0.3, y - k * 0.6), (k, y - k * 1.3), (k, y + k * 0.7), (-k, y + k * 0.7)], mark);
+    // Des pixels s'échappent du jeu.
+    for i in 0..6 {
+        let late = i as f32 * 0.29;
+        let u = (secs * (0.45 + 0.35 * glee) + late).fract();
+        let s = if i % 2 == 0 { -1.0 } else { 1.0 };
+        let force = if i < 2 { 1.0 } else { glee };
+        let (x, y, r) = (s * (w + 1.0 + (2.0 + i as f32) * u), top - 1.5 - 13.0 * u, 0.95);
+        let color = [*METER_WARN, *BUDDY_SEA, *DANGER][i % 3].gamma_multiply((u * PI).sin() * held * force);
+        b.fill([(x - r, y - r), (x + r, y - r), (x + r, y + r), (x - r, y + r)], color);
+    }
+}
+
 /// Avion de papier, le nez du côté `dir` ; `turn` : il monte.
 fn plane(ink: &Ink<'_>, c: Pos2, dir: f32, turn: f32, alpha: f32) {
     let at = |pts: [Pt; 3]| turned(pts.map(|(x, y)| (c.x + dir * x, c.y + y)), (c.x, c.y), -dir * turn);
@@ -705,7 +791,7 @@ fn extra(ink: &Ink<'_>, extra: Extra, side: f32, season: Season) {
     let beside = |x: f32, y: f32| pos2(s * (HALF + x), y);
     match extra {
         Extra::None | Extra::Mug { .. } | Extra::Cone { .. } | Extra::Wave { .. } => {}
-        Extra::Snowball(_) | Extra::Splat(_) | Extra::Sled { .. } | Extra::Shovel { .. } | Extra::Paper(_) => {}
+        Extra::Snowball(_) | Extra::Splat(_) | Extra::Sled { .. } | Extra::Shovel { .. } | Extra::Paper(_) | Extra::Book { .. } | Extra::Console { .. } => {}
         Extra::Morsel(t) => {
             let fall = between(t, 0.06, 0.62);
             if fall > 0.0 && fall < 1.0 {

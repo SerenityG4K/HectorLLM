@@ -425,8 +425,10 @@ fois par lancement, et après une longue sieste.
   aucune image.
 - Animations réduites : une fine couche immobile, rien ne tombe.
 
-- Au repos, des gestes courts séparés par des attentes, puis le sommeil au bout de 45 s : plus
-  aucune image demandée. Jamais de `request_repaint` sans délai.
+- Au repos, des gestes courts séparés par des attentes ; au bout de 45 s, un livre ou une partie
+  de console (`Buddy::pastime`, 14 s à `motion::ambient`, une fois par moment de calme et
+  fenêtre au premier plan), puis le sommeil : plus aucune image demandée. Écrire les lui fait
+  ranger. Jamais de `request_repaint` sans délai.
 - Animations réduites : ses expressions, sans mouvement.
 - Fenêtre de moins de 520 points de haut : elle s'efface de la saisie.
 - C'est un décor : pas de focus clavier, donc pas d'arrêt de la touche Tab. Rôle `Image`,

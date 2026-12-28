@@ -530,7 +530,8 @@ is not local (protection against DNS rebinding).
 - **Hector Buddy**: the mascot, a small creature that follows you around the app: on the
   message box, on the windows you open, on its own little island on the welcome screens.
   It looks up while the model thinks, taps while it works, hops when Hector waits for your
-  answer, celebrates a finished reply and falls asleep when nothing happens. It dresses for
+  answer and celebrates a finished reply. When nothing happens, it reads a book or plays on its
+  handheld console, then falls asleep. It dresses for
   **winter** (woolly hat, snowflakes, hot chocolate) and for **summer** (straw hat,
   sunglasses, surfing). Click to pet it, click twice for a somersault, rub it and it purrs,
   pick it up, throw it along the edge, right-click to hide it; it catches the files you drop
