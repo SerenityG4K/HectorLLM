@@ -62,16 +62,16 @@ pub const LABEL: &str = "Neige sur la saisie";
 // Réglages
 
 /// Durée d'une averse (secondes), et son arrivée et son départ en douceur.
-const SHOWER: f32 = 80.0;
+const SHOWER: f32 = 110.0;
 const EASE_IN: f32 = 8.0;
 /// Première averse après l'ouverture, puis accalmies.
 const FIRST: f64 = 4.0;
-const CALM: (f64, f64) = (420.0, 720.0);
+const CALM: (f64, f64) = (100.0, 200.0);
 /// Une averse ne commence que si l'utilisateur était là il y a moins de ce temps.
-const PRESENT: f64 = 60.0;
+const PRESENT: f64 = 180.0;
 /// Flocons par seconde et par point de large, au plus fort.
-const RATE: f32 = 0.0031;
-const MOST_FLAKES: usize = 80;
+const RATE: f32 = 0.0042;
+const MOST_FLAKES: usize = 120;
 /// Rayon des flocons les plus lointains, et ce qu'y ajoutent les plus proches.
 const SMALL: f32 = 1.3;
 const BIG: f32 = 2.2;
@@ -79,12 +79,14 @@ const BIG: f32 = 2.2;
 /// Écart entre deux hauteurs du dépôt.
 const STEP: f32 = 3.0;
 /// Hauteur la plus grande, et celle qui reste quand la créature n'a pas sa place réservée.
-const DEEP: f32 = 8.0;
-const SHALLOW: f32 = 3.5;
+const DEEP: f32 = 13.0;
+const SHALLOW: f32 = 5.0;
+/// Couche déjà là à l'ouverture : il a neigé avant.
+const FIRST_LAYER: f32 = 3.0;
 /// Pente au-delà de laquelle la neige glisse (d'une hauteur à la suivante).
 const SLOPE: f32 = 1.3;
 /// Il faut ce temps pour qu'il fonde aux deux tiers.
-const MELT: f64 = 1500.0;
+const MELT: f64 = 5400.0;
 /// Vie d'un bonhomme de neige, et combien tiennent sur la saisie.
 const MAN_LIFE: f64 = 600.0;
 const CROWD: usize = 4;
@@ -136,6 +138,8 @@ struct Snow {
     count: u32,
     // Le dépôt.
     drift: Drift,
+    /// La première couche est posée.
+    settled: bool,
     /// Bord de la saisie, et image où il a été dessiné.
     ledge: Option<(Rect, u64)>,
     grains: Vec<Grain>,
@@ -458,7 +462,9 @@ impl Snow {
         });
         for l in landed {
             match l {
-                Some((x, r)) => self.drift.add(x, 0.34 + 0.22 * r, 10.0),
+                // Elle ne monte pas sur un bonhomme : il resterait enfoui.
+                Some((x, _)) if self.man_at(x, 9.0).is_some() => {}
+                Some((x, r)) => self.drift.add(x, 0.5 + 0.32 * r, 10.0),
                 None => self.cap = (self.cap + 0.16).min(1.0),
             }
         }
@@ -539,6 +545,7 @@ pub(super) fn ground(ui: &Ui, id: Id, edge: Rect, roomy: bool) {
         s.drift.fit(edge.width());
         if !winter() {
             s.drift.h.fill(0.0);
+            s.settled = false;
             s.men.clear();
             s.cap = 0.0;
             s.grains.clear();
@@ -546,8 +553,9 @@ pub(super) fn ground(ui: &Ui, id: Id, edge: Rect, roomy: bool) {
             (s.hand, s.rolled) = (None, None);
             return None;
         }
-        if !motion::enabled() && s.drift.empty() {
-            s.lay(3.0);
+        if !s.settled || !motion::enabled() && s.drift.empty() {
+            s.settled = true;
+            s.lay(FIRST_LAYER);
         }
         if s.shower.is_none() && motion::enabled() {
             s.drift.melt(now);
@@ -570,19 +578,6 @@ fn hands(ui: &Ui, id: Id, edge: Rect, roomy: bool, bare: bool, men: &[(f32, f32)
     let ctx = ui.ctx();
     let now = motion::now(ctx);
 
-    // Un clic sur un bonhomme le fait tomber.
-    for (i, &(x, size)) in men.iter().enumerate() {
-        let foot = pos2(edge.right() - x, edge.top());
-        let resp = ui.interact(Rect::from_min_max(foot - vec2(7.0, 20.0) * size, foot + vec2(7.0 * size, 1.0)), id.with(("man", i)), Sense::CLICK | Sense::DRAG);
-        resp.widget_info(|| WidgetInfo::labeled(Role::Image, true, "Bonhomme de neige"));
-        let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
-        if resp.clicked() || resp.drag_started() {
-            with(ctx, |s| {
-                s.fell_man(x, now);
-                s.felled = true;
-            });
-        }
-    }
     // La couche : un clic en lance une boule, un glissement en prend une poignée. Ce que le
     // pointeur y roule en passant : [`ball::hold`].
     let zone = Rect::from_min_max(edge.left_top() + vec2(8.0, -most(roomy) - 1.0), edge.right_top() + vec2(-8.0, 1.0));
@@ -597,6 +592,19 @@ fn hands(ui: &Ui, id: Id, edge: Rect, roomy: bool, bare: bool, men: &[(f32, f32)
                     with(ctx, |s| s.user_ball(x, now));
                 }
             }
+        }
+    }
+    // Un clic sur un bonhomme, qui dépasse de la couche, le fait tomber.
+    for (i, &(x, size)) in men.iter().enumerate() {
+        let foot = pos2(edge.right() - x, edge.top());
+        let resp = ui.interact(Rect::from_min_max(foot - vec2(7.0, 20.0) * size, foot + vec2(7.0 * size, 1.0)), id.with(("man", i)), Sense::CLICK | Sense::DRAG);
+        resp.widget_info(|| WidgetInfo::labeled(Role::Image, true, "Bonhomme de neige"));
+        let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+        if resp.clicked() || resp.drag_started() {
+            with(ctx, |s| {
+                s.fell_man(x, now);
+                s.felled = true;
+            });
         }
     }
     ball::hold(ui, id, snow.as_ref(), edge);
@@ -730,7 +738,13 @@ pub(super) fn take_felled(ctx: &Context) -> bool {
 /// Ses pattes tassent la neige sous elle.
 pub(super) fn tread(ctx: &Context, x: f32) {
     with(ctx, |s| {
-        s.drift.press(x, 8.0, 2.0);
+        let gone = s.drift.press(x, 8.0, 2.0);
+        // Ce qu'elles chassent se tasse plus loin, de chaque côté : elle se fait un nid.
+        if gone > 1.0 {
+            for side in [-1.0, 1.0] {
+                s.drift.add(x + side * 30.0, gone / 50.0, 8.0);
+            }
+        }
     });
 }
 
@@ -890,11 +904,30 @@ mod tests {
         let mut d = drift(6.0);
         let gone = d.press(200.0, 8.0, 2.0);
         assert!(gone > 0.0 && d.depth(200.0) <= 2.01 && d.depth(300.0) > 5.9);
-        for _ in 0..200 {
+        for _ in 0..400 {
             let now = d.seen_at + 60.0;
             d.melt(now);
         }
         assert!(d.empty(), "elle finit par fondre");
+    }
+
+    #[test]
+    fn it_nests_in_deep_snow_and_settles() {
+        let ctx = Context::default();
+        with(&ctx, |s| {
+            s.drift.fit(600.0);
+            s.drift.h.fill(11.0);
+        });
+        let before = with(&ctx, |s| volume(&s.drift));
+        for _ in 0..600 {
+            tread(&ctx, 300.0);
+            with(&ctx, |s| s.drift.relax());
+        }
+        with(&ctx, |s| {
+            assert!(!s.drift.loose, "la neige se pose : plus d'image demandée");
+            assert!(s.drift.depth(300.0) <= 2.01 && s.drift.depth(345.0) > 9.0);
+            assert!(volume(&s.drift) > before * 0.9, "elle n'en fait pas disparaître beaucoup");
+        });
     }
 
     #[test]
@@ -925,7 +958,7 @@ mod tests {
             assert!(now < 260.0, "l'averse finit");
         }
         let mean = s.drift.h.iter().sum::<f32>() / s.drift.h.len() as f32;
-        assert!((1.5..=6.0).contains(&mean), "une couche de {mean}");
+        assert!((4.5..=9.0).contains(&mean), "une couche de {mean}");
         assert!((15..=MOST_FLAKES).contains(&most), "{most} flocons au plus fort");
         // Sans l'utilisateur, la suivante attend.
         now = s.next.unwrap() + 5.0;

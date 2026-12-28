@@ -395,13 +395,15 @@ fois par lancement, et après une longue sieste.
 (vrai par défaut), avec ou sans la créature.
 
 - Le ciel : `snow::fall(ui)` juste après le fond d'un écran, avant son contenu (Chat, Hector
-  Code). Une averse de 80 s peu après l'ouverture, puis toutes les 7 à 12 minutes, seulement si
-  l'utilisateur est là et la fenêtre au premier plan : le GPU est partagé avec les modèles.
+  Code). Une averse de près de 2 minutes peu après l'ouverture, puis une accalmie de 2 à 3
+  minutes (demande de l'utilisateur : plus souvent, et plus épais), seulement si l'utilisateur est
+  là et la fenêtre au premier plan : le GPU est partagé avec les modèles.
   Entre deux averses, aucune image n'est demandée.
 - Le dépôt : une hauteur tous les 3 points le long du bord haut de la saisie principale, commune
-  au Chat et à Hector Code ; `buddy::show` s'en charge pour `Seat::composer`. Il fond en une
-  demi-heure environ, sans rien demander. Distances comptées depuis le bout droit, comme la place
-  de la créature.
+  au Chat et à Hector Code ; `buddy::show` s'en charge pour `Seat::composer`. Une première
+  couche attend déjà à l'ouverture ; il monte jusqu'à `DEEP` (13 points, sous la place réservée à
+  la créature, qui s'y fait un nid : `tread`) et fond en une heure et demie, sans rien demander.
+  Distances comptées depuis le bout droit, comme la place de la créature.
 - Ce qu'un geste y déclenche (gerbe, boule, trace, bonhomme) : `Buddy::cue`, au moment du geste
   fixé dans `pose.rs`. Il faut `PLENTY` de neige pour plonger, creuser ou faire un bonhomme.
 - La souris (`hands`, `ball::hold`) : le pointeur qui passe dans la couche sans appuyer y roule

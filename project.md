@@ -1737,6 +1737,8 @@ snow settled on the input box where it plays, and "lots of little interactions".
   it; pelted, it throws back; stack two balls and it comes to finish the snowman.
 - Then: running the pointer along the top of the input box rolls snowballs, to grab and drop on
   it. A big one buries it under a heap, and it climbs out.
+- Then: "it doesn't snow often enough, and not enough snow piles up". Showers of almost 2 minutes, 2 to 3
+  minutes apart, a first layer already there on opening, up to 13 points deep.
 - All year round: a pirouette on double-click, purring when the pointer rubs it, carried, thrown or
   dazed when shaken, a file caught in mid-air, a message sent off as a paper plane.
 

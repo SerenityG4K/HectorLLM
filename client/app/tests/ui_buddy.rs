@@ -417,7 +417,13 @@ fn the_user_plays_in_the_snow_too() {
     let _gpu = gpu();
     let mut y = Yard::new(Theme::Light);
     let _restore = Restore(y.h.ctx.clone());
+    assert!(y.image(buddy::snow::LABEL).is_some(), "une couche attend déjà à l'ouverture");
+    buddy::snow::set_on(&y.h.ctx, false);
+    y.h.step();
+    y.h.step();
     assert!(y.image(buddy::snow::LABEL).is_none(), "rien à toucher sans neige");
+    buddy::snow::set_on(&y.h.ctx, true);
+    y.h.step();
     buddy::snow::pile(&y.h.ctx, 4.5);
     y.h.step();
     y.h.step();
@@ -556,6 +562,28 @@ fn the_user_throws_and_stacks_snow() {
         assert_eq!(mine(&y), Some(1.0), "elle ne l'a pas renversé");
         y.shoot();
         y.save(&format!("buddy-neige-empiler-{tag}"));
+    }
+}
+
+/// Épaisse, la neige ne la cache pas, et elle y joue encore.
+#[test]
+fn it_is_at_home_in_deep_snow() {
+    let _gpu = gpu();
+    for (theme, tag) in [(Theme::Light, "clair"), (Theme::Dark, "sombre")] {
+        let mut y = Yard::new(theme);
+        let _restore = Restore(y.h.ctx.clone());
+        buddy::snow::pile(&y.h.ctx, 11.0);
+        for _ in 0..3 {
+            y.until(y.now() + 0.4);
+            y.shoot();
+        }
+        for game in ["bonhomme", "luge", "plongeon"] {
+            y.play(game);
+            buddy::snow::pile(&y.h.ctx, 11.0);
+            y.until(y.now() + 0.3);
+        }
+        y.save(&format!("buddy-neige-epaisse-{tag}"));
+        y.h.input_mut().events.push(egui::Event::PointerGone);
     }
 }
 
