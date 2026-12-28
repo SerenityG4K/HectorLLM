@@ -231,6 +231,7 @@ impl ChatMode {
         };
         let mut bar_out = hector_core::reasoning::ButtonOut::default();
         egui::CentralPanel::no_frame().frame(Frame::new().fill(*BG)).show(ui, |ui| {
+            buddy::snow::fall(ui);
             // En-tête : seulement pour une discussion rattachée à un projet (badge).
             if let Some(name) = &project_name {
                 egui::Panel::top("chat-header").resizable(false).frame(Frame::new().fill(*BG_ELEV).inner_margin(Margin::symmetric(18, 12))).show(ui, |ui| {

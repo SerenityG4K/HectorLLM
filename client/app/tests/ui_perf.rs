@@ -112,6 +112,27 @@ fn a_loaded_screen_stays_smooth_and_rests() {
     settle(&mut h, "discussion courte", |h| has_text(h, "15 h"));
     measure(&mut h, "Chat (2 messages)", 20.0);
 
+    // --- Averse de neige (l'hiver) -----------------------------------------------------
+    // Le même écran au repos, mais dessiné à chaque image de l'averse.
+    use hector_core::buddy::{self, Wardrobe};
+    let wardrobe = buddy::wardrobe();
+    buddy::set_wardrobe(&h.ctx, Wardrobe::Winter);
+    let calm = timed(&mut h, 60, |_, _| {});
+    buddy::snow::start(&h.ctx);
+    for _ in 0..500 {
+        h.step();
+    }
+    assert!(buddy::snow::falling(&h.ctx));
+    let snow = timed(&mut h, 120, |_, _| {});
+    report("Chat (2 messages) · averse", &snow);
+    println!("[perf] une image d'averse coûte {:+.2} ms de plus", snow.mean - calm.mean);
+    buddy::snow::set_on(&h.ctx, false);
+    buddy::set_wardrobe(&h.ctx, wardrobe);
+    for _ in 0..4 {
+        h.step();
+    }
+    at_rest(&mut h, "Chat (averse coupée)");
+
     // --- Longue discussion -------------------------------------------------------------
     settle(&mut h, "discussion listée", |h| has_text(h, "Longue discussion chargée"));
     h.query_all_by_label_contains("Longue discussion chargée").next().unwrap().scroll_to_me();

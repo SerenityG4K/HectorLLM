@@ -212,6 +212,7 @@ impl HectorApp {
         // Hector Buddy : montré par défaut, habillé selon la saison.
         buddy::set_shown(&cc.egui_ctx, prefs.bool(buddy::PREF_KEY).unwrap_or(true));
         buddy::set_wardrobe(&cc.egui_ctx, buddy::Wardrobe::from_pref(prefs.str(buddy::Wardrobe::PREF_KEY)));
+        buddy::snow::set_on(&cc.egui_ctx, prefs.bool(buddy::snow::PREF_KEY).unwrap_or(true));
         let ctx = cc.egui_ctx.clone();
         let mut app = HectorApp {
             orch: Orchestration::new(&ctx, &prefs),

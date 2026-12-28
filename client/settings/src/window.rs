@@ -441,12 +441,22 @@ fn appearance(ui: &mut Ui, shared: &mut Shared) {
         shared.prefs.set(MotionPref::PREF_KEY, chosen.as_pref());
         motion::set_pref(&shared.ctx, chosen);
     }
+    let mut snow = buddy::snow::on();
+    if ui::switch_row(
+        ui,
+        &mut snow,
+        "Chutes de neige",
+        "De décembre à février, quelques petites averses de neige passent derrière les messages, et la neige se dépose sur la saisie. À la souris, prenez-en une poignée, roulez-la, posez-la ou lancez-la.",
+    ) {
+        shared.prefs.set(buddy::snow::PREF_KEY, snow);
+        buddy::snow::set_on(&shared.ctx, snow);
+    }
     let mut on = buddy::shown();
     if ui::switch_row(
         ui,
         &mut on,
         "Hector Buddy",
-        "Une petite créature qui vous suit d’un écran à l’autre : elle réfléchit et travaille avec Hector, fait signe quand il attend votre réponse, et s’endort quand rien ne se passe. Un clic la caresse, un glissement la déplace.",
+        "Une petite créature qui vous suit d’un écran à l’autre : elle réfléchit et travaille avec Hector, fait signe quand il attend votre réponse, et s’endort quand rien ne se passe. Un clic la caresse, deux la font tournoyer, un glissement la porte.",
     ) {
         shared.prefs.set(buddy::PREF_KEY, on);
         buddy::set_shown(&shared.ctx, on);
@@ -459,7 +469,7 @@ fn appearance(ui: &mut Ui, shared: &mut Shared) {
     let changed = ui::setting_row(
         ui,
         "Tenue de saison",
-        "L’hiver, un bonnet, une écharpe et des flocons ; l’été, un chapeau de paille, des lunettes de soleil et des vagues. « Automatique » suit le calendrier : l’hiver de décembre à février, l’été de juin à août.",
+        "L’hiver, un bonnet, une écharpe et des jeux dans la neige ; l’été, un chapeau de paille, des lunettes de soleil et des vagues. «\u{a0}Automatique\u{a0}» suit le calendrier : l’hiver de décembre à février, l’été de juin à août.",
         vec2(width, 32.0),
         true,
         |ui| widgets::segmented(ui, &mut outfit, &WARDROBES),

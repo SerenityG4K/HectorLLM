@@ -532,8 +532,15 @@ is not local (protection against DNS rebinding).
   It looks up while the model thinks, taps while it works, hops when Hector waits for your
   answer, celebrates a finished reply and falls asleep when nothing happens. It dresses for
   **winter** (woolly hat, snowflakes, hot chocolate) and for **summer** (straw hat,
-  sunglasses, surfing). Click to pet it, drag it along the edge, right-click to hide it;
-  outfit in Réglages › Apparence. It never speaks and never calls the model.
+  sunglasses, surfing). Click to pet it, click twice for a somersault, rub it and it purrs,
+  pick it up, throw it along the edge, right-click to hide it; it catches the files you drop
+  and sends your message off as a paper plane. Outfit in Réglages › Apparence. It never speaks
+  and never calls the model.
+- **Snow**, from December to February: a short snowfall now and then, behind the messages. It
+  settles on the message box, where Hector Buddy digs, sleds, throws snowballs and builds a
+  snowman. The snow has its own little physics: grab a handful with the mouse, roll it to make
+  it bigger, throw it at him (he throws back), or stack two balls and he comes to finish your
+  snowman. Off switch in Réglages › Apparence.
 - **A loaded screen stays smooth**: long conversations and long Hector Code sessions
   only draw what is near the visible area (when no screen reader is running), and at
   rest the interface no longer asks for any frame.

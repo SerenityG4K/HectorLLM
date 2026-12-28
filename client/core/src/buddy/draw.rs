@@ -6,7 +6,7 @@ use std::f32::consts::{PI, TAU};
 use egui::emath::TSTransform;
 use egui::{Color32, Painter, Pos2, Shape, Stroke, Vec2, pos2, vec2};
 
-use super::pose::{Extra, Eyes, Mouth, Pose, ZZZ, arc};
+use super::pose::{Extra, Eyes, Mouth, Pose, TOSSED, ZZZ, arc, between};
 use super::season::Season;
 use crate::motion::{self, ease};
 use crate::theme::*;
@@ -32,7 +32,7 @@ impl<'a> Ink<'a> {
         self.p.add(shape);
     }
 
-    fn dot(&self, c: Pos2, r: f32, color: impl Into<Color32>) {
+    pub fn dot(&self, c: Pos2, r: f32, color: impl Into<Color32>) {
         self.add(Shape::circle_filled(c, r, color));
     }
 
@@ -57,6 +57,26 @@ impl<'a> Ink<'a> {
         self.add(Shape::mesh(mesh));
     }
 
+    /// Nappe de plusieurs lignes de même longueur, chaque point avec sa couleur : elles se
+    /// fondent l'une dans l'autre.
+    pub fn sheet(&self, rows: &[Vec<(Pos2, Color32)>]) {
+        let mut mesh = egui::Mesh::default();
+        for row in rows {
+            for (p, color) in row {
+                mesh.colored_vertex(*p, *color);
+            }
+        }
+        let n = rows.first().map_or(0, Vec::len) as u32;
+        for row in 1..rows.len() as u32 {
+            for i in 1..n {
+                let (a, b) = ((row - 1) * n + i, row * n + i);
+                mesh.add_triangle(a - 1, a, b);
+                mesh.add_triangle(a - 1, b, b - 1);
+            }
+        }
+        self.add(Shape::mesh(mesh));
+    }
+
     /// Trait à bouts ronds.
     fn line(&self, pts: impl IntoIterator<Item = Pt>, width: f32, color: impl Into<Color32>) {
         let color = color.into();
@@ -73,24 +93,30 @@ impl<'a> Ink<'a> {
     }
 }
 
-/// Repère du corps : penché, écrasé, soulevé.
+/// Milieu du corps, autour duquel elle tourne.
+const MIDDLE: f32 = -12.0;
+
+/// Repère du corps : penché, écrasé, soulevé, retourné.
 struct Body<'a> {
     ink: &'a Ink<'a>,
     at: Pos2,
     scale: Vec2,
     sin: f32,
     cos: f32,
+    spin: (f32, f32),
 }
 
 impl<'a> Body<'a> {
     fn new(ink: &'a Ink<'a>, p: &Pose) -> Self {
         let (sin, cos) = p.lean.sin_cos();
-        Body { ink, at: pos2(p.shake, -p.lift), scale: vec2(1.0 + p.squash * 0.8, 1.0 - p.squash), sin, cos }
+        Body { ink, at: pos2(p.shake, -p.lift), scale: vec2(1.0 + p.squash * 0.8, 1.0 - p.squash), sin, cos, spin: p.spin.sin_cos() }
     }
 
     fn at(&self, (x, y): Pt) -> Pt {
         let (x, y) = (x * self.scale.x, y * self.scale.y);
-        let p = self.at + vec2(x * self.cos - y * self.sin, x * self.sin + y * self.cos);
+        let p = vec2(x * self.cos - y * self.sin, x * self.sin + y * self.cos - MIDDLE);
+        let (sin, cos) = self.spin;
+        let p = self.at + vec2(p.x * cos - p.y * sin, p.x * sin + p.y * cos + MIDDLE);
         (p.x, p.y)
     }
 
@@ -141,8 +167,16 @@ fn turned(pts: impl IntoIterator<Item = Pt>, (cx, cy): Pt, turn: f32) -> Vec<Pt>
     pts.into_iter().map(|(x, y)| (cx + (x - cx) * cos - (y - cy) * sin, cy + (x - cx) * sin + (y - cy) * cos)).collect()
 }
 
-/// Dessine la créature ; `side` : côté de sa queue (-1 à 1).
-pub(super) fn creature(ink: &Ink<'_>, pose: &Pose, side: f32, season: Season) {
+/// Bout de sa patte levée, du côté `s`, dans son repère.
+pub(super) fn palm(pose: &Pose, s: f32) -> Pt {
+    let (sin, cos) = pose.sway.sin_cos();
+    let (x, y) = (s * 3.6, -10.5 * pose.hands[(s > 0.0) as usize]);
+    (s * 11.2 + x * cos - y * sin, -6.6 + x * sin + y * cos)
+}
+
+/// Dessine la créature ; `side` : côté de sa queue (-1 à 1) ; `cap` : neige sur son bonnet (0 à
+/// 1).
+pub(super) fn creature(ink: &Ink<'_>, pose: &Pose, side: f32, season: Season, cap: f32) {
     let b = Body::new(ink, pose);
     let (skin, edge, ink_color) = (*ACCENT, *ACCENT_EDGE, *ON_ACCENT);
     let (winter, summer) = (season == Season::Winter, season == Season::Summer);
@@ -154,6 +188,9 @@ pub(super) fn creature(ink: &Ink<'_>, pose: &Pose, side: f32, season: Season) {
     }
     if let Extra::Wave { dir, force, secs } = pose.extra {
         wave(ink, dir, force, secs);
+    }
+    if let Extra::Sled { dir, force, secs } = pose.extra {
+        sled(ink, dir, force, secs);
     }
 
     // Queue : derrière le corps, relevée au bout.
@@ -209,6 +246,15 @@ pub(super) fn creature(ink: &Ink<'_>, pose: &Pose, side: f32, season: Season) {
             Eyes::Open(_) => b.line([(x - 1.7, y + 0.4), (x + 1.7, y + 0.4)], 1.2, ink_color),
             Eyes::Happy => b.line(bow(x, y + 0.9, 2.1, 2.2, true), 1.4, ink_color),
             Eyes::Closed => b.line(bow(x, y + 0.3, 2.0, 1.4, false), 1.3, ink_color),
+            Eyes::Dizzy(turn) => b.line(
+                (0..=18).map(|i| {
+                    let (sin, cos) = (s * (turn + i as f32 * 0.62)).sin_cos();
+                    let r = 0.2 + i as f32 * 0.135;
+                    (x + r * cos, y + r * sin)
+                }),
+                0.9,
+                ink_color,
+            ),
         }
     }
     // L'hiver, la bouche remonte d'un rien : l'écharpe passe juste dessous.
@@ -231,7 +277,7 @@ pub(super) fn creature(ink: &Ink<'_>, pose: &Pose, side: f32, season: Season) {
                 Some(t) => blanket(&b, t),
                 None => scarf(&b, pose, side),
             }
-            beanie(&b, pose, asleep.unwrap_or(0.0));
+            beanie(&b, pose, asleep.unwrap_or(0.0).max(cap));
         }
         Season::Summer => straw_hat(&b, pose),
     }
@@ -244,18 +290,38 @@ pub(super) fn creature(ink: &Ink<'_>, pose: &Pose, side: f32, season: Season) {
     match pose.extra {
         Extra::Mug { held, raise, secs } => mug(&b, held, raise, secs),
         Extra::Cone { held, raise, lick } => cone(&b, held, raise, lick),
+        Extra::Paper(t) => sheet(&b, t),
+        Extra::Shovel { side, held, swing } => shovel(&b, side, held, swing),
+        Extra::Splat(left) => splat(&b, left),
         _ => {}
     }
 
     // Pattes avant, qui tapotent le bord de la carte ; en hiver, des moufles.
+    let (top, under) = if winter { (*BUDDY_WOOL, *BUDDY_WOOL_EDGE) } else { (skin, edge) };
     if let Some(taps) = pose.paws {
-        let (top, under) = if winter { (*BUDDY_WOOL, *BUDDY_WOOL_EDGE) } else { (skin, edge) };
         // Autour d'une tasse, elles s'écartent.
         let apart = if let Extra::Mug { held, .. } = pose.extra { 4.6 + 2.0 * held } else { 4.6 };
         for (i, s) in [-1.0f32, 1.0].into_iter().enumerate() {
             let y = -2.4 - taps[i];
             b.fill(ellipse(s * apart, y + 0.9, 2.9, 2.1), under);
             b.fill(ellipse(s * apart, y, 2.9, 2.0), top);
+        }
+    }
+    // Pattes levées.
+    for (i, s) in [-1.0f32, 1.0].into_iter().enumerate() {
+        if pose.hands[i] < 0.02 {
+            continue;
+        }
+        let (x, y) = palm(pose, s);
+        // Une manche courte, puis la patte.
+        b.line([(s * 11.2, -6.6), (x, y)], 4.2 * pose.hands[i].min(1.0), under);
+        b.fill(ellipse(x, y + 0.6, 3.2, 3.2), under);
+        b.fill(ellipse(x, y, 2.9, 2.9), top);
+        let held = b.at((x, y - 4.4));
+        match pose.extra {
+            Extra::Snowball(size) => snowball(ink, pos2(held.0, held.1), 3.2 * size),
+            Extra::Plane { t, dir } if t < TOSSED && dir == s => plane(ink, pos2(held.0, held.1), dir, 0.35, (t * 8.0).min(1.0)),
+            _ => {}
         }
     }
     extra(ink, pose.extra, side, season);
@@ -356,8 +422,102 @@ fn mug(b: &Body<'_>, held: f32, raise: f32, secs: f32) {
     }
 }
 
+/// Luge de bois sous ses pieds, et la neige qu'elle soulève.
+fn sled(ink: &Ink<'_>, dir: f32, force: f32, secs: f32) {
+    if force <= 0.0 {
+        return;
+    }
+    let k = force;
+    // Patin, relevé à l'avant, et ses deux montants.
+    for (y, w, color) in [(0.0f32, 1.7f32, *BUDDY_STRAW_EDGE), (-0.4, 1.0, *BUDDY_STRAW)] {
+        let skid = [(-17.0f32, 0.0f32), (12.0, 0.0), (16.0, -0.9), (18.6, -3.0), (19.2, -5.6)];
+        ink.line(skid.map(|(x, dy)| (dir * x * k, y + dy * k)), w, color);
+    }
+    for x in [-10.0f32, 9.0] {
+        ink.stroke(pos2(dir * x * k, -3.0 * k), pos2(dir * x * k, 0.0), 1.3, *BUDDY_STRAW_EDGE);
+    }
+    ink.poly(slab(-16.0 * k, -3.9 * k, 16.0 * k, -1.7 * k, 1.0 * k), *BUDDY_STRAW_EDGE);
+    ink.poly(slab(-16.0 * k, -4.4 * k, 16.0 * k, -2.5 * k, 0.9 * k), *BUDDY_STRAW);
+    for i in 0..6 {
+        let u = (secs * 2.2 + i as f32 * 0.19).fract();
+        let c = pos2(-dir * (16.0 + 14.0 * u), -0.6 - (5.0 + 1.3 * i as f32) * arc(u));
+        ink.dot(c, 1.4 * (1.0 - u) + 0.3, BUDDY_FLAKE.gamma_multiply(k * (1.0 - u * 0.7)));
+    }
+}
+
+/// Pelle à deux pattes, du côté `side` : elle s'enfonce, puis jette.
+fn shovel(b: &Body<'_>, side: f32, held: f32, swing: f32) {
+    let push = arc(between(swing, 0.0, 0.5));
+    let toss = arc(between(swing, 0.42, 0.95));
+    let (sin, cos) = (0.3 - 0.95 * toss).sin_cos();
+    // Le long du manche, puis en travers.
+    let at = |along: f32, across: f32| (side * (3.0 + held * (along * cos + across * sin)), -5.0 + held * (along * sin - across * cos));
+    let end = 12.5 + 3.5 * push;
+    b.line([at(-7.0, 0.0), at(end, 0.0)], 1.5, *BUDDY_STRAW_EDGE);
+    b.fill([at(end, -3.1), at(end + 5.4, -2.7), at(end + 6.4, 0.0), at(end + 5.4, 2.7), at(end, 3.1)], *BUDDY_WOOL_EDGE);
+    b.fill([at(end + 0.7, -2.4), at(end + 5.0, -2.0), at(end + 5.0, 2.0), at(end + 0.7, 2.4)], *BUDDY_WOOL);
+    if (0.26..0.6).contains(&swing) {
+        let (x, y) = at(end + 2.8, 2.6);
+        b.fill(ellipse(x, y, 3.7, 2.7), *BUDDY_SNOW_EDGE);
+        b.fill(ellipse(x, y - 0.3, 3.2, 2.2), *BUDDY_SNOW);
+    }
+}
+
+/// Neige reçue en pleine figure ; `left` : ce qu'il en reste.
+fn splat(b: &Body<'_>, left: f32) {
+    if left <= 0.0 {
+        return;
+    }
+    let blobs = [(-4.6f32, -13.6f32, 3.4f32), (3.4, -12.2, 3.9), (-0.6, -16.4, 3.1), (7.4, -15.6, 1.9), (-8.6, -10.6, 1.7), (0.2, -9.8, 2.6)];
+    let k = left.sqrt();
+    for (grow, color) in [(0.7f32, *BUDDY_SNOW_EDGE), (0.0, *BUDDY_SNOW)] {
+        for (x, y, r) in blobs {
+            // Elle coule en fondant.
+            b.fill(ellipse(x, y + 3.4 * (1.0 - left), (r + grow) * k, (r + grow) * k), color);
+        }
+    }
+}
+
+/// Une boule de neige.
+pub(super) fn snowball(ink: &Ink<'_>, c: Pos2, r: f32) {
+    if r > 0.7 {
+        ink.dot(c, r, *BUDDY_SNOW_EDGE);
+        ink.dot(c - vec2(0.25, 0.3), r - 0.65, *BUDDY_SNOW);
+    }
+}
+
+/// Le bonhomme de neige qu'elle a fait, posé en `at` ; `built` : avancement (0 à 1).
+pub(super) fn snowman(ink: &Ink<'_>, at: Pos2, size: f32, built: f32) {
+    let step = |from: f32, to: f32| ease::out_cubic(between(built, from, to));
+    let (low, high, face, arms) = (step(0.0, 0.42), step(0.42, 0.7), step(0.74, 0.8), step(0.86, 0.92));
+    let p = |x: f32, y: f32| at + vec2(x, y) * size;
+    for s in [-1.0f32, 1.0] {
+        if arms > 0.0 {
+            let (a, c) = (p(s * 4.0, -7.4), p(s * (4.0 + 4.6 * arms), -7.4 - 3.4 * arms));
+            ink.stroke(a, c, 0.9, *ACCENT_EDGE);
+            ink.stroke(c - vec2(s * 1.5, -1.1) * size, c + vec2(s * 0.3, -1.7) * size, 0.8, *ACCENT_EDGE);
+        }
+    }
+    snowball(ink, p(0.0, -4.7 * low), 5.4 * low * size);
+    if high > 0.0 {
+        snowball(ink, p(0.0, -12.0 - 2.5 * (1.0 - high)), 3.9 * high * size);
+    }
+    if face > 0.0 {
+        for s in [-1.0f32, 1.0] {
+            ink.dot(p(s * 1.35, -13.0), 0.62 * face * size, *ON_ACCENT);
+        }
+        let nose = [p(-0.5, -12.4), p(3.2 * face, -11.5), p(-0.5, -11.0)];
+        ink.poly(nose.map(|q| (q.x, q.y)), *METER_WARN);
+        // Un bout de laine en écharpe.
+        let neck = [p(-3.1, -9.2), p(0.0, -8.5), p(3.1, -9.2)];
+        ink.line(neck.map(|q| (q.x, q.y)), 1.5 * size, *BUDDY_WOOL);
+        let end = [p(2.0, -8.9), p(2.6, -5.9)];
+        ink.line(end.map(|q| (q.x, q.y)), 1.4 * size, *BUDDY_WOOL);
+    }
+}
+
 /// Un flocon à six branches de rayon `r`.
-fn flake(ink: &Ink<'_>, c: Pos2, r: f32, turn: f32, color: Color32) {
+pub(super) fn flake(ink: &Ink<'_>, c: Pos2, r: f32, turn: f32, color: Color32) {
     for i in 0..3 {
         let v = Vec2::angled(turn + i as f32 * PI / 3.0) * r;
         ink.stroke(c - v, c + v, (r * 0.42).max(0.8), color);
@@ -481,6 +641,39 @@ fn ball(ink: &Ink<'_>, c: Pos2, spin: f32, alpha: f32) {
 }
 
 // ---------------------------------------------------------------------------
+// Papier
+
+/// La feuille qu'elle attrape, lit, puis range.
+fn sheet(b: &Body<'_>, t: f32) {
+    let fall = between(t, 0.0, 0.26);
+    let gone = between(t, 0.82, 0.92);
+    let k = 1.0 - gone;
+    if k <= 0.0 {
+        return;
+    }
+    let (x, y) = (5.0 * (1.0 - fall) * (fall * 11.0).sin(), -48.0 * (1.0 - fall) - 2.3);
+    let turn = 0.5 * (1.0 - fall) * (fall * 11.0).cos();
+    let page = |w: f32, h: f32, dy: f32| turned(slab(x - w * k, y - h * k + dy, x + w * k, y + h * k + dy, 0.9 * k), (x, y), turn);
+    b.fill(page(5.6, 4.1, 0.5), *BUDDY_CREAM_EDGE);
+    b.fill(page(5.2, 3.7, 0.0), *BUDDY_CREAM);
+    for (i, w) in [3.2f32, 3.6, 2.2].into_iter().enumerate() {
+        let ly = y + (-1.9 + 1.7 * i as f32) * k;
+        b.line(turned([(x - 3.5 * k, ly), (x + (w - 0.2) * k, ly)], (x, y), turn), 0.6, MUTED.gamma_multiply(0.7 * k));
+    }
+}
+
+/// Avion de papier, le nez du côté `dir` ; `turn` : il monte.
+fn plane(ink: &Ink<'_>, c: Pos2, dir: f32, turn: f32, alpha: f32) {
+    let at = |pts: [Pt; 3]| turned(pts.map(|(x, y)| (c.x + dir * x, c.y + y)), (c.x, c.y), -dir * turn);
+    ink.poly(at([(6.4, -0.2), (-5.4, -3.4), (-3.2, 0.4)]), BUDDY_CREAM.gamma_multiply(alpha));
+    ink.poly(at([(6.4, -0.2), (-3.2, 0.4), (-4.4, 3.0)]), BUDDY_CREAM_EDGE.gamma_multiply(alpha));
+    // Cerné, pour se voir sur le fond crème.
+    let mut round = at([(6.4, -0.2), (-5.4, -3.4), (-4.4, 3.0)]);
+    round.push(round[0]);
+    ink.line(round, 0.7, MUTED.gamma_multiply(0.75 * alpha));
+}
+
+// ---------------------------------------------------------------------------
 // Autour d'elle
 
 /// Points, « ! », « z », étincelles, cœurs… : à côté d'elle, du côté opposé à la queue.
@@ -489,6 +682,34 @@ fn extra(ink: &Ink<'_>, extra: Extra, side: f32, season: Season) {
     let beside = |x: f32, y: f32| pos2(s * (HALF + x), y);
     match extra {
         Extra::None | Extra::Mug { .. } | Extra::Cone { .. } | Extra::Wave { .. } => {}
+        Extra::Snowball(_) | Extra::Splat(_) | Extra::Sled { .. } | Extra::Shovel { .. } | Extra::Paper(_) => {}
+        Extra::Morsel(t) => {
+            let fall = between(t, 0.06, 0.62);
+            if fall > 0.0 && fall < 1.0 {
+                let c = pos2(9.0 * (1.0 - fall) * (fall * 8.0).sin(), -56.0 + 46.6 * fall);
+                flake(ink, c, 2.6 - 0.8 * between(fall, 0.9, 1.0), fall * 2.2, BUDDY_FLAKE.gamma_multiply((fall * 6.0).min(1.0)));
+                ink.dot(c, 0.9, *BUDDY_SNOW);
+            }
+        }
+        Extra::Stars { secs, alpha } => {
+            for i in 0..4 {
+                let (sin, cos) = (secs * 4.2 + i as f32 * TAU / 4.0).sin_cos();
+                // Plus petites quand elles passent derrière.
+                let near = 0.5 + 0.5 * sin;
+                let (c, r) = (pos2(19.0 * cos, -27.0 + 4.6 * sin), 1.7 + 1.1 * near);
+                let color = METER_WARN.gamma_multiply(alpha * (0.45 + 0.55 * near));
+                ink.stroke(c - vec2(r, 0.0), c + vec2(r, 0.0), 1.3, color);
+                ink.stroke(c - vec2(0.0, r), c + vec2(0.0, r), 1.3, color);
+            }
+        }
+        Extra::Plane { t, dir } => {
+            let u = between(t, TOSSED, 1.0);
+            if u > 0.0 && u < 1.0 {
+                // Il file, puis se cabre.
+                let c = pos2(dir * (17.0 + 74.0 * ease::out_cubic(u)), -22.0 - 30.0 * u * u - 5.0 * (u * PI).sin());
+                plane(ink, c, dir, 0.12 + 0.65 * u, ((1.0 - u) * 3.5).min(1.0));
+            }
+        }
         Extra::Dots(phase) => {
             for i in 0..3 {
                 let lit = (phase - i as f32).clamp(0.0, 1.0) * (4.0 - phase).clamp(0.0, 1.0);

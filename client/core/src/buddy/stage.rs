@@ -102,10 +102,15 @@ pub(super) fn give_back(ctx: &Context, id: Id, b: Buddy) {
     with(ctx, |s| s.cast.insert(id, b));
 }
 
+/// Agit sur celle qui se tient à la place `id` (tests).
+pub(super) fn cast<R>(ctx: &Context, id: Id, f: impl FnOnce(&mut Buddy) -> R) -> Option<R> {
+    with(ctx, |s| s.cast.get_mut(&id).map(f))
+}
+
 /// Garde son dessin pour la fin de la page : la liste au-dessus de la saisie se dessine après
-/// elle et passerait sur son bonnet.
+/// elle et passerait sur son bonnet. La neige s'y ajoute, par-dessus ses pattes.
 pub(super) fn hold(ctx: &Context, shapes: Vec<ClippedShape>) {
-    with(ctx, |s| s.drawing = shapes);
+    with(ctx, |s| s.drawing.extend(shapes));
 }
 
 /// La pose par-dessus la page. À appeler une fois l'écran dessiné, dans la même couche : elle suit

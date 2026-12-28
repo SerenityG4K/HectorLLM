@@ -4,7 +4,7 @@ use std::f32::consts::{PI, TAU};
 
 use egui::{Vec2, vec2};
 
-use super::Mood;
+use super::{Mood, play};
 use crate::motion::{self, ease, lerp};
 
 // ---------------------------------------------------------------------------
@@ -57,12 +57,66 @@ pub(super) enum Act {
     Surf { from: f32, to: f32 },
     /// Une glace.
     Cone,
+
+    // Dans la neige de la saisie (`snow.rs`)
+    /// Elle s'ébroue : la neige de son bonnet s'envole.
+    Shake,
+    /// Un coup de patte dans la neige, de ce côté.
+    Kick(f32),
+    /// Une boule lancée de ce côté.
+    Throw(f32),
+    /// Une boule reçue, qui allait de ce côté.
+    Struck(f32),
+    /// Un plongeon tête la première : il n'en dépasse que les pattes.
+    Dive,
+    /// Elle creuse un tunnel et ressort plus loin.
+    Tunnel { from: f32, to: f32 },
+    /// Un bonhomme de neige, repris à l'avancement `from`, de ce côté.
+    Build { from: f32, side: f32 },
+    /// Un tour de luge.
+    Sled { from: f32, to: f32 },
+    /// Trois pelletées, de ce côté.
+    Shovel(f32),
+    /// Un flocon attrapé sur la langue.
+    Taste,
+
+    // Avec l'utilisateur
+    /// Une patte levée, de ce côté : elle dit bonjour.
+    Hello(f32),
+    /// Une pirouette (double clic).
+    Flip,
+    /// Elle ronronne sous la caresse du pointeur.
+    Purr,
+    /// La tête lui tourne : trop secouée.
+    Dizzy,
+    /// Lancée, elle glisse jusqu'à l'arrêt.
+    Slide { from: f32, to: f32 },
+    /// Lâchée de cette hauteur.
+    Drop(f32),
+    /// Elle attrape le fichier déposé.
+    Catch,
+    /// Un message part : elle le lance de ce côté, en avion de papier.
+    Send(f32),
+    /// Un long texte collé d'un coup : elle en reste bouche bée.
+    Gasp,
 }
 
 /// Vitesses (points par seconde) : à pied, en glissade, sur la vague.
 const PACE: f32 = 30.0;
 const GLIDE: f32 = 74.0;
 const WAVE: f32 = 52.0;
+/// En luge, sous la neige, lancée par l'utilisateur.
+const SLEDGE: f32 = 92.0;
+const DIG: f32 = 64.0;
+const SHOT: f32 = 270.0;
+
+/// Moments des gestes où quelque chose se passe autour d'elle (avancement).
+pub(super) const RELEASE: f32 = 0.5;
+pub(super) const DIVE_IN: f32 = 0.26;
+pub(super) const DIVE_OUT: f32 = 0.84;
+pub(super) const TUNNEL: (f32, f32) = (0.2, 0.82);
+pub(super) const LANDED: f32 = 0.42;
+pub(super) const TOSSED: f32 = 0.34;
 
 impl Act {
     pub fn duration(self) -> f32 {
@@ -89,24 +143,57 @@ impl Act {
             Act::Ball => 2.8,
             Act::Surf { from, to } => 0.7 + (from - to).abs() / WAVE,
             Act::Cone => 3.4,
+            Act::Shake => 1.1,
+            Act::Kick(_) => 1.3,
+            Act::Throw(_) => 1.5,
+            Act::Struck(_) => 1.9,
+            Act::Dive => 3.4,
+            Act::Tunnel { from, to } => 1.5 + (from - to).abs() / DIG,
+            Act::Build { from, .. } => 0.6 + 6.4 * (1.0 - from),
+            Act::Sled { from, to } => 0.9 + (from - to).abs() / SLEDGE,
+            Act::Shovel(_) => 3.3,
+            Act::Taste => 2.7,
+            Act::Hello(_) => 1.8,
+            Act::Flip => 0.95,
+            Act::Purr => 2.2,
+            Act::Dizzy => 2.6,
+            Act::Slide { from, to } => 0.35 + (from - to).abs() / SHOT,
+            Act::Drop(_) => 0.6,
+            Act::Catch => 2.1,
+            Act::Send(_) => 1.6,
+            Act::Gasp => 1.0,
         }
     }
 
     /// Départ et arrivée d'un geste qui la déplace.
     pub fn travel(self) -> Option<(f32, f32)> {
         match self {
-            Act::Stroll { from, to } | Act::Skate { from, to } | Act::Surf { from, to } => Some((from, to)),
+            Act::Stroll { from, to } | Act::Skate { from, to } | Act::Surf { from, to } | Act::Tunnel { from, to } | Act::Sled { from, to } | Act::Slide { from, to } => Some((from, to)),
             _ => None,
+        }
+    }
+
+    /// Côté de l'écran vers lequel elle se tourne (1 : la droite).
+    pub fn facing(self) -> Option<f32> {
+        match self {
+            Act::Kick(dir) | Act::Throw(dir) | Act::Shovel(dir) | Act::Build { side: dir, .. } => Some(dir),
+            _ => self.travel().map(|(from, to)| if to < from { 1.0 } else { -1.0 }),
         }
     }
 
     /// Sa place pendant un trajet, à l'avancement `t`.
     pub fn place(self, t: f32) -> Option<f32> {
         let (from, to) = self.travel()?;
+        let t = match self {
+            // Elle n'avance qu'une fois dessous.
+            Act::Tunnel { .. } => between(t, TUNNEL.0, TUNNEL.1),
+            Act::Slide { .. } => return Some(lerp(from, to, ease::out_cubic(t))),
+            _ => t,
+        };
         // Départ et arrivée doux ; à pied, pas réguliers entre les deux.
         let steady = match self {
             Act::Stroll { .. } => 0.6,
-            Act::Surf { .. } => 0.45,
+            Act::Surf { .. } | Act::Tunnel { .. } => 0.45,
             _ => 0.0,
         };
         Some(lerp(from, to, lerp(ease::in_out_cubic(t), t, steady)))
@@ -124,6 +211,8 @@ pub(super) enum Eyes {
     Happy,
     /// Endormis.
     Closed,
+    /// En tourbillon, à cet angle.
+    Dizzy(f32),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -162,6 +251,22 @@ pub(super) enum Extra {
     Ice { dir: f32, force: f32, secs: f32 },
     /// Planche et vague.
     Wave { dir: f32, force: f32, secs: f32 },
+    /// Boule de neige dans la patte levée : taille.
+    Snowball(f32),
+    /// Neige sur la figure : ce qu'il en reste (1 à 0).
+    Splat(f32),
+    /// Luge, et la neige qu'elle soulève.
+    Sled { dir: f32, force: f32, secs: f32 },
+    /// Pelle : côté, présence, avancement de la pelletée.
+    Shovel { side: f32, held: f32, swing: f32 },
+    /// Flocon qui descend jusqu'à sa langue.
+    Morsel(f32),
+    /// Étoiles qui tournent autour de la tête.
+    Stars { secs: f32, alpha: f32 },
+    /// Feuille attrapée au vol.
+    Paper(f32),
+    /// Avion de papier, lancé de ce côté.
+    Plane { t: f32, dir: f32 },
 }
 
 /// Attitude à un instant donné. Les longueurs sont en points, pieds en (0, 0), y vers le bas.
@@ -194,6 +299,11 @@ pub(super) struct Pose {
     pub shades: f32,
     /// Reflet qui passe sur les lunettes (0 à 1).
     pub glint: f32,
+    /// Tour sur elle-même, autour de son milieu (radians).
+    pub spin: f32,
+    /// Pattes levées, gauche et droite : hauteur (0 à 1), et leur balancement (radians).
+    pub hands: [f32; 2],
+    pub sway: f32,
 }
 
 impl Default for Pose {
@@ -214,6 +324,9 @@ impl Default for Pose {
             tail: 0.0,
             shades: 0.0,
             glint: 0.0,
+            spin: 0.0,
+            hands: [0.0; 2],
+            sway: 0.0,
         }
     }
 }
@@ -228,7 +341,7 @@ pub(super) fn arc(t: f32) -> f32 {
 }
 
 /// Un saut : élan, vol, réception. `t` de 0 à 1. Renvoie (hauteur, écrasement).
-fn jump(t: f32, height: f32) -> (f32, f32) {
+pub(super) fn jump(t: f32, height: f32) -> (f32, f32) {
     let t = t.clamp(0.0, 1.0);
     if t < 0.2 {
         (0.0, 0.16 * (t / 0.2 * PI).sin())
@@ -246,7 +359,7 @@ fn blink(t: f32) -> f32 {
 }
 
 /// Avancement de `t` entre deux instants, de 0 à 1.
-fn between(t: f32, from: f32, to: f32) -> f32 {
+pub(super) fn between(t: f32, from: f32, to: f32) -> f32 {
     ((t - from) / (to - from)).clamp(0.0, 1.0)
 }
 
@@ -468,6 +581,7 @@ pub(super) fn gesture(mut p: Pose, act: Act, t: f32) -> Pose {
             p.tail = (secs * TAU * 1.3).sin() * hold;
             p.extra = Extra::Cone { held: hold, raise: lick * (1.0 + 0.6 * beat.max(0.0)), lick: lick > 0.5 && beat > 0.0 };
         }
+        _ => return play::gesture(p, act, t, secs, hold),
     }
     p
 }

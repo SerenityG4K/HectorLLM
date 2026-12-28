@@ -3,12 +3,15 @@
 //! - seule, sans serveur : ses humeurs et ses gestes (planches agrandies avec
 //!   `HECTOR_CAPTURE`), le sommeil qui ne demande plus aucune image, les animations réduites ;
 //! - ses tenues et ses gestes d'été et d'hiver, image par image ;
+//! - la neige : ses jeux sur une saisie enneigée, les chutes dans l'application, ce que la souris
+//!   en fait ;
 //! - dans l'application, contre le vrai serveur : présente dans le Chat et dans Hector Code,
 //!   sur les fenêtres et les panneaux, une seule à la fois ; caressée d'un clic, déplacée,
 //!   masquée par son menu et remontrée par les réglages.
 
 mod support;
 
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use egui::accesskit::Role;
@@ -32,6 +35,7 @@ impl Drop for Restore {
         motion::set_pref(&self.0, MotionPref::System);
         buddy::set_shown(&self.0, true);
         buddy::set_wardrobe(&self.0, Wardrobe::Plain);
+        buddy::snow::set_on(&self.0, true);
     }
 }
 
@@ -93,7 +97,7 @@ fn save(h: &mut Harness<'_, Sheet>, name: &str) {
     let rows = h.state().cells.len().div_ceil(COLUMNS) as f32;
     let height = (rows * CELL.y * h.ctx.pixels_per_point()) as u32;
     let width = image.width();
-    image::imageops::crop(&mut image, 0, 0, width, height).to_image().save(std::path::PathBuf::from(dir).join(format!("{name}.png"))).unwrap();
+    image::imageops::crop(&mut image, 0, 0, width, height).to_image().save(PathBuf::from(dir).join(format!("{name}.png"))).unwrap();
 }
 
 /// Délai avant la prochaine image demandée.
@@ -191,7 +195,7 @@ fn seasonal_gestures_frame_by_frame() {
     const STEPS: usize = 9;
     let cell = vec2(92.0, 68.0);
     for (theme, tag) in [(Theme::Light, "clair"), (Theme::Dark, "sombre")] {
-        for season in [Season::Winter, Season::Summer] {
+        for season in [Season::Winter, Season::Summer, Season::Plain] {
             let rows: Vec<usize> = (0..buddy::PLATES.len()).filter(|i| buddy::PLATES[*i].1 == season).collect();
             let size = vec2(cell.x * STEPS as f32, cell.y * rows.len() as f32);
             let mut h = Harness::builder().allow_missing_glyphs().with_size(size).with_pixels_per_point(2.4).with_theme(theme).wgpu().build_ui(move |ui| {
@@ -211,8 +215,13 @@ fn seasonal_gestures_frame_by_frame() {
             h.step();
             let Some(dir) = std::env::var_os("HECTOR_CAPTURE") else { continue };
             std::fs::create_dir_all(&dir).unwrap();
-            let name = format!("buddy-gestes-{}-{tag}.png", if season == Season::Winter { "hiver" } else { "ete" });
-            h.render().expect("rendu").save(std::path::PathBuf::from(dir).join(name)).unwrap();
+            let name = match season {
+                Season::Winter => "hiver",
+                Season::Summer => "ete",
+                Season::Plain => "jeux",
+            };
+            let name = format!("buddy-gestes-{name}-{tag}.png");
+            h.render().expect("rendu").save(PathBuf::from(dir).join(name)).unwrap();
         }
     }
 }
@@ -250,10 +259,431 @@ fn seasons_dress_its_sleep_and_its_island() {
     }
 }
 
+/// Une saisie enneigée, seule.
+struct Yard {
+    h: Harness<'static>,
+    sheet: Vec<image::RgbaImage>,
+}
+
+impl Yard {
+    const CARD: Rect = Rect { min: pos2(16.0, 90.0), max: pos2(476.0, 150.0) };
+    const SCALE: f32 = 1.6;
+
+    fn id() -> Id {
+        Id::unique("yard")
+    }
+
+    fn new(theme: Theme) -> Self {
+        let mut h = Harness::builder().allow_missing_glyphs().with_size(vec2(492.0, 540.0)).with_pixels_per_point(Self::SCALE).with_step_dt(0.04).with_theme(theme).wgpu().build_ui(|ui| {
+            ui.painter().rect_filled(ui.ctx().content_rect(), 0.0, *BG);
+            buddy::snow::fall(ui);
+            ui.painter().rect(Self::CARD, RADIUS, *INPUT_BG, Stroke::new(1.0, BORDER), egui::StrokeKind::Inside);
+            buddy::show(ui, Self::id(), Seat::composer(Self::CARD), &Scene { key: Some("s"), ..Scene::default() });
+        });
+        hector_core::install(&h.ctx);
+        apply_theme(&h.ctx, theme);
+        motion::set_pref(&h.ctx, MotionPref::Full);
+        buddy::set_wardrobe(&h.ctx, Wardrobe::Winter);
+        for _ in 0..40 {
+            h.step();
+        }
+        Yard { h, sheet: Vec::new() }
+    }
+
+    fn now(&self) -> f64 {
+        motion::now(&self.h.ctx)
+    }
+
+    fn until(&mut self, at: f64) {
+        while self.now() < at {
+            self.h.step();
+        }
+    }
+
+    /// Joue un geste de `PLATES`, et en garde neuf images si on les regarde.
+    fn play(&mut self, name: &str) {
+        let index = buddy::PLATES.iter().position(|p| p.0 == name).expect("un geste connu");
+        let secs = buddy::rehearse(&self.h.ctx, Self::id(), index).expect("elle est là") as f64;
+        let start = self.now();
+        for i in 0..9 {
+            self.until(start + secs * (i as f64 + 0.5) / 9.0);
+            self.shoot();
+        }
+        self.until(start + secs + 0.1);
+    }
+
+    /// La moitié droite de la carte, où elle joue.
+    fn shoot(&mut self) {
+        if std::env::var_os("HECTOR_CAPTURE").is_some() {
+            let image = self.h.render().expect("rendu");
+            let px = |v: f32| (v * Self::SCALE) as u32;
+            self.sheet.push(image::imageops::crop_imm(&image, px(246.0), px(26.0), px(240.0), px(80.0)).to_image());
+        }
+    }
+
+    fn save(&self, name: &str) {
+        let Some(dir) = std::env::var_os("HECTOR_CAPTURE") else { return };
+        std::fs::create_dir_all(&dir).unwrap();
+        let (w, h) = self.sheet[0].dimensions();
+        // Trois images par rangée, pour rester lisible.
+        let mut all = image::RgbaImage::new(3 * w, h * self.sheet.len().div_ceil(3) as u32);
+        for (i, one) in self.sheet.iter().enumerate() {
+            image::imageops::replace(&mut all, one, (i as u32 % 3 * w) as i64, (i as u32 / 3 * h) as i64);
+        }
+        all.save(PathBuf::from(dir).join(format!("{name}.png"))).unwrap();
+    }
+
+    fn press(&mut self, pos: egui::Pos2, pressed: bool) {
+        self.h.input_mut().events.push(egui::Event::PointerMoved(pos));
+        self.h.input_mut().events.push(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+        self.h.step();
+    }
+
+    fn point(&mut self, pos: egui::Pos2) {
+        self.h.input_mut().events.push(egui::Event::PointerMoved(pos));
+        self.h.step();
+    }
+
+    /// Prend une poignée en `from`, la porte par `path` sans se presser, et la lâche au bout.
+    fn carry(&mut self, from: egui::Pos2, path: &[egui::Pos2]) {
+        self.press(from, true);
+        let mut at = from;
+        for to in path {
+            for i in 1..=8 {
+                self.point(at + (*to - at) * (i as f32 / 8.0));
+            }
+            at = *to;
+        }
+        // La main s'arrête : pas d'élan.
+        for _ in 0..5 {
+            self.point(at);
+        }
+        self.press(at, false);
+    }
+
+    fn click(&mut self, pos: egui::Pos2) {
+        self.press(pos, true);
+        self.press(pos, false);
+    }
+
+    fn image(&self, label: &str) -> Option<Rect> {
+        self.h.query_all_by_role_and_label(Role::Image, label).next().map(|n| n.rect())
+    }
+}
+
+const MAN: &str = "Bonhomme de neige";
+
+/// Ses jeux dans la neige, image par image.
+#[test]
+fn it_plays_in_the_snow() {
+    let _gpu = gpu();
+    for (theme, tag) in [(Theme::Light, "clair"), (Theme::Dark, "sombre")] {
+        for (part, games) in [("a", ["coup de patte", "lance une boule", "plongeon"]), ("b", ["tunnel", "luge", "pelle"]), ("c", ["flocon", "s'ébroue", "bonhomme"])] {
+            let mut y = Yard::new(theme);
+            let _restore = Restore(y.h.ctx.clone());
+            for game in games {
+                buddy::snow::pile(&y.h.ctx, 4.5);
+                y.h.step();
+                y.play(game);
+            }
+            y.save(&format!("buddy-neige-{part}-{tag}"));
+            assert_eq!(y.image(MAN).is_some(), part == "c", "un bonhomme seulement quand elle l'a fait");
+        }
+    }
+}
+
+/// Ce que la souris fait de la neige : une boule, un bonhomme qui tombe, un passage déblayé.
+#[test]
+fn the_user_plays_in_the_snow_too() {
+    let _gpu = gpu();
+    let mut y = Yard::new(Theme::Light);
+    let _restore = Restore(y.h.ctx.clone());
+    assert!(y.image(buddy::snow::LABEL).is_none(), "rien à toucher sans neige");
+    buddy::snow::pile(&y.h.ctx, 4.5);
+    y.h.step();
+    y.h.step();
+    assert!(y.image(buddy::snow::LABEL).is_some());
+    let edge = Yard::CARD.top();
+    // Un clic dans la neige : la boule part vers elle, et s'écrase.
+    y.click(pos2(260.0, edge - 2.0));
+    for _ in 0..3 {
+        for _ in 0..4 {
+            y.h.step();
+        }
+        y.shoot();
+    }
+    for _ in 0..4 {
+        y.h.step();
+    }
+    assert!(buddy::snow::hat(&y.h.ctx) > 0.5, "elle a reçu la boule");
+    for _ in 0..3 {
+        for _ in 0..10 {
+            y.h.step();
+        }
+        y.shoot();
+    }
+    let her = y.image(buddy::LABEL).expect("elle est là");
+    // Balayée d'un mouvement vif, loin d'elle.
+    let before = buddy::snow::mean(&y.h.ctx);
+    for i in 1..=20 {
+        y.point(pos2(40.0 + 9.0 * i as f32, edge - 2.0));
+    }
+    assert!(buddy::snow::mean(&y.h.ctx) < before * 0.93, "le passage est déblayé");
+    // Le bonhomme tombe sous un clic.
+    for _ in 0..40 {
+        y.h.step();
+    }
+    y.play("bonhomme");
+    let man = y.image(MAN).expect("un bonhomme");
+    assert!((man.center().x - her.center().x).abs() < 40.0);
+    y.click(man.center());
+    for _ in 0..3 {
+        y.h.step();
+        y.shoot();
+    }
+    assert!(y.image(MAN).is_none(), "il est tombé");
+    y.save("buddy-neige-souris");
+
+    // Tout se pose : plus aucune image demandée d'affilée.
+    y.h.input_mut().events.push(egui::Event::PointerGone);
+    y.until(motion::now(&y.h.ctx) + 60.0);
+    y.h.run();
+}
+
+/// La neige se prend, se roule, se lance avec l'élan du pointeur et s'empile.
+#[test]
+fn the_user_throws_and_stacks_snow() {
+    let _gpu = gpu();
+    for (theme, tag) in [(Theme::Light, "clair"), (Theme::Dark, "sombre")] {
+        let mut y = Yard::new(theme);
+        let _restore = Restore(y.h.ctx.clone());
+        let edge = Yard::CARD.top();
+        let mut hits = 0;
+        // Deux boules roulées puis lancées sur elle : la seconde de suite, elle réplique.
+        for round in 0..2 {
+            buddy::snow::pile(&y.h.ctx, 5.0);
+            y.h.step();
+            let her = y.image(buddy::LABEL).expect("elle est là").center();
+            y.press(pos2(262.0, edge - 2.0), true);
+            for i in 1..=12 {
+                y.point(pos2(262.0 + 4.0 * i as f32, edge - 2.0));
+                if i % 4 == 0 && round == 0 {
+                    y.shoot();
+                }
+            }
+            // Levée en arrière, puis lancée.
+            for i in 1..=5 {
+                y.point(pos2(310.0 - 6.0 * i as f32, edge - 2.0 - 7.0 * i as f32));
+            }
+            y.shoot();
+            let from = pos2(280.0, edge - 37.0);
+            for i in 1..=4 {
+                y.point(from + (her - vec2(0.0, 22.0) - from) * (0.13 * i as f32));
+            }
+            y.press(from + (her - vec2(0.0, 22.0) - from) * 0.65, false);
+            for _ in 0..5 {
+                y.h.step();
+                y.h.step();
+                y.shoot();
+            }
+            y.until(y.now() + 0.6);
+            hits += (buddy::snow::hat(&y.h.ctx) > 0.5) as usize;
+            // Elle se secoue la figure ; le pointeur s'éloigne un peu.
+            y.point(pos2(330.0, edge - 40.0));
+            y.until(y.now() + 1.0);
+        }
+        assert_eq!(hits, 2, "deux boules, deux fois touchée");
+        for _ in 0..9 {
+            y.until(y.now() + 0.18);
+            y.shoot();
+        }
+
+        y.save(&format!("buddy-neige-lancer-{tag}"));
+
+        // Une boule posée, une autre dessus : elle vient finir ce bonhomme-là.
+        y.sheet.clear();
+        buddy::snow::pile(&y.h.ctx, 5.0);
+        y.h.step();
+        y.carry(pos2(258.0, edge - 2.0), &[pos2(300.0, edge - 2.0), pos2(300.0, edge - 12.0)]);
+        y.until(y.now() + 0.4);
+        let ball = y.image(buddy::snow::BALL_LABEL).expect("une boule posée").center();
+        y.shoot();
+        y.press(pos2(262.0, edge - 2.0), true);
+        for at in [pos2(266.0, edge - 4.0), pos2(272.0, edge - 16.0), pos2(280.0, edge - 30.0), pos2(290.0, edge - 34.0)] {
+            y.point(at);
+        }
+        y.shoot();
+        for _ in 0..6 {
+            y.point(pos2(ball.x, edge - 32.0));
+        }
+        y.shoot();
+        y.press(pos2(ball.x, edge - 32.0), false);
+        let mine = |y: &Yard| buddy::snow::snowmen(&y.h.ctx).into_iter().find(|m| (Yard::CARD.right() - m.0 - ball.x).abs() < 2.0).map(|m| m.1);
+        for _ in 0..10 {
+            y.h.step();
+        }
+        assert!(mine(&y).is_some_and(|built| built < 1.0), "deux boules empilées : {:?}", buddy::snow::snowmen(&y.h.ctx));
+        y.shoot();
+        let start = y.now();
+        let mut shot = 0;
+        while mine(&y).is_some_and(|built| built < 1.0) {
+            y.h.step();
+            assert!(y.now() - start < 40.0, "elle vient le finir");
+            if y.now() - start > 0.9 * shot as f64 && shot < 7 {
+                shot += 1;
+                y.shoot();
+            }
+        }
+        assert_eq!(mine(&y), Some(1.0), "elle ne l'a pas renversé");
+        y.shoot();
+        y.save(&format!("buddy-neige-empiler-{tag}"));
+    }
+}
+
+/// Fichier déposé sur la fenêtre (comme depuis l'explorateur).
+#[derive(Debug)]
+struct Dropped(PathBuf);
+
+impl egui::DroppedFile for Dropped {
+    fn path(&self) -> &Path {
+        &self.0
+    }
+
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        std::fs::read(&self.0).map_err(|e| e.to_string())
+    }
+}
+
+/// Portée, lancée, secouée, frottée ; un fichier au-dessus de la fenêtre.
+#[test]
+fn it_answers_to_the_mouse_and_to_files() {
+    let _gpu = gpu();
+    let mut y = Yard::new(Theme::Light);
+    let _restore = Restore(y.h.ctx.clone());
+    buddy::snow::pile(&y.h.ctx, 4.5);
+    let place = |y: &Yard| y.image(buddy::LABEL).expect("elle est là").center();
+    // Soulevée, puis lâchée.
+    let from = place(&y);
+    y.press(from, true);
+    for i in 1..=10 {
+        y.h.input_mut().events.push(egui::Event::PointerMoved(from - vec2(4.0 * i as f32, 3.0 * i as f32)));
+        y.h.step();
+        if i % 4 == 2 {
+            y.shoot();
+        }
+    }
+    // Immobile un instant : elle tombe, sans glisser.
+    for _ in 0..6 {
+        y.h.step();
+    }
+    let held = place(&y).x;
+    y.press(from - vec2(40.0, 30.0), false);
+    for _ in 0..3 {
+        for _ in 0..4 {
+            y.h.step();
+        }
+        y.shoot();
+    }
+    assert!((place(&y).x - held).abs() < 1.0);
+    // Lancée vers la gauche : elle glisse plus loin que le pointeur.
+    for _ in 0..20 {
+        y.h.step();
+    }
+    let from = place(&y);
+    y.press(from, true);
+    for i in 1..=3 {
+        y.h.input_mut().events.push(egui::Event::PointerMoved(from - vec2(36.0 * i as f32, 0.0)));
+        y.h.step();
+    }
+    y.press(from - vec2(108.0, 0.0), false);
+    for i in 0..30 {
+        y.h.step();
+        if i % 4 == 0 && i < 12 {
+            y.shoot();
+        }
+    }
+    assert!(from.x - place(&y).x > 130.0, "elle a glissé : {}", from.x - place(&y).x);
+    // Un fichier survole la fenêtre, puis y tombe.
+    y.h.input_mut().hovered_files.push(egui::HoveredFile::default());
+    for _ in 0..12 {
+        y.h.step();
+    }
+    y.shoot();
+    y.h.input_mut().hovered_files.clear();
+    y.h.input_mut().dropped_files.push(std::sync::Arc::new(Dropped("C:/notes.txt".into())));
+    y.h.step();
+    y.h.input_mut().dropped_files.clear();
+    for _ in 0..2 {
+        for _ in 0..12 {
+            y.h.step();
+        }
+        y.shoot();
+    }
+    y.save("buddy-souris");
+}
+
+/// Une averse dans l'application : elle passe, laisse une couche, et tout se repose.
+#[test]
+fn it_snows_in_the_application() {
+    let _gpu = gpu();
+    let server = FixtureServer::start("buddy_snow", "demo");
+    let mut h = harness(&server, SIZE);
+    let _restore = Restore(h.ctx.clone());
+    motion::set_pref(&h.ctx, MotionPref::Full);
+    buddy::set_wardrobe(&h.ctx, Wardrobe::Winter);
+    settle(&mut h, "discussions listées", |h| has_text(h, "Réponse riche") && present(h));
+    h.query_all_by_label_contains("Réponse riche").next().unwrap().click();
+    settle(&mut h, "fil long", |h| present(h) && h.query_all_by_label("Question rapide").next().is_some());
+    buddy::snow::start(&h.ctx);
+    for i in 0..1900 {
+        h.step();
+        if matches!(i, 500 | 1300) {
+            capture_now(&mut h, &format!("neige-chat-{i}"));
+        }
+        assert!(i != 500 || buddy::snow::falling(&h.ctx));
+    }
+    assert!(buddy::snow::mean(&h.ctx) > 1.2, "une couche s'est posée : {}", buddy::snow::mean(&h.ctx));
+    while buddy::snow::falling(&h.ctx) {
+        h.step();
+    }
+    for _ in 0..60 {
+        h.step();
+    }
+    capture_now(&mut h, "neige-chat-apres");
+
+    // La même couche dans Hector Code, et sur une saisie sans créature.
+    let depth = buddy::snow::mean(&h.ctx);
+    buddy::set_shown(&h.ctx, false);
+    for _ in 0..12 {
+        h.step();
+    }
+    capture_now(&mut h, "neige-sans-buddy");
+    assert!(h.query_by_label(buddy::snow::LABEL).is_some(), "la neige reste sans elle");
+    buddy::set_shown(&h.ctx, true);
+    h.get_by_label("Code").click();
+    settle(&mut h, "mode Code", |h| h.query_all_by_label("Session sans dossier").next().is_some());
+    h.query_all_by_label("Session sans dossier").next().unwrap().click();
+    settle(&mut h, "session ouverte", |h| present(h) && h.query_all_by_label("Envoyer").next().is_some());
+    capture_now(&mut h, "neige-code");
+    assert!((buddy::snow::mean(&h.ctx) - depth).abs() < 0.4);
+
+    // Coupée dans les réglages : tout disparaît.
+    h.state_mut().shared_mut().unwrap().request(Request::OpenSettings(SettingsTab::Appearance));
+    settle(&mut h, "réglage", |h| h.query_all_by_role_and_label(Role::Switch, "Chutes de neige").next().is_some());
+    capture_now(&mut h, "neige-reglage");
+    h.get_by_role_and_label(Role::Switch, "Chutes de neige").click();
+    for _ in 0..6 {
+        h.step();
+    }
+    assert_eq!(h.state_mut().shared_mut().unwrap().prefs.bool(buddy::snow::PREF_KEY), Some(false));
+    assert!(h.query_by_label(buddy::snow::LABEL).is_none());
+    assert_no_panic(&h);
+}
+
 fn capture_ui(h: &mut Harness<'_>, name: &str) {
     let Some(dir) = std::env::var_os("HECTOR_CAPTURE") else { return };
     std::fs::create_dir_all(&dir).unwrap();
-    h.render().expect("rendu").save(std::path::PathBuf::from(dir).join(format!("{name}.png"))).unwrap();
+    h.render().expect("rendu").save(PathBuf::from(dir).join(format!("{name}.png"))).unwrap();
 }
 
 // ---------------------------------------------------------------------------

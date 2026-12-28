@@ -370,6 +370,7 @@ impl CodeMode {
             _ => None,
         };
         egui::CentralPanel::no_frame().frame(Frame::new().fill(*BG)).show(ui, |ui| {
+            buddy::snow::fall(ui);
             // Terminal intégré : tout en bas de la zone principale, avec ou sans session.
             if self.terminal.is_open() {
                 self.terminal_edge = terminal_panel(ui, &mut self.terminal, term_cwd.as_deref(), term_session.as_deref(), self.dock_reserve, self.terminal_edge);

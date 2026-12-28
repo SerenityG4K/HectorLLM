@@ -78,6 +78,18 @@ pub fn season() -> Season {
     wardrobe().worn_in(month())
 }
 
+/// Neige-t-il en ce moment ? L'hiver du calendrier, sauf si la tenue de la créature (`dressed` :
+/// elle est montrée) dit autre chose.
+pub(super) fn snowy(dressed: bool) -> bool {
+    snows(if dressed { wardrobe() } else { Wardrobe::Auto }, month())
+}
+
+/// Sans tenue, elle garde quand même la neige de la saison.
+fn snows(w: Wardrobe, month: u8) -> bool {
+    let w = if w == Wardrobe::Plain { Wardrobe::Auto } else { w };
+    w.worn_in(month) == Season::Winter
+}
+
 /// Mois local, relu au plus une fois par minute.
 fn month() -> u8 {
     static MONTH: AtomicU8 = AtomicU8::new(0);
@@ -93,6 +105,16 @@ fn month() -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn it_snows_from_december_to_february() {
+        for m in 1..=12 {
+            let winter = matches!(m, 12 | 1 | 2);
+            assert_eq!(snows(Wardrobe::Auto, m), winter);
+            assert_eq!(snows(Wardrobe::Plain, m), winter);
+            assert!(snows(Wardrobe::Winter, m) && !snows(Wardrobe::Summer, m));
+        }
+    }
 
     #[test]
     fn the_calendar_dresses_it_and_a_choice_wins() {

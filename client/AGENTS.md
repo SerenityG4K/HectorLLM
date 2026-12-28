@@ -384,8 +384,42 @@ signes qui ont un sens (points de réflexion, « ! », « z », cœurs) ne chang
 la capture choisit sa tenue (`buddy::set_wardrobe`), sinon il dépend du jour.
 
 **Gestes** (`pose.rs`). Un nouveau : une variante d'`Act`, sa durée, son effet dans `gesture` (il
-part du sol et y revient, un test le vérifie), et sa ligne dans `PLATES` s'il est de saison. Une
-nouvelle humeur : une variante de `Mood` et son attitude dans `posture`.
+part du sol et y revient, un test le vérifie), et sa ligne dans `PLATES`. Une nouvelle humeur :
+une variante de `Mood` et son attitude dans `posture`. Les gestes de jeu (neige, souris,
+fichiers) sont dans `play.rs`.
+
+**Avec l'utilisateur** (`Buddy::touched`, `watch`, `feel`). Un clic la caresse, deux de suite la
+font tournoyer, cinq l'étourdissent ; le pointeur qui la frotte la fait ronronner. Un glissement
+la porte ; ce qu'elle fait une fois lâchée se décide dans `Touch::release` (posée, tombée,
+lancée, étourdie). Un fichier qui survole la fenêtre : elle le guette, puis l'attrape. Un message
+part : elle le lance en avion de papier. Un très long texte collé l'étonne. Elle dit bonjour une
+fois par lancement, et après une longue sieste.
+
+**Neige** (`snow.rs`, `snow/ball.rs`). L'hiver du calendrier (ou la tenue « Hiver »), préférence locale `snow`
+(vrai par défaut), avec ou sans la créature.
+
+- Le ciel : `snow::fall(ui)` juste après le fond d'un écran, avant son contenu (Chat, Hector
+  Code). Une averse de 80 s peu après l'ouverture, puis toutes les 7 à 12 minutes, seulement si
+  l'utilisateur est là et la fenêtre au premier plan : le GPU est partagé avec les modèles.
+  Entre deux averses, aucune image n'est demandée.
+- Le dépôt : une hauteur tous les 3 points le long du bord haut de la saisie principale, commune
+  au Chat et à Hector Code ; `buddy::show` s'en charge pour `Seat::composer`. Il fond en une
+  demi-heure environ, sans rien demander. Distances comptées depuis le bout droit, comme la place
+  de la créature.
+- Ce qu'un geste y déclenche (gerbe, boule, trace, bonhomme) : `Buddy::cue`, au moment du geste
+  fixé dans `pose.rs`. Il faut `PLENTY` de neige pour plonger, creuser ou faire un bonhomme.
+- La souris (`hands`, `ball::hold`) : un clic dans la neige lance une boule sur la créature, un
+  glissement en prend une poignée, qui grossit en roulant dans la couche et part avec l'élan du
+  pointeur ; un mouvement vif sans bouton balaie ; un clic sur un bonhomme le fait tomber. La
+  poignée en main suit le pointeur brut (`Snow::hand`), pas la réponse d'un widget : la boule
+  reprise n'en a plus.
+- Physique des boules (`Snow::step`, un pas par image, découpé pour ne rien traverser) : au-delà
+  de `GENTLE` une boule éclate sur ce qu'elle touche (créature, bonhomme, boule, couche), en deçà
+  elle se pose, roule, et se fait pousser par la créature. Deux boules posées l'une sur l'autre
+  font un bonhomme (`STACKED`), qu'elle vient finir (`Buddy::finish`). Touchée deux fois de suite
+  (`PATIENCE`), elle réplique vers le pointeur. Une boule posée fond en huit minutes et ne demande
+  aucune image.
+- Animations réduites : une fine couche immobile, rien ne tombe.
 
 - Au repos, des gestes courts séparés par des attentes, puis le sommeil au bout de 45 s : plus
   aucune image demandée. Jamais de `request_repaint` sans délai.
@@ -394,7 +428,8 @@ nouvelle humeur : une variante de `Mood` et son attitude dans `posture`.
 - C'est un décor : pas de focus clavier, donc pas d'arrêt de la touche Tab. Rôle `Image`,
   libellé `buddy::LABEL`.
 - Tests : `ui_buddy` ; avec `HECTOR_CAPTURE`, des planches agrandies de chaque humeur, de chaque
-  geste de saison et de chaque îlot.
+  geste, de ses jeux dans la neige et de chaque îlot. `buddy::rehearse` lui fait jouer un geste,
+  `snow::pile` et `snow::start` posent une couche et lancent une averse.
 
 **Icône de l'application.** Le même dessin (`buddy::portrait`), sans tenue. `tests/icon.rs` écrit
 `app/assets/icon.ico` (11 tailles ; sans la queue sous 48 points, pour que le visage reste
