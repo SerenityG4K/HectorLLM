@@ -156,6 +156,8 @@ struct Snow {
     /// demi-largeur.
     bulge: Option<(f32, f32, f32)>,
     // La créature.
+    /// Sa taille. Elle compte ses distances à cette taille, la neige en points.
+    size: f32,
     /// Sa place et le haut de sa tête, si elle est sur ce bord à cette image.
     buddy: Option<(f32, f32)>,
     /// Neige sur son bonnet (0 à 1).
@@ -447,7 +449,7 @@ impl Snow {
             {
                 let x = edge.right() - f.at.x;
                 if let Some((bx, top)) = buddy
-                    && (x - bx).abs() < 8.5
+                    && (x - bx).abs() < 8.5 * self.size
                     && f.at.y >= top
                 {
                     landed.push(None);
@@ -534,13 +536,14 @@ impl Snow {
 // Dépôt sur une saisie
 
 /// Prépare le dépôt sur le bord d'une saisie et prend les gestes de la souris : à appeler avant
-/// la créature, qui passe devant. `roomy` : sa place est réservée au-dessus de la saisie.
-pub(super) fn ground(ui: &Ui, id: Id, edge: Rect, roomy: bool) {
+/// la créature, qui passe devant. `roomy` : sa place est réservée au-dessus de la saisie ;
+/// `size` : sa taille.
+pub(super) fn ground(ui: &Ui, id: Id, edge: Rect, roomy: bool, size: f32) {
     let ctx = ui.ctx();
     let now = motion::now(ctx);
     let pass = ctx.cumulative_pass_nr();
     let snowy = with(ctx, |s| {
-        s.ledge = Some((edge, pass));
+        (s.ledge, s.size) = (Some((edge, pass)), size);
         s.bulge = None;
         s.drift.fit(edge.width());
         if !winter() {
@@ -705,9 +708,10 @@ impl Snow {
 }
 
 // ---------------------------------------------------------------------------
-// Ce que la créature en sait et en fait
+// Ce que la créature en sait et en fait. Ses distances sont à sa taille : chaque fonction les
+// ramène en points.
 
-/// La neige autour d'elle.
+/// La neige autour d'elle, les distances à sa taille.
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Field {
     /// Hauteur moyenne dans son coin.
@@ -725,8 +729,9 @@ pub(super) struct Field {
 /// neige autour d'elle.
 pub(super) fn field(ctx: &Context, x: f32, top: Option<f32>) -> Field {
     with(ctx, |s| {
+        let (k, x) = (s.size, x * s.size);
         s.buddy = top.map(|top| (x, top));
-        Field { width: s.drift.width, around: s.drift.mean(x, 45.0), falling: s.flakes.len() > 8, cap: s.cap, man: s.men.iter().min_by(|a, b| a.built.total_cmp(&b.built)).map(|m| (m.x, m.built)) }
+        Field { width: s.drift.width / k, around: s.drift.mean(x, 45.0 * k), falling: s.flakes.len() > 8, cap: s.cap, man: s.men.iter().min_by(|a, b| a.built.total_cmp(&b.built)).map(|m| (m.x / k, m.built)) }
     })
 }
 
@@ -738,11 +743,12 @@ pub(super) fn take_felled(ctx: &Context) -> bool {
 /// Ses pattes tassent la neige sous elle.
 pub(super) fn tread(ctx: &Context, x: f32) {
     with(ctx, |s| {
-        let gone = s.drift.press(x, 8.0, 2.0);
+        let (k, x) = (s.size, x * s.size);
+        let gone = s.drift.press(x, 8.0 * k, 2.0 * k);
         // Ce qu'elles chassent se tasse plus loin, de chaque côté : elle se fait un nid.
         if gone > 1.0 {
             for side in [-1.0, 1.0] {
-                s.drift.add(x + side * 30.0, gone / 50.0, 8.0);
+                s.drift.add(x + side * 30.0 * k, gone / 50.0, 8.0);
             }
         }
     });
@@ -753,8 +759,9 @@ pub(super) fn tread(ctx: &Context, x: f32) {
 pub(super) fn plow(ctx: &Context, x: f32, side: f32, half: f32) {
     let now = motion::now(ctx);
     with(ctx, |s| {
-        s.push(x, side, half, 0.9, now);
-        if let Some(i) = s.man_at(x, 15.0) {
+        let (k, x) = (s.size, x * s.size);
+        s.push(x, side, half * k, 0.9, now);
+        if let Some(i) = s.man_at(x, 15.0 * k) {
             s.fell_man(s.men[i].x, now);
         }
     });
@@ -764,6 +771,7 @@ pub(super) fn plow(ctx: &Context, x: f32, side: f32, half: f32) {
 pub(super) fn puff(ctx: &Context, x: f32, force: f32, dir: f32) {
     let now = motion::now(ctx);
     with(ctx, |s| {
+        let (k, x) = (s.size, x * s.size);
         let deep = s.drift.depth(x);
         if deep < 0.5 {
             return;
@@ -772,11 +780,11 @@ pub(super) fn puff(ctx: &Context, x: f32, force: f32, dir: f32) {
             let n = (4.0 + 3.0 * deep * force) as usize;
             for side in [-1.0f32, 1.0] {
                 if dir == 0.0 || side == dir {
-                    s.burst(at + vec2(side * 9.0, 0.0), n.min(18), force, side * 0.8, now);
+                    s.burst(at + vec2(side * 9.0 * k, 0.0), n.min(18), force, side * 0.8, now);
                 }
             }
         }
-        s.drift.press(x, 7.0, (deep * 0.45).max(0.9));
+        s.drift.press(x, 7.0 * k, (deep * 0.45).max(0.9));
         s.drift.loose = true;
     });
 }
@@ -798,17 +806,18 @@ pub(super) fn jolt(ctx: &Context) {
 
 /// Une bosse au-dessus d'elle à cette image : elle creuse, ou un tas la recouvre.
 pub(super) fn bulge(ctx: &Context, x: f32, height: f32, half: f32) {
-    with(ctx, |s| s.bulge = Some((x, height, half)));
+    with(ctx, |s| s.bulge = Some((x * s.size, height * s.size, half * s.size)));
 }
 
 /// Le tas qui la recouvrait s'éparpille des deux côtés.
 pub(super) fn scatter(ctx: &Context, x: f32) {
     let now = motion::now(ctx);
     with(ctx, |s| {
+        let (k, x) = (s.size, x * s.size);
         for side in [-1.0f32, 1.0] {
-            s.drift.add(x + side * 17.0, 5.0, 8.0);
-            if let Some(at) = s.surface(x - side * 9.0) {
-                s.burst(at - vec2(0.0, 9.0), 18, 1.15, side, now);
+            s.drift.add(x + side * 17.0 * k, 5.0, 8.0);
+            if let Some(at) = s.surface(x - side * 9.0 * k) {
+                s.burst(at - vec2(0.0, 9.0 * k), 18, 1.15, side, now);
             }
         }
     });
@@ -820,7 +829,7 @@ pub(super) fn shed(ctx: &Context, at: Pos2) {
     with(ctx, |s| {
         let n = (4.0 + 14.0 * s.cap) as usize;
         for side in [-1.0f32, 1.0] {
-            s.burst(at + vec2(side * 7.0, 0.0), n / 2, 0.75, side, now);
+            s.burst(at + vec2(side * 7.0 * s.size, 0.0), n / 2, 0.75, side, now);
         }
         s.cap = 0.0;
     });
@@ -835,12 +844,13 @@ pub(super) fn powder(ctx: &Context) {
 pub(super) fn build(ctx: &Context, x: f32, built: f32) {
     let now = motion::now(ctx);
     with(ctx, |s| {
-        match s.man_at(x, 5.0) {
+        let (k, x) = (s.size, x * s.size);
+        match s.man_at(x, 5.0 * k) {
             Some(i) => (s.men[i].built, s.men[i].at) = (built, now),
-            None => s.stand(x, built, 1.0, now),
+            None => s.stand(x, built, k, now),
         }
         // La neige des boules vient d'autour.
-        s.drift.press(x, 10.0 + 8.0 * built, 2.0);
+        s.drift.press(x, (10.0 + 8.0 * built) * k, 2.0);
     });
 }
 
@@ -848,10 +858,11 @@ pub(super) fn build(ctx: &Context, x: f32, built: f32) {
 pub(super) fn dig(ctx: &Context, x: f32, side: f32) {
     let now = motion::now(ctx);
     with(ctx, |s| {
-        let gone = s.drift.press(x + side * 17.0, 8.0, 1.2);
-        s.drift.add(x + side * 58.0, (gone / 22.0).min(2.0), 9.0);
-        if let Some(at) = s.surface(x + side * 20.0) {
-            s.burst(at - vec2(0.0, 6.0), 9, 0.95, -side, now);
+        let (k, x) = (s.size, x * s.size);
+        let gone = s.drift.press(x + side * 17.0 * k, 8.0 * k, 1.2);
+        s.drift.add(x + side * 58.0 * k, (gone / 22.0).min(2.0), 9.0);
+        if let Some(at) = s.surface(x + side * 20.0 * k) {
+            s.burst(at - vec2(0.0, 6.0 * k), 9, 0.95, -side, now);
         }
     });
 }
@@ -915,6 +926,7 @@ mod tests {
     fn it_nests_in_deep_snow_and_settles() {
         let ctx = Context::default();
         with(&ctx, |s| {
+            s.size = 1.0;
             s.drift.fit(600.0);
             s.drift.h.fill(11.0);
         });

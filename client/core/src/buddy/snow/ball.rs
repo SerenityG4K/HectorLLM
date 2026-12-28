@@ -31,7 +31,7 @@ pub(super) const STACKED: f32 = 0.7;
 /// Vie d'une boule posée, et nombre de boules à la fois.
 const LIFE: f64 = 480.0;
 const MOST: usize = 10;
-/// Demi-largeur de la créature.
+/// Demi-largeur de la créature, à sa taille.
 const HER: f32 = 12.5;
 
 /// Libellé d'une boule posée (lecteurs d'écran, tests).
@@ -119,7 +119,7 @@ impl Snow {
     fn lob(&mut self, from: Pos2, r: f32) {
         let Some((edge, _)) = self.ledge.filter(|_| motion::enabled()) else { return };
         let to = match self.buddy {
-            Some((x, top)) => pos2(edge.right() - x, top + 14.0),
+            Some((x, top)) => pos2(edge.right() - x, top + 14.0 * self.size),
             None => pos2(from.x + if from.x < edge.center().x { 130.0 } else { -130.0 }, edge.top()),
         };
         self.launch(from, toward(from, to, 0.3 + (to.x - from.x).abs() / 900.0), r, false, f64::INFINITY);
@@ -164,7 +164,7 @@ impl Snow {
     /// Ce qui arrête une boule qui roule : la créature, les bonshommes (place, demi-largeur).
     fn hurdles(&self) -> Vec<(f32, f32)> {
         let men = self.men.iter().map(|m| (m.x, 5.5 * m.size));
-        men.chain(self.buddy.map(|(x, _)| (x, HER))).collect()
+        men.chain(self.buddy.map(|(x, _)| (x, HER * self.size))).collect()
     }
 
     /// Le pointeur passe de `from` à `to` dans la couche sans appuyer : une boule se forme et
@@ -308,10 +308,11 @@ impl Snow {
                 b.speed.x = 0.0;
             }
         }
+        let half = HER * self.size;
         if let Some((her, _)) = self.buddy
-            && (x - her).abs() < HER + b.r
+            && (x - her).abs() < half + b.r
         {
-            let to = her + (HER + b.r) * if x < her { -1.0 } else { 1.0 };
+            let to = her + (half + b.r) * if x < her { -1.0 } else { 1.0 };
             b.turn += (x - to) / b.r;
             (x, b.speed.x) = (to, 0.0);
         }
@@ -334,7 +335,7 @@ impl Snow {
                 return self.splash(&b, now);
             }
             if let Some((her, top)) = self.buddy.filter(|_| !b.hers)
-                && (x - her).abs() < HER + b.r * 0.5
+                && (x - her).abs() < HER * self.size + b.r * 0.5
                 && (top - b.r * 0.4..edge.top()).contains(&b.at.y)
             {
                 let dir = if b.speed.x.abs() > 40.0 { b.speed.x.signum() } else { (x - her).signum() };
@@ -458,7 +459,7 @@ impl Snow {
 /// Une boule lancée par la créature.
 pub(in crate::buddy) fn toss(ctx: &Context, from: Pos2, target: Option<Pos2>, x: f32) {
     let now = motion::now(ctx);
-    with(ctx, |s| s.her_ball(from, target, x, now));
+    with(ctx, |s| s.her_ball(from, target, x * s.size, now));
 }
 
 /// Comment une boule vient de la toucher, une seule fois.
@@ -474,7 +475,7 @@ mod tests {
 
     /// Une saisie sous 4 points de neige, la créature à 60 points du bout droit.
     fn yard() -> Snow {
-        let mut s = Snow { ledge: Some((EDGE, 0)), buddy: Some((60.0, 270.0)), stepped_at: 1.0, ..Snow::default() };
+        let mut s = Snow { size: 1.0, ledge: Some((EDGE, 0)), buddy: Some((60.0, 270.0)), stepped_at: 1.0, ..Snow::default() };
         s.drift.fit(EDGE.width());
         s.drift.h.fill(4.0);
         s

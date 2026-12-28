@@ -381,6 +381,9 @@ arrivant quelque part, elle grimpe de derrière le bord. Un nouvel endroit n'a r
   ne vient pas d'un tour (commit créé).
 - Sur une saisie, elle est dessinée en dernier dans la page (`buddy::front`, appelé par la
   coquille) : la liste du dessus, dessinée après la saisie, passerait sinon sur son bonnet.
+- Sa taille : `SIZE` (1,2) sur une saisie, une fenêtre, un panneau ; moins sur une fenêtre qui
+  touche presque le haut de l'écran. Ses mesures (place, gestes) sont à cette taille ; la neige
+  compte en points, et les fonctions de `snow.rs` qu'elle appelle font la conversion.
 - Son menu la masque : la coquille lit `buddy::take_hidden` et enregistre `buddy::PREF_KEY`
   (`buddy`, vrai par défaut).
 

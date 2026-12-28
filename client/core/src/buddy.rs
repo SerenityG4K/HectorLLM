@@ -164,10 +164,13 @@ pub fn thinks(text: &str) -> bool {
 // ---------------------------------------------------------------------------
 // Où elle se tient
 
+/// Sa taille sur une saisie, une fenêtre, un panneau. Les autres mesures sont données à sa
+/// taille : 1 vaut un dessin de 25 points de large.
+const SIZE: f32 = 1.2;
 /// Hauteur réservée au-dessus d'une saisie. Le bout des oreilles, les bonnets et les sauts
 /// débordent sur la marge du dessus.
-const BAND: f32 = 23.0;
-/// Hauteur qu'il lui faut au-dessus d'un bord (bonnet compris).
+const BAND: f32 = 23.0 * SIZE;
+/// Hauteur qu'il lui faut au-dessus d'un bord (bonnet compris), à sa taille.
 const TALL: f32 = 33.0;
 /// Place de départ : distance entre son milieu et le bout droit du bord.
 const HOME: f32 = 40.0;
@@ -192,7 +195,7 @@ pub struct Seat {
 
 impl Seat {
     fn edge(edge: Rect, level: Level) -> Self {
-        Seat { edge, size: 1.0, home: HOME, level, island: false, fixed: false }
+        Seat { edge, size: SIZE, home: HOME, level, island: false, fixed: false }
     }
 
     /// Sur la carte de la saisie principale ; elle y revient toujours.
@@ -261,7 +264,7 @@ pub fn show(ui: &mut Ui, id: Id, seat: Seat, scene: &Scene<'_>) {
         return stand(ui, id, seat, scene);
     }
     let roomy = shown() && seat.fits(ui.ctx());
-    snow::ground(ui, id, seat.edge, roomy);
+    snow::ground(ui, id, seat.edge, roomy, seat.size);
     stand(ui, id, seat, scene);
     let shapes = snow::cover(ui, seat.edge, roomy);
     stage::hold(ui.ctx(), shapes);
@@ -289,7 +292,10 @@ fn stand(ui: &mut Ui, id: Id, seat: Seat, scene: &Scene<'_>) {
 pub fn on_window(ui: &mut Ui, id: Id, frame: Rect) {
     let page = stage::page(ui.ctx());
     let mood = if page.mood.busy() { page.mood } else { Mood::Idle };
-    show(ui, id, Seat::edge(frame, Level::Dialog), &Scene { key: page.key.as_deref(), mood, end: page.end });
+    // Un peu plus petite sous le haut de l'écran, plutôt qu'absente.
+    let room = frame.top() - ui.ctx().content_rect().top();
+    let seat = Seat { size: (room / TALL).clamp(1.0, SIZE), ..Seat::edge(frame, Level::Dialog) };
+    show(ui, id, seat, &Scene { key: page.key.as_deref(), mood, end: page.end });
 }
 
 /// Sur la saisie d'un panneau de côté, quand l'utilisateur y agit : `area` est le panneau,
@@ -899,7 +905,7 @@ impl Buddy {
         self.touched(&ctx, &resp, size, (near, far), now, still);
         // La neige de la saisie, sous ses pattes.
         let under = matches!(self.act, Some((Act::Dive | Act::Tunnel { .. } | Act::Arrive | Act::Buried, _)));
-        let top = (!under).then_some(seat.edge.top() - 30.0 - if self.held { self.touch.up } else { self.peak });
+        let top = (!under).then_some(seat.edge.top() - (30.0 + if self.held { self.touch.up } else { self.peak }) * size);
         let field = (seat.level == Level::Page).then(|| snow::field(&ctx, self.x, top));
         if let Some(field) = &field {
             self.surprised(&ctx, now);
@@ -994,7 +1000,7 @@ impl Buddy {
         let mut clip = ui.clip_rect();
         if !seat.island && !seat.fixed {
             // Au-dessus de la carte, même quand son panneau s'arrête à elle.
-            clip = clip.union(Rect::from_min_max(seat.edge.left_top() - vec2(0.0, 60.0 + self.touch.up), seat.edge.right_top()));
+            clip = clip.union(Rect::from_min_max(seat.edge.left_top() - vec2(0.0, (60.0 + self.touch.up) * size), seat.edge.right_top()));
         }
         if pose.lift < 0.0 || field.is_some_and(|f| f.around > 0.8) {
             // Encore derrière le bord, ou les pattes dans la neige.
@@ -1125,10 +1131,10 @@ impl Buddy {
         let hits = |k: f32| was < k && k <= t;
         let x = self.x;
         match act {
-            Act::Shake if hits(0.12) => snow::shed(ctx, seat.at(x) - vec2(0.0, 27.0)),
+            Act::Shake if hits(0.12) => snow::shed(ctx, seat.at(x) - vec2(0.0, 27.0) * seat.size),
             Act::Kick(dir) if hits(0.42) => snow::puff(ctx, x, 1.15, dir),
             Act::Throw(dir) if hits(RELEASE) => {
-                let from = seat.at(x) + vec2(dir * 16.0, -20.0);
+                let from = seat.at(x) + vec2(dir * 16.0, -20.0) * seat.size;
                 // Vers le pointeur s'il est du bon côté, pas trop loin.
                 let revenge = std::mem::take(&mut self.revenge);
                 let aim = if revenge { ctx.pointer_latest_pos() } else { target.filter(|p| (p.x - from.x) * dir > 20.0 && p.distance(from) < 320.0) };
@@ -1141,11 +1147,11 @@ impl Buddy {
                     snow::scatter(ctx, x);
                 }
                 if hits(PEEK) {
-                    snow::shed(ctx, seat.at(x) - vec2(0.0, 27.0));
+                    snow::shed(ctx, seat.at(x) - vec2(0.0, 27.0) * seat.size);
                     snow::powder(ctx);
                 }
                 if hits(SHRUG + 0.03) {
-                    snow::shed(ctx, seat.at(x) - vec2(0.0, 40.0));
+                    snow::shed(ctx, seat.at(x) - vec2(0.0, 40.0) * seat.size);
                 }
                 snow::bulge(ctx, x, play::heap(t), play::HEAP);
             }
