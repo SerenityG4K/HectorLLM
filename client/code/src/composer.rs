@@ -96,7 +96,7 @@ pub struct ComposerOut {
     /// Échap Échap sur une saisie vide : dialogue de retour en arrière.
     pub rewind_menu: bool,
     pub remove_queued: Option<String>,
-    /// Saisie en file à envoyer sans attendre la fin du tour.
+    /// Saisie en file à envoyer tout de suite (le tour en cours est coupé).
     pub push_queued: Option<String>,
     /// Recherche « @ » à lancer.
     pub search: Option<String>,
@@ -431,7 +431,7 @@ impl Composer {
 
         ui.spacing_mut().item_spacing = vec2(0.0, 6.0);
         if !view.queue.is_empty() {
-            queue_row(ui, view.queue, view.agent, &mut out);
+            queue_row(ui, view.queue, &mut out);
         }
         if !self.images.is_empty() || !self.loading.is_empty() {
             self.thumbnails(ui);
@@ -1163,12 +1163,9 @@ fn mode_select(ui: &mut Ui, mode: PermissionMode, enabled: bool, compact: bool) 
     chosen
 }
 
-/// Saisies en file pendant un tour, chacune avec un bouton d'envoi immédiat (demandes
-/// ordinaires d'une session Hector : une commande, un « ! » ou un « # » ouvre son propre
-/// tour, et le binaire de Claude Code ne reçoit rien en cours de tour) et un bouton de
-/// retrait.
-fn queue_row(ui: &mut Ui, queue: &[QueuedPrompt], agent: Agent, out: &mut ComposerOut) {
-    let engine_takes_messages = agent != hector_code_model::CLAUDE_AGENT;
+/// Saisies en file pendant un tour, chacune avec un bouton d'envoi immédiat (il coupe le
+/// tour en cours) et un bouton de retrait.
+fn queue_row(ui: &mut Ui, queue: &[QueuedPrompt], out: &mut ComposerOut) {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
         let (r, label) = ui.allocate_exact_size(vec2(paint::text_width(ui, "En file :", strong(12.0)), 22.0), Sense::hover());
@@ -1178,10 +1175,7 @@ fn queue_row(ui: &mut Ui, queue: &[QueuedPrompt], agent: Agent, out: &mut Compos
             let text = complete::queue_label(&q.text);
             let g = paint::one_line(ui, &text, body(12.0), TEXT, 360.0);
             let img_w = if q.images.is_empty() { 0.0 } else { 12.0 + 5.0 };
-            // Une commande part à la fin du tour : pas de bouton d'envoi immédiat.
-            let pushable = engine_takes_messages && hector_code_model::is_plain_prompt(&q.text);
-            let push_w = if pushable { 16.0 + 2.0 } else { 0.0 };
-            let w = 9.0 + g.size().x + 5.0 + img_w + push_w + 16.0 + 4.0;
+            let w = 9.0 + g.size().x + 5.0 + img_w + 16.0 + 2.0 + 16.0 + 4.0;
             let (rect, resp) = ui.allocate_exact_size(vec2(w, 22.0), Sense::hover());
             resp.widget_info(|| WidgetInfo::labeled(Role::ListItem, true, &text));
             resp.on_hover_text(&q.text);
@@ -1194,16 +1188,14 @@ fn queue_row(ui: &mut Ui, queue: &[QueuedPrompt], agent: Agent, out: &mut Compos
                 icons::paint_centered(ui, pos2(x + 6.0, rect.center().y), 12.0, "image", TEXT_DIM);
                 x += 17.0;
             }
-            if pushable {
-                let at = Rect::from_center_size(pos2(x + 8.0, rect.center().y), vec2(16.0, 16.0));
-                let tip = "Envoyer maintenant : Hector le reçoit sans attendre la fin de sa réponse";
-                let send = paint::Ghost { icon_size: 12.0, hover_color: *ACCENT, radius: RADIUS_SM, tip: Some(tip), ..paint::Ghost::new("send", "Envoyer maintenant") }
-                    .show_at(ui, at, Id::unique(("code-queue-push", &q.id)));
-                if send.clicked() {
-                    out.push_queued = Some(q.id.clone());
-                }
-                x += 18.0;
+            let at = Rect::from_center_size(pos2(x + 8.0, rect.center().y), vec2(16.0, 16.0));
+            let tip = "Envoyer maintenant : coupe le tour en cours";
+            let send = paint::Ghost { icon_size: 12.0, hover_color: *ACCENT, radius: RADIUS_SM, tip: Some(tip), ..paint::Ghost::new("send", "Envoyer maintenant") }
+                .show_at(ui, at, Id::unique(("code-queue-push", &q.id)));
+            if send.clicked() {
+                out.push_queued = Some(q.id.clone());
             }
+            x += 18.0;
             let b = Rect::from_center_size(pos2(x + 8.0, rect.center().y), vec2(16.0, 16.0));
             let rm = paint::Ghost { icon_size: 12.0, hover_color: *DANGER, radius: RADIUS_SM, tip: Some("Retirer de la file"), ..paint::Ghost::new("x", "Retirer de la file") }
                 .show_at(ui, b, Id::unique(("code-queue-remove", &q.id)));

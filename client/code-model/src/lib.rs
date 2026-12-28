@@ -126,7 +126,7 @@ pub mod types;
 
 pub use agent::{Agent, CLAUDE_AGENT, HECTOR_AGENT, agent_for};
 pub use api::{
-    ClaudeCodeStatus, ClaudeModel, CodeApi, CodeInfo, FileChange, FsEntry, FsListing, MemoryFile, ModelEntry, NewSession, ProviderInfo, PushRequest, RewindFailure, RewindReport,
+    ClaudeCodeStatus, ClaudeModel, CodeApi, CodeInfo, FileChange, FsEntry, FsListing, MemoryFile, ModelEntry, NewSession, ProviderInfo, RewindFailure, RewindReport,
     SlashCommand, TurnAccepted, TurnRequest,
 };
 pub use btw::{Exchange, Live, SideQuestions, Thread as SideThread};

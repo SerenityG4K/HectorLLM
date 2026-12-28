@@ -157,24 +157,20 @@ verrou sur `/api/chat`, les discussions répondent donc en même temps. Un messa
 une discussion qui écrit déjà prend sa file (`send` renvoie vrai dans les deux cas) et part
 à la fin du tour (`flush_queue`, sur `done` seulement : un tour en échec garde la file,
 sinon une panne de réseau la viderait en cascade d'erreurs). « Envoyer maintenant »
-(`push_queued`) n'attend pas : un second flux s'ouvre dans la même discussion, et le modèle
-répond sans la réponse en cours, que le serveur n'enregistre qu'à la fin de son tour.
+(`push_queued`) coupe la réponse en cours, comme « Stop », et envoie avec `interrupt` : le
+serveur attend que la réponse partielle soit enregistrée, le modèle la voit donc. Une
+discussion n'a jamais deux flux.
 « Stop » coupe les flux de la discussion ouverte et rend sa file à la saisie
 (`Composer::take_back`). `is_streaming(conv)` vise une discussion, `any_streaming()` toutes
 (mémoire automatique), `active_streaming()` celle qui est ouverte (aspect de la saisie et
 actions des messages), `streaming_ids()` la pastille de la barre latérale.
 
 « Envoyer maintenant » dans une session Code (`code-model/src/store.rs`, `push_queued`) :
-le serveur ne tient qu'un tour par session, la saisie ne peut donc pas ouvrir un second
-tour. Elle est livrée AU tour en cours (`POST /sessions/:id/push`) : le moteur la remet au
-modèle avant son prochain appel, elle prend sa place dans la transcription (événement
-`user_message`) et la suite du tour s'écrit dans un nouveau message assistant
-(`message_start`). Une commande (« / », « ! », « # ») ouvre son propre tour : pas de bouton
-sur sa puce, et le serveur la refuse (400). Un tour qui s'achève avant de livrer le message
-le renvoie comme une demande ordinaire (abonné de fin de tour, `endpoints/code.js`) ; un
-tour interrompu ne relance rien et rappelle le message en notice. Côté client, un 409
-`idle` fait partir la saisie comme un tour ordinaire, toute autre erreur la remet à sa
-place dans la file.
+même effet, par `POST /sessions/:id/turn` avec `interrupt` : le serveur coupe le tour et ouvre
+celui du message dans la même requête (demande, « / », « ! », « # », session Claude Code).
+Tant que ce nouveau tour n'a pas commencé (`CodeStore::cutting`, identifiants des messages),
+la fin du tour coupé ne rend pas la file à la saisie : le reste part à la fin du nouveau. Un
+envoi refusé remet la saisie à sa place, ou dans la zone de saisie si plus rien ne tourne.
 
 Mode Auto (`../project.md` §14, « Mode Auto ») : le serveur juge et vérifie, le client
 règle et affiche. Réglages › Hector Code, sous « Mode par défaut » : « Modèle du mode Auto »

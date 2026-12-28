@@ -47,9 +47,7 @@ const REQUEST_KINDS = ['permission', 'question', 'plan']
 const idleListeners = new Set()
 
 /**
- * S'abonne aux fins de tour : fn(sessionId, status, pushed) ; `pushed` = messages poussés
- * pendant le tour qu'il n'a pas eu le temps de livrer au modèle. Renvoie la fonction de
- * désabonnement.
+ * S'abonne aux fins de tour : fn(sessionId, status). Renvoie la fonction de désabonnement.
  */
 function onIdle(fn) {
   idleListeners.add(fn)
@@ -66,11 +64,11 @@ function onEvent(fn) {
   return () => eventListeners.delete(fn)
 }
 
-function notifyIdle(sessionId, status, pushed = []) {
+function notifyIdle(sessionId, status) {
   if (!idleListeners.size) return
   setImmediate(() => {
     for (const fn of [...idleListeners]) {
-      try { fn(sessionId, status, pushed) } catch (err) { console.warn('[code] abonné de fin de tour en échec :', err.message) }
+      try { fn(sessionId, status) } catch (err) { console.warn('[code] abonné de fin de tour en échec :', err.message) }
     }
   })
 }
@@ -209,7 +207,7 @@ function broadcast(sessionId, event) {
 // Tour
 
 class Run {
-  constructor(sessionId, { kind = 'prompt', turnId, forceReleaseMs = FORCE_RELEASE_MS, takesMessages = false } = {}) {
+  constructor(sessionId, { kind = 'prompt', turnId, forceReleaseMs = FORCE_RELEASE_MS } = {}) {
     this.id = turnId || crypto.randomUUID()
     this.sessionId = sessionId
     this.kind = kind
@@ -226,10 +224,6 @@ class Run {
     this.tokens = null
     this.tokenTimer = null
     this.forceTimer = null
-    // Tour piloté par la boucle du moteur : il peut recevoir un message en cours de route.
-    this.takesMessages = !!takesMessages
-    // Messages poussés par l'utilisateur, en attente de livraison au modèle.
-    this.pushed = []
     this.done = new Promise((resolve) => { this.markDone = resolve })
     // Appel d'outil en cours d'écriture par le modèle ({ name, chars, since, at }) ; null sinon.
     this.activity = null
@@ -262,27 +256,6 @@ class Run {
         s = s.slice(close.index + close[0].length)
       }
     }
-  }
-
-  /**
-   * Message de l'utilisateur poussé pendant le tour : livré au modèle avant son prochain
-   * appel. Faux si ce tour n'en accepte pas (commande « ! », note « # », résumé) ou s'il
-   * est déjà clos.
-   */
-  acceptMessage(message) {
-    if (this.closed || this.signal.aborted || !this.takesMessages || !message) return false
-    this.pushed.push(message)
-    return true
-  }
-
-  /** Vrai si un message de cet identifiant attend déjà d'être livré. */
-  hasMessage(id) {
-    return this.pushed.some((m) => m && m.id === id)
-  }
-
-  /** Messages poussés en attente (vidés). */
-  takeMessages() {
-    return this.pushed.length ? this.pushed.splice(0, this.pushed.length) : []
   }
 
   /** Événement du tour : regroupe les jetons, enregistre les demandes émises par le moteur. */
@@ -485,7 +458,7 @@ class Run {
       expire.unref?.()
     }
     this.markDone({ status, error })
-    notifyIdle(this.sessionId, status, this.takeMessages())
+    notifyIdle(this.sessionId, status)
   }
 }
 

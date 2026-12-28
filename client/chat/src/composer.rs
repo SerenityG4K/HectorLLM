@@ -50,7 +50,7 @@ pub struct Out {
     pub stop: bool,
     /// Message de la file à retirer (son texte revient dans la saisie).
     pub remove_queued: Option<String>,
-    /// Message de la file à envoyer tout de suite, sans attendre la fin du tour.
+    /// Message de la file à envoyer tout de suite (la réponse en cours est coupée).
     pub push_queued: Option<String>,
     /// Ouvrir les réglages de la voix.
     pub voice_settings: bool,
@@ -492,7 +492,7 @@ fn queue_row(ui: &mut Ui, queue: &[Queued], out: &mut Out) {
                 paint::galley_left_center(ui, rect.left() + 9.0, rect.center().y, g, TEXT);
                 let x = rect.left() + 9.0 + gw + 5.0;
                 let send_at = Rect::from_center_size(pos2(x + 8.0, rect.center().y), vec2(16.0, 16.0));
-                let tip = "Envoyer maintenant (sans attendre la fin de la réponse)";
+                let tip = "Envoyer maintenant : coupe la réponse en cours";
                 let send = paint::Ghost { icon_size: 12.0, hover_color: *ACCENT, radius: RADIUS_SM, tip: Some(tip), ..paint::Ghost::new("send", "Envoyer maintenant") }
                     .show_at(ui, send_at, Id::unique(("chat-queue-push", &q.id)));
                 if send.clicked() {

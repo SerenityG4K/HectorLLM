@@ -258,12 +258,6 @@ function applyEvent(messages, event) {
       }
       return out
     }
-    case 'user_message': {
-      // Message poussé par l'utilisateur pendant le tour (livré au modèle en cours de route).
-      const m = event.message
-      if (!m?.id || messages.some((x) => x.id === m.id)) return messages
-      return [...messages, { role: 'user', kind: 'prompt', attachments: [], ...m }]
-    }
     case 'message_start':
     case 'compact': {
       const m = event.message
@@ -1491,24 +1485,6 @@ The request above came from an orchestrator over MCP, not from the user, and car
     try { this.fileState?.clear?.() } catch { /* noop */ }
   }
 
-  /**
-   * Message poussé par l'utilisateur pendant le tour : persisté comme une demande
-   * ordinaire (bulle à sa place dans la transcription, hors du journal du message
-   * assistant en cours) et diffusé. Renvoie le message tel que le verra le modèle,
-   * ou null s'il est vide.
-   */
-  insertUserMessage({ id, text, display, attachments }) {
-    const content = typeof text === 'string' ? text : ''
-    const list = normalizeAttachments(attachments)
-    const shown = typeof display === 'string' && display ? display : null
-    const msg = this.sessions.addMessage({ id: id || randomUUID(), sessionId: this.sessionId, role: 'user', kind: 'prompt', content, display: shown, attachments: list })
-    this.emit({
-      type: 'user_message',
-      message: { id: msg?.id || id, role: 'user', kind: 'prompt', content, display: shown, attachments: list, createdAt: msg?.createdAt ?? Date.now() },
-    })
-    return this.sessions.userMessage(content, list)
-  }
-
   openAssistantMessage() {
     // Le message qu'on quitte peut attendre une persistance différée (jetons) : elle vise
     // `currentId`, qui change ici. On l'écrit d'abord.
@@ -2415,39 +2391,6 @@ class Agent {
     t.openAssistantMessage()
   }
 
-  /**
-   * Messages poussés par l'utilisateur pendant le tour (« Envoyer maintenant ») : chacun
-   * prend sa place dans la transcription, et le modèle les reçoit tous ensemble avant son
-   * prochain appel. Le reste du tour s'écrit dans un nouveau message assistant, après eux.
-   * Vrai si au moins un message a été livré.
-   */
-  deliverPushed() {
-    const t = this.turn
-    if (this.isSubagent) return false
-    const pushed = t.opts.takeMessages?.() || []
-    if (!pushed.length) return false
-    const parts = []
-    for (const m of pushed) {
-      const model = t.insertUserMessage(m)
-      if (model) parts.push(model)
-    }
-    if (!parts.length) return false
-    // Un seul message user (textes joints, images à la suite) : l'historique rejoué,
-    // qui fusionne les messages user consécutifs, reste identique à celui envoyé.
-    const merged = parts.length === 1 ? parts[0] : { role: 'user', content: parts.reduce((acc, p) => t.sessions.joinContent(acc, p.content), null) }
-    // Hors du journal du message assistant en cours : les bulles persistées le portent.
-    // Si le dernier message envoyé est déjà un message user (rappel, images d'un outil),
-    // le message poussé le complète : l'historique rejoué, qui fusionne les messages user
-    // consécutifs, reste alors identique à celui envoyé (ajout seul, cache KV).
-    const last = this.history[this.history.length - 1]
-    if (last?.role === 'user') {
-      // Copie : le même objet est dans le journal persisté du message assistant.
-      this.history[this.history.length - 1] = { ...last, content: t.sessions.joinContent(last.content, merged.content) }
-    } else this.history.push(merged)
-    t.openAssistantMessage()
-    return true
-  }
-
   /** Messages de l'agent principal (SendMessage) pour un sous-agent en cours. */
   readInbox() {
     if (!this.inbox.length) return
@@ -2726,10 +2669,7 @@ class Agent {
       t.refreshMode()
       this.announceMode()
       if (this.isSubagent) this.readInbox()
-      else if (this.modelCalls > 0) {
-        this.deliverNotes()
-        this.deliverPushed()
-      }
+      else if (this.modelCalls > 0) this.deliverNotes()
       const exhausted = this.calls >= this.maxCalls
       if (exhausted && !this.budgetHit) {
         this.budgetHit = true
@@ -2794,8 +2734,6 @@ class Agent {
           if (!this.isSubagent) t.persistNotice('warn', `Limite d’appels atteinte : ${this.maxCalls} appels d’outils dans ce tour. Envoyez un message (par exemple « continue ») pour poursuivre.`)
           return
         }
-        // Message poussé pendant la réponse finale : le tour continue avec lui.
-        if (!this.isSubagent && this.deliverPushed()) continue
         if (this.verifyNudge()) continue
         if (!this.isSubagent && (await this.stopHookContinue())) continue
         return
@@ -3437,8 +3375,7 @@ class Agent {
  * Exécute un tour utilisateur complet (voir §11).
  * @param {{ sessionId, provider, settings, input: { userMessageId, assistantMessageId, text, display, kind, images },
  *           signal?: AbortSignal, emit?: (event) => void, interact?: { permission, question, plan }, turnId?: string,
- *           takeMessages?: () => Array<{ id?, text, display?, attachments? }>, beforeModel?: () => Promise<void>, deps?: object }} opts
- *   takeMessages() : messages poussés par l'utilisateur pendant le tour, vidés à chaque appel.
+ *           beforeModel?: () => Promise<void>, deps?: object }} opts
  *   beforeModel() : attendu juste avant le premier appel du modèle, la demande étant déjà enregistrée.
  *   interact.<kind>(req, { signal? }) : `signal` levé = demande résolue d'office (sa raison est la réponse).
  *   deps (tests) : remplace des modules (sessions, permissions, hooks, prompt, agents, fileState, shell,

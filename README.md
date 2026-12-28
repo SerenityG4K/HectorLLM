@@ -118,9 +118,9 @@ The script:
 - ⚡ **Parallel conversations**: each conversation answers on its own, and the sidebar
   shows which ones are working. While a reply is being written, a new message joins its
   conversation's **queue** and is sent at the end of the turn — or right away with
-  « Envoyer maintenant » (Send now). In a Hector Code session, the same button slips the
-  message **into** the current turn: Hector receives it at its next model call, without
-  waiting for the end of its reply.
+  « Envoyer maintenant » (Send now), which **cuts** the current reply, like Stop, and sends
+  the message at once. The model sees what it had already written. Hector Code sessions work
+  the same way, commands (`/`, `!`, `#`) included.
 - ↩️ **Reply to part of a message** (chat and Hector Code): select a passage, then
   right-click it and choose « Joindre comme contexte » (Attach as context). The same
   button also appears in the message's actions, and the menu also offers « Copier »

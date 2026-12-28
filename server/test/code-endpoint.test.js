@@ -757,68 +757,115 @@ test('occupé puis interruption : 409, turn_end interrupted, session libérée',
   assert.equal(done.status, 'completed', done.error)
 })
 
-test('message poussé pendant un tour : livré au modèle, bulle à sa place, nouveau message assistant', { skip: !engineReady && 'engine.js indisponible' }, async (t) => {
+/** Texte d'un message sans le rappel joint pour le modèle. */
+const typed = (m) => m.content.split('\n\n<system-reminder>')[0]
+
+test('envoi immédiat (interrupt) : le tour en cours est coupé, le message ouvre le suivant', { skip: !engineReady && 'engine.js indisponible' }, async (t) => {
   const model = await fakeModel(t)
   const { base, api } = await startApp(t)
-  const root = makeProject('push')
+  const root = makeProject('cut')
   const session = (await api('POST', '/sessions', { root })).data
   const stream = openEvents(t, base, session.id)
   await stream.waitFor(type('idle'))
+  const turn = (body) => api('POST', `/sessions/${session.id}/turn`, body)
+  // Un tour autonome (wake.js) démarre à la fin d'un tour : la place doit être déjà prise.
+  const runtime = require('../utils/code/runtime')
+  const free = []
+  t.after(runtime.onIdle((id, status) => { if (id === session.id) free.push([status, !runtime.isBusy(id)]) }))
 
-  // Rien à pousser hors tour : l'appelant est invité à envoyer normalement.
-  const idle = await api('POST', `/sessions/${session.id}/push`, { text: 'plus tard' })
-  assert.equal(idle.status, 409)
-  assert.equal(idle.data.idle, true)
-
-  // Premier appel du modèle retenu : le temps de pousser un message.
-  let open
-  const gate = new Promise((resolve) => { open = resolve })
+  // Réponse commencée, puis modèle muet : sans coupure, le tour ne finirait jamais.
   let reached
-  const firstCall = new Promise((resolve) => { reached = resolve })
-  model.script.push(async (body, req, res) => {
+  const started = new Promise((resolve) => { reached = resolve })
+  model.script.push((_body, _req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+    res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: 'Je commence.' } }] })}\n\n`)
     reached()
-    await gate
-    return textReply('Je commence.')(body, req, res)
   })
   model.script.push(textReply('Je regarde les tests.'))
+  assert.equal((await turn({ text: 'Analyse le projet.' })).status, 202)
+  await started
+  await stream.waitFor((e) => e.type === 'token' && /Je commence/.test(e.text))
 
-  assert.equal((await api('POST', `/sessions/${session.id}/turn`, { text: 'Analyse le projet.' })).status, 202)
-  await firstCall
-  // Une commande ouvre son propre tour : elle attend la fin de celui-ci.
-  assert.equal((await api('POST', `/sessions/${session.id}/push`, { text: '/status' })).status, 400)
-  // L'identifiant vient de l'appelant : son interface montre la demande sans attendre.
-  const pushed = await api('POST', `/sessions/${session.id}/push`, { text: 'En fait, regarde les tests.', userMessageId: 'push-1' })
-  assert.equal(pushed.status, 202)
-  assert.equal(pushed.data.userMessageId, 'push-1')
-  assert.equal((await api('POST', `/sessions/${session.id}/push`, { text: 'doublon', userMessageId: 'push-1' })).status, 409)
-  open()
+  // Rien n'est coupé pour un message refusé ou une commande d'information.
+  assert.equal((await turn({ text: 'x', interrupt: 'oui' })).status, 400)
+  assert.equal((await turn({ text: '  ', interrupt: true })).status, 400)
+  assert.equal((await turn({ text: '!', interrupt: true })).status, 400)
+  if (commandsReady) assert.equal((await turn({ text: '/status', interrupt: true })).data.type, 'info')
+  assert.equal((await turn({ text: 'sans interrupt' })).status, 409)
+  assert.ok(!stream.events.some(type('turn_end')), 'le tour tourne toujours')
 
-  const end = await stream.waitFor(type('turn_end'))
+  const at = Date.now()
+  const sent = await turn({ text: 'En fait, regarde les tests.', userMessageId: 'cut-1', interrupt: true })
+  assert.equal(sent.status, 202)
+  assert.ok(Date.now() - at < 5000, 'coupé sans attendre le modèle')
+  const cut = await stream.waitFor(type('turn_end'))
+  assert.equal(cut.status, 'interrupted')
+  const from = stream.events.indexOf(cut) + 1
+  const next = await stream.waitFor(type('turn_start'), { from })
+  assert.equal(next.userMessage.id, 'cut-1')
+  assert.equal(next.turnId, sent.data.turnId)
+  const end = await stream.waitFor(type('turn_end'), { from })
   assert.equal(end.status, 'completed', end.error)
-  // Bulle du message poussé, puis nouveau message assistant pour la suite du tour.
-  const bubble = stream.events.findIndex(type('user_message'))
-  const opened = stream.events.findIndex(type('message_start'))
-  assert.ok(bubble !== -1, 'aucun user_message diffusé')
-  assert.ok(opened > bubble, 'le message assistant suivant doit être ouvert après la bulle')
-  assert.equal(stream.events[bubble].message.content, 'En fait, regarde les tests.')
-  assert.equal(stream.events[bubble].message.id, pushed.data.userMessageId)
+  await new Promise(setImmediate)
+  assert.deepEqual(free, [['interrupted', false], ['completed', true]])
 
-  // Le modèle a été rappelé avec le message poussé, après sa première réponse.
+  // Le modèle voit sa réponse coupée, puis le nouveau message.
   assert.equal(model.requests.length, 2)
-  const last = [...model.requests[1].messages].reverse().find((m) => m.role === 'user')
-  assert.match(String(last.content), /regarde les tests/)
-  assert.match(String(model.requests[1].messages.at(-2).content || ''), /Je commence\./)
-
-  // Transcription : demande, première réponse, message poussé, suite.
+  const tail = model.requests[1].messages.slice(-3)
+  assert.deepEqual(tail.map((m) => m.role), ['user', 'assistant', 'user'])
+  assert.match(String(tail[1].content), /Je commence\./)
+  assert.match(JSON.stringify(tail[2].content), /regarde les tests/)
   const after = (await api('GET', `/sessions/${session.id}`)).data
-  const shape = after.messages.filter((m) => m.kind !== 'notice').map((m) => m.role)
-  assert.deepEqual(shape, ['user', 'assistant', 'user', 'assistant'])
-  // Le début de la réponse est écrit avant l'ouverture du message suivant (la persistance
-  // des jetons est différée d'une seconde et vise le message courant).
-  assert.match(after.messages[1].content, /Je commence\./)
-  assert.equal(after.messages[2].content, 'En fait, regarde les tests.')
-  assert.match(after.messages[3].content, /Je regarde les tests\./)
+  assert.deepEqual(after.messages.filter((m) => m.kind !== 'notice').map((m) => [m.role, typed(m)]), [
+    ['user', 'Analyse le projet.'], ['assistant', 'Je commence.'], ['user', 'En fait, regarde les tests.'], ['assistant', 'Je regarde les tests.'],
+  ])
   assert.equal(after.busy, false)
+
+  // Sans tour en cours : un envoi ordinaire.
+  const last = stream.events.length
+  assert.equal((await turn({ text: 'Merci', interrupt: true })).status, 202)
+  assert.equal((await stream.waitFor(type('turn_end'), { from: last })).status, 'completed')
+})
+
+test('envoi immédiat : demande de permission fermée, commande « ! », deux envois coup sur coup', { skip: (!engineReady || !commandsReady || !shellReady || !bashPath) && 'moteur, commandes ou Git Bash indisponibles' }, async (t) => {
+  const model = await fakeModel(t)
+  const { base, api } = await startApp(t)
+  const root = makeProject('cut-more')
+  const session = (await api('POST', '/sessions', { root })).data
+  const stream = openEvents(t, base, session.id)
+  await stream.waitFor(type('idle'))
+  const turn = (body) => api('POST', `/sessions/${session.id}/turn`, body)
+
+  // Le tour attend l'utilisateur : la demande se ferme, rien n'est écrit.
+  model.script.push(toolReply('Write', { file_path: path.join(root, 'jamais.txt'), content: 'x' }))
+  assert.equal((await turn({ text: 'Écris un fichier' })).status, 202)
+  const asked = await stream.waitFor(type('permission_request'))
+  const bash = await turn({ text: '!echo tout-de-suite', interrupt: true })
+  assert.deepEqual([bash.status, bash.data.type], [202, 'bash'])
+  assert.equal((await stream.waitFor((e) => e.type === 'request_resolved' && e.requestId === asked.requestId)).response, null)
+  const cut = await stream.waitFor(type('turn_end'))
+  assert.equal(cut.status, 'interrupted')
+  let from = stream.events.indexOf(cut) + 1
+  assert.match((await stream.waitFor(type('tool_end'), { from })).output, /tout-de-suite/)
+  assert.equal((await stream.waitFor(type('turn_end'), { from })).status, 'completed')
+  assert.ok(!fs.existsSync(path.join(root, 'jamais.txt')))
+
+  // Deux messages envoyés en même temps : aucun ne se perd, le second garde le dernier mot.
+  from = stream.events.length
+  model.script.push(hangingReply())
+  assert.equal((await turn({ text: 'Long travail' })).status, 202)
+  await stream.waitFor(type('turn_start'), { from })
+  const both = await Promise.all([turn({ text: 'Premier', interrupt: true }), turn({ text: 'Second', interrupt: true })])
+  assert.deepEqual(both.map((r) => r.status), [202, 202])
+  const done = await stream.waitFor((e) => e.type === 'turn_end' && e.status === 'completed', { from })
+  assert.ok(done)
+  const after = (await api('GET', `/sessions/${session.id}`)).data
+  assert.equal(after.busy, false)
+  const asks = after.messages.filter((m) => m.role === 'user' && m.kind === 'prompt').map(typed)
+  assert.deepEqual(asks.slice(0, 2), ['Écris un fichier', 'Long travail'])
+  assert.deepEqual(asks.slice(2).sort(), ['Premier', 'Second'])
+  const seen = JSON.stringify(model.requests.at(-1).messages)
+  assert.ok(seen.includes('Premier') && seen.includes('Second'), 'le modèle voit les deux')
 })
 
 test('commande « ! » : exécutée dans le cwd, message bash, événements d’outil, cwd suivi', { skip: (!commandsReady || !shellReady) ? 'commands.js ou shell.js indisponible' : (!bashPath && 'Git Bash indisponible') }, async (t) => {
@@ -1209,31 +1256,6 @@ test('runtime : demande close par le signal du moteur (spec §25), doublons igno
   run.finish({ status: 'interrupted' })
   assert.equal(live.events.at(-1).type, 'turn_end')
   runtime.cleanup(sid)
-})
-
-test('runtime : message poussé pris par le tour, rendu à sa fin, refusé par un tour sans boucle', async () => {
-  const runtime = require('../utils/code/runtime')
-  const seen = []
-  const off = runtime.onIdle((sessionId, status, pushed) => seen.push({ sessionId, status, pushed }))
-  const run = runtime.startRun('push-unit', { takesMessages: true })
-  assert.equal(run.acceptMessage({ id: 'm1', text: 'plus tard' }), true)
-  assert.deepEqual(run.takeMessages().map((m) => m.id), ['m1'])
-  assert.deepEqual(run.takeMessages(), [])
-  // Message accepté juste avant la fin : rendu aux abonnés, qui l'enverront comme un tour.
-  assert.equal(run.acceptMessage({ id: 'm2', text: 'et ceci' }), true)
-  run.finish({ status: 'completed' })
-  await new Promise(setImmediate)
-  assert.deepEqual(seen.at(-1).pushed.map((m) => m.id), ['m2'])
-  assert.equal(run.acceptMessage({ id: 'm3', text: 'trop tard' }), false)
-  // Commande « ! », note « # », résumé : pas de boucle de moteur, rien à pousser.
-  const bash = runtime.startRun('push-unit-bash', { kind: 'bash' })
-  assert.equal(bash.acceptMessage({ id: 'm4', text: 'x' }), false)
-  bash.finish({ status: 'completed' })
-  await new Promise(setImmediate)
-  assert.deepEqual(seen.at(-1).pushed, [])
-  off()
-  runtime.cleanup('push-unit')
-  runtime.cleanup('push-unit-bash')
 })
 
 test('runtime : tampon de rejeu borné (sortie en direct), resync hors de la plage rejouable', () => {

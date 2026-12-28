@@ -73,15 +73,59 @@ async function chatPromptProfile(cfg, model, isLocal, appSettings) {
   }
 }
 
+// Tours en cours par discussion : Map<conversationId, Set<{ controller, done, close }>>.
+const turns = new Map()
+// Attente de la fin d'un tour coupé (un outil peut tarder à s'arrêter).
+const CUT_WAIT_MS = 10000
+
+function openTurn(conversationId) {
+  const turn = { controller: new AbortController() }
+  const set = turns.get(conversationId) || new Set()
+  turns.set(conversationId, set.add(turn))
+  turn.done = new Promise((resolve) => {
+    turn.close = () => {
+      set.delete(turn)
+      if (!set.size && turns.get(conversationId) === set) turns.delete(conversationId)
+      resolve()
+    }
+  })
+  return turn
+}
+
+/**
+ * Coupe les tours de la discussion ouverts avant celui-ci (« Envoyer maintenant ») et attend
+ * qu'ils aient enregistré leur réponse partielle : le modèle la voit avant le nouveau message.
+ * Seulement les plus anciens : deux envois simultanés ne se coupent pas l'un l'autre.
+ */
+async function cutOlderTurns(conversationId, turn) {
+  const all = [...(turns.get(conversationId) || [])]
+  const older = all.slice(0, all.indexOf(turn))
+  if (!older.length) return
+  for (const t of older) t.controller.abort()
+  let timer
+  await Promise.race([Promise.all(older.map((t) => t.done)), new Promise((resolve) => { timer = setTimeout(resolve, CUT_WAIT_MS) })])
+  clearTimeout(timer)
+}
+
 /**
  * Exécute un tour de chat (message, régénération ou resoumission) et diffuse ses
  * événements dans `sink` : la route HTTP (flux SSE) et les tâches planifiées
  * (utils/schedules.js, collecteur en mémoire) passent par le même chemin.
  *
  * sink : { start(), send(event, data), end(), onClose(fn), destroyed }
+ * `body.interrupt` : la réponse en cours dans la discussion est coupée d'abord.
  * Renvoie { status, error } si la requête est refusée avant le début du flux, sinon null.
  */
 async function runChatTurn(body, sink) {
+  const turn = openTurn(body?.conversationId)
+  try {
+    return await chatTurn(body, sink, turn)
+  } finally {
+    turn.close()
+  }
+}
+
+async function chatTurn(body, sink, turn) {
   const { conversationId, userMessageId, assistantMessageId, providerId, model, userContent } =
     body || {}
   // Pièces jointes : images en data URL ({name, type, dataUrl}, pour les modèles de vision) et
@@ -152,6 +196,11 @@ async function runChatTurn(body, sink) {
     } catch (err) {
       mentioned = { text: `<mentions>\n[The referenced items could not be read: ${err.message}]\n</mentions>`, images: [], mentions: [] }
     }
+  }
+  if (body.interrupt === true) {
+    await cutOlderTurns(conversationId, turn)
+    // Le tour coupé a pu clore la discussion avant de s'arrêter.
+    if (convo.getConversation(conversationId)?.closedAt) return ({ status: 409, error: 'Cette conversation est clôturée. Créez une nouvelle discussion ou un fork pour continuer.' })
   }
   // Fichiers joints rattachés à la discussion (uploads/…) ; leur texte part dans le contexte du
   // message, leurs images (pages d'un PDF scanné) avec les autres images.
@@ -310,7 +359,7 @@ async function runChatTurn(body, sink) {
     return sink.end()
   }
 
-  const controller = new AbortController()
+  const { controller } = turn
   let aborted = false
   let finished = false
   // IMPORTANT : on écoute `res.on('close')`, PAS `req.on('close')`.
@@ -401,6 +450,8 @@ async function runChatTurn(body, sink) {
     }
     convo.touchConversation(conversationId)
     finished = true
+    // Réponse enregistrée : le titre demandé ensuite ne fait attendre personne.
+    turn.close()
     sink.send('done', { tokenCount: usage?.totalTokens ?? null, closedAt: convo.getConversation(conversationId)?.closedAt })
 
     // Secours : pas de titre avant la réponse (image seule, modèle trop lent…), on le

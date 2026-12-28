@@ -852,46 +852,45 @@ fn joined_files_point_to_where_they_are() {
     assert_no_panic(&h);
 }
 
-/// File d'attente : « Envoyer maintenant » livre la saisie dans le tour en cours (le
-/// serveur ne tient qu'un tour par session), sans attendre la fin de la réponse.
+/// File d'attente : « Envoyer maintenant » coupe le tour en cours et ouvre celui de la
+/// saisie ; le reste de la file attend la fin de ce nouveau tour.
 #[test]
-fn pushing_a_queued_message_delivers_it_during_the_turn() {
+fn sending_a_queued_message_now_cuts_the_turn() {
     let _gpu = gpu();
     let (server, mut h, root, _cleanup) = open("push");
     new_session(&mut h, "Ouvrir un dossier", &root, None);
     let id = sessions(&server)[0].str_of("id").to_owned();
-    let user_messages = |server: &FixtureServer| -> Vec<String> {
-        session(server, &id)
-            .arr_of("messages")
-            .iter()
-            .filter(|m| m.str_of("role") == "user")
-            .map(|m| m.str_of("content").to_owned())
-            .collect()
+    let messages = |server: &FixtureServer| -> Vec<(String, String)> {
+        let s = session(server, &id);
+        s.arr_of("messages").iter().filter(|m| m.str_of("kind") != "notice").map(|m| (m.str_of("role").to_owned(), m.str_of("content").to_owned())).collect()
     };
 
-    // Réponse lente : la saisie suivante attend dans la file.
+    // Réponse lente : deux saisies attendent dans la file.
     send(&mut h, "réponds lentement s’il te plaît");
     settle(&mut h, "tour en cours", |h| label_exists(h, "Stop"));
-    send(&mut h, "en fait, regarde les tests");
-    settle(&mut h, "file affichée", |h| label_exists(h, "Envoyer maintenant") && has_text(h, "En file :"));
+    send(&mut h, "plus tard, le reste");
+    send(&mut h, "!echo tout-de-suite");
+    settle(&mut h, "file affichée", |h| h.query_all_by_label("Envoyer maintenant").count() == 2 && has_text(h, "En file :"));
     capture(&mut h, "code-41-file-envoyer-maintenant");
 
-    // Envoi immédiat : la puce part et la demande rejoint la transcription pendant le tour.
-    click(&mut h, "Envoyer maintenant");
-    until_server(&mut h, "message poussé dans la transcription", || user_messages(&server).iter().any(|c| c.contains("regarde les tests")));
-    assert!(label_exists(&h, "Stop"), "le tour doit encore tourner : le message est parti dedans");
-    settle(&mut h, "puce retirée", |h| !label_exists(h, "Envoyer maintenant"));
-    assert!(has_text(&h, "en fait, regarde les tests"), "la demande poussée doit s'afficher dans le fil");
-    capture(&mut h, "code-42-message-pousse");
+    // La seconde part tout de suite : le tour lent s'arrête, la première reste en file.
+    h.query_all_by_label("Envoyer maintenant").last().unwrap().click();
+    h.step();
+    until_server(&mut h, "commande lancée à la place du tour", || messages(&server).iter().any(|(_, c)| c.contains("tout-de-suite")));
+    settle(&mut h, "tour coupé affiché", |h| has_text(h, "tout-de-suite"));
+    capture(&mut h, "code-42-tour-coupe");
 
-    // Le tour se poursuit avec le message poussé, puis se termine.
-    until_server(&mut h, "fin du tour", || !session(&server, &id).get("busy").is_some_and(|b| b == &Value::Bool(true)));
-    settle(&mut h, "tour terminé", |h| !label_exists(h, "Stop"));
-    let msgs = session(&server, &id).arr_of("messages").to_vec();
-    let roles: Vec<&str> = msgs.iter().filter(|m| m.str_of("kind") != "notice").map(|m| m.str_of("role")).collect();
-    assert_eq!(roles, ["user", "assistant", "user", "assistant"], "demande, début de réponse, message poussé, suite");
-    assert!(msgs[3].str_of("content").contains("regarde les tests"), "la suite répond au message poussé : {:?}", msgs[3].str_of("content"));
-    capture(&mut h, "code-43-apres-le-push");
+    // Puis la première part d'elle-même, à la fin de ce nouveau tour.
+    until_server(&mut h, "fin des tours", || {
+        let list = messages(&server);
+        list.len() == 5 && !session(&server, &id).bool_of("busy")
+    });
+    settle(&mut h, "tours terminés", |h| !label_exists(h, "Stop") && !has_text(h, "En file :"));
+    let list = messages(&server);
+    assert_eq!(list.iter().map(|(r, _)| r.as_str()).collect::<Vec<_>>(), ["user", "assistant", "user", "user", "assistant"], "{list:?}");
+    assert!(list[2].1.contains("tout-de-suite") && list[3].1.starts_with("plus tard, le reste"), "{list:?}");
+    assert_eq!(composer_text(&h), "", "rien ne revient dans la saisie");
+    capture(&mut h, "code-43-apres-la-coupure");
     assert_no_panic(&h);
 }
 

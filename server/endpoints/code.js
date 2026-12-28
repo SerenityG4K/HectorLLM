@@ -763,9 +763,7 @@ function startPromptTurn({ session, resolved, images, ids, appSettings, target }
   const display = typeof resolved.display === 'string' ? resolved.display : text
   const isFirst = session.title === DEFAULT_TITLE &&
     !dao.listMessages(session.id).some((m) => m.role === 'user' && (m.kind === 'prompt' || m.kind === 'command' || m.kind === 'orchestrator'))
-  // `takesMessages` : ce tour a une boucle de moteur, il peut recevoir un message poussé
-  // par l'utilisateur en cours de route (POST /push).
-  const run = runtime.startRun(session.id, { kind, takesMessages: true })
+  const run = runtime.startRun(session.id, { kind })
   if (!run) return null
   const { userMessageId, assistantMessageId } = ids
   const provisional = isFirst ? deriveTitle(display || text) || (images.length ? 'Image' : '') : ''
@@ -813,7 +811,6 @@ function startPromptTurn({ session, resolved, images, ids, appSettings, target }
         signal: run.signal,
         emit,
         interact,
-        takeMessages: () => run.takeMessages(),
         // Le titre d'abord, le premier message ensuite (utils/autoTitle.js).
         beforeModel: async () => {
           sent = true
@@ -858,7 +855,7 @@ function startAutonomousTurn(sessionId, input) {
   const text = String(input?.text || '')
   if (!text.trim()) return { ok: false, skip: true }
   const display = String(input?.display || '')
-  const run = runtime.startRun(sessionId, { kind, takesMessages: true })
+  const run = runtime.startRun(sessionId, { kind })
   if (!run) return { ok: false, busy: true }
   const userMessageId = crypto.randomUUID()
   const assistantMessageId = crypto.randomUUID()
@@ -878,7 +875,7 @@ function startAutonomousTurn(sessionId, input) {
       const r = await mods.engine().runTurn({
         sessionId, turnId: run.id, provider, settings: appSettings,
         input: { userMessageId, assistantMessageId, text, display, kind, images: [], ...(Array.isArray(input?.loadTools) ? { loadTools: input.loadTools } : {}) },
-        signal: run.signal, emit, interact, takeMessages: () => run.takeMessages(),
+        signal: run.signal, emit, interact,
       })
       return { status: r?.status || 'completed', ...(r?.error ? { error: r.error } : {}) }
     },
@@ -1306,6 +1303,25 @@ function messageIds(body) {
 
 const busyError = () => new HttpError(409, 'Un tour est déjà en cours dans cette session.')
 
+// Un tour coupé rend la main en un instant ; au pire, runtime.js le détache au bout de 15 s.
+const CUT_TIMEOUT_MS = 20000
+
+/**
+ * Coupe le tour en cours, comme « Stop », pour qu'un message prenne sa place tout de suite.
+ * L'appelant ouvre son tour dès le retour, sans autre attente : wake.js, prévenu par
+ * setImmediate, ne peut pas glisser un tour autonome entre les deux.
+ */
+async function cutTurn(sessionId) {
+  const deadline = Date.now() + CUT_TIMEOUT_MS
+  // Boucle : de deux messages envoyés coup sur coup, le second coupe le tour du premier.
+  while (runtime.isBusy(sessionId)) {
+    const left = deadline - Date.now()
+    if (left <= 0) throw new HttpError(409, 'Le tour en cours ne s’est pas arrêté : le message n’est pas parti.')
+    runtime.interrupt(sessionId)
+    await runtime.waitIdle(sessionId, left)
+  }
+}
+
 const ORIGINS = ['user', 'orchestrator']
 
 /**
@@ -1339,10 +1355,14 @@ async function clearSession(session) {
  * Démarre un tour à partir d'un corps de requête (route POST /sessions/:id/turn et
  * orchestrateur). Renvoie { type: 'info', markdown } pour une commande d'information,
  * sinon { type, turnId, userMessageId, assistantMessageId }. Lève une HttpError.
+ * `interrupt: true` (« Envoyer maintenant ») : coupe le tour en cours au lieu d'être refusé
+ * en 409. La saisie est entièrement validée avant : un message refusé ne coupe rien.
  */
 async function startTurnFrom(sessionId, body) {
-  const session = requireSession(sessionId)
+  let session = requireSession(sessionId)
   body = body || {}
+  if (body.interrupt != null && typeof body.interrupt !== 'boolean') throw new HttpError(400, 'interrupt doit être un booléen.')
+  const cut = body.interrupt === true
   const origin = body.origin ?? 'user'
   if (!ORIGINS.includes(origin)) throw new HttpError(400, 'Origine du message inconnue (user ou orchestrator).')
   if (body.author != null && (typeof body.author !== 'string' || body.author.length > 60)) throw new HttpError(400, 'Auteur invalide (60 caractères au plus).')
@@ -1358,7 +1378,7 @@ async function startTurnFrom(sessionId, body) {
     if (dao.getMessage(session.id, id)) throw new HttpError(409, 'Identifiant de message déjà utilisé.')
   }
   // Commandes d'information (/help, /status…) permises pendant un tour ; le reste non.
-  if (runtime.isBusy(session.id) && !text.trimStart().startsWith('/')) throw busyError()
+  if (!cut && runtime.isBusy(session.id) && !text.trimStart().startsWith('/')) throw busyError()
 
   const appSettings = settings.loadSettings()
   const claude = isClaudeCode(session)
@@ -1408,8 +1428,7 @@ async function startTurnFrom(sessionId, body) {
     throw new HttpError(400, 'Cette commande est gérée par l’interface.', { action: resolved.action, args: resolved.args ?? null })
   }
   if (resolved.type === 'error') throw new HttpError(400, String(resolved.message || 'Commande invalide.'))
-  if (runtime.isBusy(session.id)) throw busyError()
-  if (resolved.type === 'clear') return clearSession(session)
+  if (!cut && runtime.isBusy(session.id)) throw busyError()
   // Mentions « @ » (sessions, conversations, dossiers, fichiers hors projet, applications,
   // fenêtres) : contexte ajouté au texte envoyé au modèle ; la transcription montre le texte tapé.
   if (resolved.type === 'prompt' && Array.isArray(body.mentions) && body.mentions.length) {
@@ -1422,6 +1441,14 @@ async function startTurnFrom(sessionId, body) {
       if (images.length < MAX_IMAGES) images.push({ name: img.name, type: img.type, dataUrl: img.dataUrl, ...(img.path ? { path: img.path } : {}) })
     }
   }
+  if (resolved.type === 'bash' && (typeof resolved.command !== 'string' || !resolved.command.trim())) throw new HttpError(400, 'Commande vide : écrivez « ! » suivi de la commande à exécuter.')
+  if (cut) {
+    if (!claude && (resolved.type === 'prompt' || resolved.type === 'compact')) requireProvider(target)
+    await cutTurn(session.id)
+    // Relue : le tour coupé a pu changer son dossier courant ou son titre.
+    session = requireSession(session.id)
+  }
+  if (resolved.type === 'clear') return clearSession(session)
 
   let run
   switch (resolved.type) {
@@ -1431,7 +1458,6 @@ async function startTurnFrom(sessionId, body) {
         : startPromptTurn({ session, resolved, images, ids, appSettings, target })
       break
     case 'bash':
-      if (typeof resolved.command !== 'string' || !resolved.command.trim()) throw new HttpError(400, 'Commande vide : écrivez « ! » suivi de la commande à exécuter.')
       run = startBashTurn({ session, command: resolved.command.trim(), ids, appSettings })
       break
     case 'memory':
@@ -1452,7 +1478,7 @@ async function startTurnFrom(sessionId, body) {
   }
 }
 
-// POST /sessions/:id/turn { text, images?, userMessageId?, assistantMessageId?, origin?, author? }
+// POST /sessions/:id/turn { text, images?, mentions?, userMessageId?, assistantMessageId?, interrupt?, origin?, author? }
 router.post('/sessions/:id/turn', ah(async (req, res) => {
   const result = await startTurnFrom(req.params.id, req.body)
   if (result.type === 'info' || result.type === 'cleared') return res.json(result)
@@ -1570,80 +1596,6 @@ router.post('/sessions/:id/btw', ah(async (req, res) => {
     res.end()
   }
 }))
-
-/**
- * Message poussé dans le tour en cours (« Envoyer maintenant » : le message en file ne
- * laisse pas le tour finir). Le serveur ne tient qu'un tour par session : le message est
- * remis au modèle avant son prochain appel, prend sa place dans la transcription, et la
- * suite du tour s'écrit dans un nouveau message assistant. Un tour qui s'achève avant de
- * l'avoir livré le renvoie comme une demande ordinaire (voir l'abonné de fin de tour).
- * 409 avec `data.idle` : aucun tour n'accepte de message, l'appelant envoie normalement.
- */
-async function pushMessageInto(sessionId, body) {
-  const session = requireSession(sessionId)
-  body = body || {}
-  const text = typeof body.text === 'string' ? body.text : ''
-  if (body.text != null && typeof body.text !== 'string') throw new HttpError(400, 'text doit être une chaîne.')
-  if (text.length > MAX_TEXT) throw new HttpError(400, 'Message trop long.')
-  const images = normalizeImages(body.images)
-  if (!text.trim() && !images.length) throw new HttpError(400, 'Message vide.')
-  // Commandes, « ! » et « # » ouvrent leur propre tour : elles attendent la fin de celui-ci.
-  if (/^[/!#]/.test(text.trimStart())) throw new HttpError(400, 'Une commande ne peut pas être poussée dans un tour en cours : elle part à la fin du tour.')
-  const run = runtime.getRun(session.id)
-  if (!run) throw new HttpError(409, 'Aucun tour en cours : envoyez le message normalement.', { idle: true })
-  if (!run.takesMessages) throw new HttpError(409, 'Ce tour n’accepte pas de message : il part à la fin du tour.', { idle: false })
-  // Mentions « @ » : même traitement que pour un tour (contexte ajouté au texte du modèle,
-  // la transcription montre le texte tapé).
-  let content = text
-  if (Array.isArray(body.mentions) && body.mentions.length) {
-    const m = await require('../utils/mentions').expand(body.mentions, { mode: 'code', root: session.root })
-    if (m.text) content = `${text}\n\n${m.text}`
-    for (const img of m.images) {
-      if (images.length < MAX_IMAGES) images.push({ name: img.name, type: img.type, dataUrl: img.dataUrl, ...(img.path ? { path: img.path } : {}) })
-    }
-  }
-  // L'appelant peut choisir l'identifiant du message : son interface montre la demande
-  // tout de suite et la bulle diffusée prend sa place (même identifiant).
-  let id = body.userMessageId
-  if (id != null && (typeof id !== 'string' || !ID_RE.test(id))) throw new HttpError(400, 'userMessageId invalide.')
-  id = id || crypto.randomUUID()
-  if (run.hasMessage(id) || mods.sessions().getMessage(session.id, id)) throw new HttpError(409, 'Identifiant de message déjà utilisé.')
-  saveImageFiles(session.id, images)
-  const accepted = run.acceptMessage({ id, text: content, display: content === text ? null : text, attachments: images, mentions: Array.isArray(body.mentions) ? body.mentions : [] })
-  if (!accepted) throw new HttpError(409, 'Le tour s’est terminé : envoyez le message normalement.', { idle: true })
-  return { ok: true, userMessageId: id, turnId: run.id }
-}
-
-// POST /sessions/:id/push { text, images?, mentions?, userMessageId? }
-router.post('/sessions/:id/push', ah(async (req, res) => {
-  res.status(202).json(await pushMessageInto(req.params.id, req.body))
-}))
-
-/**
- * Message poussé qu'un tour n'a pas eu le temps de livrer (il s'achevait) : envoyé comme
- * une demande ordinaire dès que la session est libre. Tour interrompu : rien n'est relancé
- * (l'utilisateur a coupé le tour), le message est rappelé en notice pour ne pas le perdre.
- */
-runtime.onIdle((sessionId, status, pushed) => {
-  if (!Array.isArray(pushed) || !pushed.length) return
-  const shown = (m) => String(m?.display || m?.text || '')
-  if (status === 'interrupted') {
-    for (const m of pushed) {
-      const text = shown(m).trim()
-      if (text) runtime.emit(sessionId, { type: 'notice', level: 'warn', text: `Message non envoyé (tour interrompu) : ${text}` })
-    }
-    return
-  }
-  const body = {
-    text: pushed.map(shown).filter((t) => t.trim()).join('\n\n'),
-    images: pushed.flatMap((m) => (Array.isArray(m?.attachments) ? m.attachments : [])).slice(0, MAX_IMAGES),
-    mentions: pushed.flatMap((m) => (Array.isArray(m?.mentions) ? m.mentions : [])),
-  }
-  if (!body.text.trim() && !body.images.length) return
-  Promise.resolve()
-    .then(() => startTurnFrom(sessionId, body))
-    .catch((err) => runtime.emit(sessionId, { type: 'notice', level: 'warn', text: `Message poussé non envoyé : ${errorMessage(err)}` }))
-})
 
 // ---------------------------------------------------------------------------
 // Claude Code (moteur « abonnement ») : état et connexion. HectorLLM ne lit aucun

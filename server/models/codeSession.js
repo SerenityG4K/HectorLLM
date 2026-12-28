@@ -979,5 +979,4 @@ module.exports = {
   repairToolHistory,
   userMessage,
   attachmentNote,
-  joinContent,
 }

@@ -405,39 +405,15 @@ pub struct TurnRequest {
     pub mentions: Vec<Value>,
     pub user_message_id: String,
     pub assistant_message_id: String,
+    /// « Envoyer maintenant » : coupe le tour en cours au lieu d'être refusé (409).
+    pub interrupt: bool,
 }
 
 impl TurnRequest {
     pub fn to_json(&self) -> Value {
         let mut v = json!({"text": self.text, "userMessageId": self.user_message_id, "assistantMessageId": self.assistant_message_id});
-        if !self.images.is_empty() {
-            v["images"] = Value::Array(self.images.iter().map(Attachment::to_json).collect());
-        }
-        if !self.mentions.is_empty() {
-            v["mentions"] = Value::Array(self.mentions.clone());
-        }
-        v
-    }
-}
-
-/// Corps de `POST /sessions/:id/push` (saisie poussée dans le tour en cours).
-#[derive(Clone, Debug, PartialEq, Default)]
-pub struct PushRequest {
-    pub text: String,
-    /// Images (data URL et fichier d'origine).
-    pub images: Vec<Attachment>,
-    /// Mentions « @ » (`hector_core::mentions::Prepared::mentions`).
-    pub mentions: Vec<Value>,
-    /// Identifiant du message de l'utilisateur : la bulle diffusée prend la place du
-    /// message affiché tout de suite par l'interface.
-    pub user_message_id: String,
-}
-
-impl PushRequest {
-    pub fn to_json(&self) -> Value {
-        let mut v = json!({"text": self.text});
-        if !self.user_message_id.is_empty() {
-            v["userMessageId"] = json!(self.user_message_id);
+        if self.interrupt {
+            v["interrupt"] = json!(true);
         }
         if !self.images.is_empty() {
             v["images"] = Value::Array(self.images.iter().map(Attachment::to_json).collect());
@@ -512,7 +488,8 @@ impl CodeApi {
         self.api.delete(&format!("{BASE}/sessions/{}{}", enc(id), if force { "?force=1" } else { "" })).map(|_| ())
     }
 
-    /// Envoie une saisie (demande, « / », « ! », « # »). 409 : un tour est en cours ;
+    /// Envoie une saisie (demande, « / », « ! », « # »). 409 : un tour est en cours (jamais
+    /// avec `interrupt`, qui le coupe d'abord : la réponse attend alors sa fin) ;
     /// 400 avec `data.action` : commande gérée par l'interface.
     pub fn send_turn(&self, id: &str, req: &TurnRequest) -> ApiResult<TurnAccepted> {
         let v = self.post(&format!("/sessions/{}/turn", enc(id)), &req.to_json())?;
@@ -525,14 +502,6 @@ impl CodeApi {
             assistant_message_id: str_nonempty(m, "assistantMessageId"),
             markdown: str_any(m, "markdown"),
         })
-    }
-
-    /// Pousse une saisie dans le tour en cours (« Envoyer maintenant ») : le modèle la
-    /// reçoit avant son prochain appel. 409 avec `data.idle` : plus de tour qui l'accepte,
-    /// l'appelant envoie normalement ; 400 : commande (« / », « ! », « # ») ou saisie vide.
-    pub fn push_message(&self, id: &str, req: &PushRequest) -> ApiResult<String> {
-        let v = self.post(&format!("/sessions/{}/push", enc(id)), &req.to_json())?;
-        Ok(v.as_object().and_then(|m| str_nonempty(m, "userMessageId")).unwrap_or_default())
     }
 
     /// Répond à une demande (404 : déjà résolue ou expirée).
@@ -747,6 +716,7 @@ mod tests {
         let r = TurnRequest { text: "x".into(), user_message_id: "u".into(), assistant_message_id: "a".into(), ..Default::default() };
         assert!(r.to_json().get("images").is_none());
         assert!(r.to_json().get("mentions").is_none());
+        assert!(r.to_json().get("interrupt").is_none(), "un envoi ordinaire ne coupe rien");
         let with = TurnRequest { mentions: vec![json!({"kind": "session", "value": "s1", "label": "S"})], ..r };
         assert_eq!(with.to_json()["mentions"], json!([{"kind": "session", "value": "s1", "label": "S"}]));
     }
@@ -762,8 +732,6 @@ mod tests {
                 {"type": "image", "dataUrl": "data:image/jpeg;base64,BB"},
             ])
         );
-        let p = PushRequest { text: "x".into(), images: r.images.clone(), ..Default::default() };
-        assert_eq!(p.to_json()["images"], r.to_json()["images"]);
     }
 
     #[test]

@@ -464,7 +464,7 @@ fn replying_to_a_selected_excerpt_quotes_it() {
 }
 
 /// File d'attente : pendant une réponse, un nouveau message prend la file au lieu
-/// d'être refusé, et « Envoyer maintenant » le fait partir sans attendre la fin.
+/// d'être refusé, et « Envoyer maintenant » coupe la réponse pour le faire partir.
 #[test]
 fn a_message_sent_during_a_reply_waits_in_the_queue() {
     let _gpu = gpu();
@@ -478,15 +478,18 @@ fn a_message_sent_during_a_reply_waits_in_the_queue() {
     settle(&mut h, "message en file", |h| has_text(h, "En file :") && label_exists(h, "Et ensuite ?"));
     capture(&mut h, "chat-22-file-attente");
 
-    // « Envoyer maintenant » : il part tout de suite, sans attendre la fin.
+    // « Envoyer maintenant » : la réponse lente s'arrête là, il part tout de suite.
     h.get_by_label("Envoyer maintenant").click();
-    settle(&mut h, "message poussé", |h| !has_text(h, "En file :"));
-    settle(&mut h, "les deux réponses arrivent", |h| {
+    settle(&mut h, "message envoyé", |h| !has_text(h, "En file :"));
+    settle(&mut h, "réponse au second message", |h| {
         conversation(&server, "c-court").arr_of("messages").len() == 6 && label_exists(h, "Envoyer")
     });
     let full = conversation(&server, "c-court");
-    let sent: Vec<String> = full.arr_of("messages").iter().filter(|m| m.str_of("role") == "user").map(|m| m.str_of("content").to_owned()).collect();
-    assert!(sent.contains(&"Et ensuite ?".to_owned()), "message poussé absent du serveur : {sent:?}");
+    let last = &full.arr_of("messages")[2..];
+    assert_eq!(last.iter().map(|m| m.str_of("role")).collect::<Vec<_>>(), ["user", "assistant", "user", "assistant"]);
+    assert_eq!(last[2].str_of("content"), "Et ensuite ?");
+    let (cut, whole) = (last[1].str_of("content").chars().count(), last[3].str_of("content").chars().count());
+    assert!(cut < whole, "réponse coupée ({cut} caractères) plus courte que l'entière ({whole})");
     capture(&mut h, "chat-23-file-vidée");
     assert_no_panic(&h);
 }

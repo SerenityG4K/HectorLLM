@@ -901,13 +901,16 @@ transposed Claude Code tools: `tasks` (background tasks), `worktree`,
 `crons` (scheduled tasks), `push` (desktop notification). The same reducer
 (`applyEvent`) serves the server (persistence) and the client.
 
-**Message pushed into a turn**: a session only holds one turn at a time, but
-`POST …/push` (« Envoyer maintenant » (Send now) on a queued input) slips a request INTO
-the running turn: the engine hands it to the model before its next call, it takes its
-place in the transcript (`user_message` event) and the rest of the turn is written into
-a new assistant message (`message_start`). Commands (`/`, `!`, `#`) are
-refused (400): they open their own turn. A turn that ends before delivering the
-message sends it back as an ordinary request; an interrupted turn recalls it in a notice.
+**Message sent now**: « Envoyer maintenant » (Send now) on a queued input **cuts** the
+running turn (Dec. 28, 2026, at the user's request; until then the message was slipped into
+the turn and waited for the model's next call). It is `POST …/turn` with `interrupt: true`:
+- The input is validated first: a refused message, or an information command, cuts nothing.
+- `cutTurn` then interrupts the turn, like Stop, waits for its end (the open request is closed,
+  the partial reply is saved and the model sees it) and the new turn starts in the same
+  request: no autonomous turn (`wake.js`) can slip in between.
+- Everything can be sent this way: requests, commands (`/`, `!`, `#`), Claude Code sessions.
+- The Chat does the same: `interrupt: true` on `POST /api/chat` cuts the older turns of the
+  conversation (`cutOlderTurns`) and waits for their partial reply to be saved.
 
 **Git panel** (Dec. 27, 2026, at the user's request; contract `docs/contrat-git.md`):
 changes with their diffs, files to tick, commit, push and pull, branches,
@@ -924,7 +927,7 @@ and credentials; HectorLLM stores none of them.
 **Attached files** (Dec. 19, 2026, the user's request: "Hector Code is an agent,
 attaching a file points to its destination"): nothing is copied, the model receives
 the location.
-- Images of `POST …/turn` and `…/push`: `[{ name?, dataUrl, path? }]`.
+- Images of `POST …/turn`: `[{ name?, dataUrl, path? }]`.
   - `path` is the file the image comes from, chosen or dropped into the input box.
     `normalizeImages` only keeps it if it exists on this machine.
   - An image without a file (pasted, capture of a mentioned window, or path
@@ -1091,8 +1094,7 @@ happens to a block (asked of the user, or refused where nobody can be asked), li
 | `GET /commands` | "/" commands (built-in + `.hector/commands`) |
 | `GET/POST /sessions`, `GET/PATCH/DELETE /sessions/:id` | sessions (`engine` at creation; `scratch: true` instead of `root`: session without a folder, which works in `<data>/code-scratch/<id>`, created with it and deleted with it, never in the recent folders, `utils/code/scratch.js`); each session carries its live state: `busy` (a turn is running), `waiting` (`permission`, `question`, `plan` or `null`: a request awaiting the user), for the sidebar badges, and `scratch` (session without a folder, recognized by its path) |
 | `GET /sessions/:id/events` | SSE stream of the turn |
-| `POST /sessions/:id/turn` | message, `!command`, `#note`, `/command` |
-| `POST /sessions/:id/push` | request slipped into the running turn (« Envoyer maintenant » (Send now)) |
+| `POST /sessions/:id/turn` | message, `!command`, `#note`, `/command`; `interrupt: true` cuts the running turn first (« Envoyer maintenant » (Send now)) |
 | `GET/POST/DELETE /sessions/:id/btw` | side questions ("/btw", `utils/code/btw.js`): list of the last 20 exchanges, question as an SSE stream (`start`, `token`, `done` or `error`; heartbeat every 15 s; closing the stream stops it), erasing. The session's model sees its system prompt, its history (running turn included, without the reply being written) and the previous exchanges; no tools; Claude Code's instruction for `/btw`. Nothing enters the conversation; one question at a time per session; `/clear` erases them; not yet for Claude Code sessions |
 | `/api/code/git/:id/…` | the session's Git panel (`endpoints/codeGit.js`): `status`, `diff`, `log`, `commits/:hash`, `branches` for reading; `init`, `stage`, `unstage`, `discard`, `commit`, `identity`, `switch`, `fetch`, `pull`, `push`, `remote`, `abort`, `continue` for writing (response `{ result, status }`); `message` as an SSE stream. Native client only (any request with `Origin` is refused). Contract: `docs/contrat-git.md` |
 | `POST /sessions/:id/respond` | answer to a request (permission, question, plan) |

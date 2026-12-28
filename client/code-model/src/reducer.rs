@@ -536,19 +536,6 @@ impl CodeState {
                 self.last_turn = None;
             }
 
-            EventKind::UserMessage { message } => {
-                // Message poussé pendant le tour : bulle à sa place dans la transcription.
-                // La suite du tour arrive dans un nouveau message assistant (`message_start`).
-                let Some(msg) = message else { return };
-                let Some(id) = str_nonempty(msg, "id") else { return };
-                let mut m = json!({"role": "user", "kind": "prompt", "attachments": []}).as_object().unwrap().clone();
-                m.extend(msg.clone());
-                upsert_message(&mut self.messages, &m, Upsert::Replace);
-                // Demande courante du tour : un résumé automatique se range avant elle.
-                self.turn_user_id = Some(id);
-                self.epoch += 1;
-            }
-
             EventKind::MessageStart { message } => {
                 let Some(msg) = message else { return };
                 let Some(id) = str_nonempty(msg, "id") else { return };

@@ -67,8 +67,7 @@ pub enum Msg {
     ProjectDeleted { id: String, ok: bool },
 }
 
-/// Flux en cours. Une discussion en a un au plus, sauf envoi forcé (« Envoyer
-/// maintenant » sur un message en file), qui en ouvre un second.
+/// Flux en cours (un au plus par discussion).
 struct Live {
     seq: u64,
     conv: String,
@@ -408,7 +407,7 @@ impl ChatStore {
         if self.is_streaming(conv) {
             self.queue.entry(conv.to_owned()).or_default().push(Queued { id: uid(), out });
         } else {
-            self.send_into(conv, out);
+            self.send_into(conv, out, false);
         }
     }
 
@@ -423,16 +422,17 @@ impl ChatStore {
         Some(out)
     }
 
-    /// Envoie tout de suite un message en attente, sans attendre la fin du tour : un second
-    /// flux s'ouvre dans la discussion. Le modèle répondra sans la réponse en cours
-    /// d'écriture, que le serveur n'enregistre qu'à la fin de son tour.
+    /// Envoie tout de suite un message en attente : la réponse en cours est coupée, comme avec
+    /// « Stop », et le modèle voit ce qu'il en avait écrit. Le reste de la file attend la fin
+    /// de la nouvelle réponse.
     pub fn push_queued(&mut self, conv: &str, id: &str) {
         let Some(out) = self.remove_queued(conv, id) else { return };
         if self.conversation(conv).is_some_and(Conversation::is_closed) {
             return;
         }
         self.error = None;
-        self.send_into(conv, out);
+        self.stop_conversation(conv);
+        self.send_into(conv, out, true);
     }
 
     /// Fin du dernier tour d'une discussion : le premier message en attente part.
@@ -449,10 +449,12 @@ impl ChatStore {
         if list.is_empty() {
             self.queue.remove(conv);
         }
-        self.send_into(conv, out);
+        self.send_into(conv, out, false);
     }
 
-    fn send_into(&mut self, conv: &str, out: Outgoing) {
+    /// `interrupt` : le serveur coupe la réponse en cours de la discussion et attend qu'elle
+    /// soit enregistrée avant de prendre ce message.
+    fn send_into(&mut self, conv: &str, out: Outgoing, interrupt: bool) {
         let is_first = self.messages.get(conv).is_none_or(Vec::is_empty);
         let user_id = uid();
         let assistant_id = uid();
@@ -489,6 +491,9 @@ impl ChatStore {
         });
         if !out.mentions.is_empty() {
             body["mentions"] = Value::Array(out.mentions);
+        }
+        if interrupt {
+            body["interrupt"] = json!(true);
         }
         self.stream_into(conv, &assistant_id, body);
     }
@@ -690,7 +695,7 @@ impl ChatStore {
                     self.error = None;
                     // Discussion toute neuve : rien n'y écrit, le message part.
                     if let Some(out) = then {
-                        self.send_into(&id, out);
+                        self.send_into(&id, out, false);
                     }
                 }
                 Err(e) => self.error = Some(e),
@@ -1036,19 +1041,22 @@ mod tests {
     }
 
     #[test]
-    fn pushing_a_queued_message_sends_it_without_waiting() {
+    fn pushing_a_queued_message_cuts_the_reply() {
         let mut s = seeded();
         s.select("a");
         s.send("Premier", Vec::new(), Vec::new(), Some("lm"), Some("m"));
+        s.send("Ensuite", Vec::new(), Vec::new(), Some("lm"), Some("m"));
         s.send("Pressé", Vec::new(), Vec::new(), Some("lm"), Some("m"));
-        let id = s.queued("a")[0].id.clone();
+        let (first, reply) = (s.live[0].cancel.clone(), s.live[0].msg.clone());
+        let id = s.queued("a")[1].id.clone();
         s.push_queued("a", &id);
-        assert!(s.queued("a").is_empty());
-        assert_eq!(s.live.iter().filter(|l| l.conv == "a").count(), 2, "deux flux dans la même discussion");
-        assert_eq!(s.messages["a"].len(), 4);
-        assert_eq!(s.messages["a"][2].content, "Pressé");
+        assert!(first.is_cancelled(), "la réponse en cours est coupée");
+        assert_eq!(s.live.iter().filter(|l| l.conv == "a").count(), 1, "un seul flux par discussion");
+        assert_ne!(s.live[0].msg, reply);
+        assert_eq!(s.queued("a").iter().map(|q| q.out.text.as_str()).collect::<Vec<_>>(), ["Ensuite"], "le reste de la file attend");
+        let shown: Vec<_> = s.messages["a"].iter().map(|m| (m.content.as_str(), m.pending)).collect();
+        assert_eq!(shown, [("Premier", false), ("", false), ("Pressé", false), ("", true)]);
         s.stop();
-        assert!(!s.any_streaming(), "« Stop » coupe les deux flux de la discussion");
     }
 
     #[test]

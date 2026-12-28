@@ -333,6 +333,8 @@ enum Fallback {
 enum PostOrigin {
     Send(Ticket),
     Flush,
+    /// « Envoyer maintenant » : coupe le tour en cours ; `at` : place de la saisie dans la file.
+    Push { at: usize },
 }
 
 enum PrefOp {
@@ -350,7 +352,6 @@ enum Msg {
     Stream { generation: u64, msg: StreamMsg },
     Reload { req: u64, id: String, epoch: u64, result: Result<SessionSnapshot, ApiError> },
     Posted { sid: String, origin: PostOrigin, user_message_id: String, plain: bool, text: String, images: Vec<Attachment>, mentions: Vec<Value>, result: Result<TurnAccepted, ApiError> },
-    Pushed { sid: String, at: usize, item: QueuedPrompt, user_message_id: String, result: Result<String, ApiError> },
     Responded { ticket: Ticket, request_id: String, result: Result<(), ApiError> },
     Interrupted(Result<bool, ApiError>),
     ModeSet { ticket: Ticket, sid: String, mode: PermissionMode, prev: PermissionMode, result: Result<Option<SessionInfo>, ApiError> },
@@ -402,6 +403,9 @@ pub struct CodeStore {
     draft: Option<Draft>,
     draft_nonce: u64,
     sending: usize,
+    /// Messages (identifiants) envoyés à la place du tour en cours, dont le tour n'a pas
+    /// encore commencé : la fin de celui qu'ils coupent laisse la file en place.
+    cutting: Vec<String>,
     connection: Connection,
     outcomes: Vec<Outcome>,
 
@@ -492,6 +496,7 @@ impl CodeStore {
             draft: None,
             draft_nonce: 0,
             sending: 0,
+            cutting: Vec::new(),
             connection: Connection::Closed,
             outcomes: Vec::new(),
             generation: 0,
@@ -918,10 +923,14 @@ impl CodeStore {
         for ev in events {
             let Some(sid) = ev.session_id.clone() else { continue };
             match &ev.kind {
-                EventKind::TurnStart { .. } => self.patch_listed(&sid, |s| {
-                    s.busy = true;
-                    s.updated_at = now_ms();
-                }),
+                EventKind::TurnStart { user_message, .. } => {
+                    let id = user_message.as_ref().and_then(|u| u.get("id")).and_then(Value::as_str);
+                    self.cutting.retain(|c| Some(c.as_str()) != id);
+                    self.patch_listed(&sid, |s| {
+                        s.busy = true;
+                        s.updated_at = now_ms();
+                    });
+                }
                 EventKind::Title(Some(t)) => {
                     let t = t.clone();
                     self.patch_listed(&sid, |s| s.title = t);
@@ -933,6 +942,7 @@ impl CodeStore {
                 }
                 EventKind::Idle => {
                     self.patch_listed(&sid, |s| s.busy = false);
+                    self.cutting.clear();
                     // Fin de tour manquée (coupure) : la file revient dans la zone de saisie.
                     if running_before {
                         self.restore_queue_to_draft();
@@ -944,7 +954,11 @@ impl CodeStore {
                         s.updated_at = now_ms();
                     });
                     // La file part si le tour s'est bien terminé, sinon elle revient dans la
-                    // zone de saisie (interruption, erreur).
+                    // zone de saisie (interruption, erreur). Coupé par « Envoyer maintenant » :
+                    // le reste de la file attend la fin du tour de ce message.
+                    if !self.cutting.is_empty() {
+                        continue;
+                    }
                     if status.as_deref() == Some("completed") {
                         self.flush_queue(&sid);
                     } else {
@@ -1047,7 +1061,6 @@ impl CodeStore {
                 };
                 self.outcomes.push(Outcome::Responded { ticket, request_id, ok });
             }
-            Msg::Pushed { sid, at, item, user_message_id, result } => self.pushed(sid, at, item, user_message_id, result),
             Msg::Interrupted(r) => {
                 if let Err(e) = r {
                     self.error = Some(err_text(&e));
@@ -1369,6 +1382,7 @@ impl CodeStore {
             return;
         }
         self.active_id = id;
+        self.cutting.clear();
         if self.booted {
             self.open_active();
             self.load_commands();
@@ -1501,53 +1515,30 @@ impl CodeStore {
         self.queue.retain(|q| q.id != item_id);
     }
 
-    /// Envoie tout de suite une saisie en file (« Envoyer maintenant ») : le modèle la
-    /// reçoit dans le tour en cours, avant son prochain appel, au lieu d'attendre sa fin
-    /// (le serveur ne tient qu'un tour par session). Si aucun tour ne l'accepte plus, elle
-    /// part comme une demande ordinaire. Le message arrive par le flux d'événements ; un
-    /// échec la remet à sa place dans la file.
+    /// Envoie tout de suite une saisie en file (« Envoyer maintenant ») : le serveur coupe le
+    /// tour en cours, comme « Stop », et ouvre celui de ce message dans la même requête. Le
+    /// reste de la file part à la fin de ce nouveau tour. Un échec remet la saisie à sa place.
     pub fn push_queued(&mut self, item_id: &str) {
         let Some(sid) = self.active_id.clone() else { return };
         let Some(at) = self.queue.iter().position(|q| q.id == item_id) else { return };
         let item = self.queue.remove(at);
         self.error = None;
-        // Demande affichée tout de suite : la bulle diffusée par le serveur, de même
-        // identifiant, prendra sa place (le modèle ne la reçoit qu'à son prochain appel).
-        let user_message_id = uid();
-        self.state.reduce(Action::LocalUser(Box::new(Message {
-            id: user_message_id.clone(),
-            role: Role::User,
-            kind: MessageKind::Prompt,
-            content: item.text.clone(),
-            attachments: image_attachments(&item.images),
-            created_at: Some(now_ms()),
-            ..Default::default()
-        })));
-        let req = PushRequest { text: item.text.clone(), images: item.images.clone(), mentions: item.mentions.clone(), user_message_id: user_message_id.clone() };
-        self.spawn(move |api| Msg::Pushed { result: api.push_message(&sid, &req), sid, at, item, user_message_id });
+        self.post_turn(sid, item.text, item.images, item.mentions, PostOrigin::Push { at });
     }
 
-    /// Réponse de `POST /push`. Pris : le serveur diffuse le message (rien à faire ici).
-    /// Plus de tour : la saisie part comme une demande ordinaire. Sinon elle revient en file.
-    fn pushed(&mut self, sid: String, at: usize, item: QueuedPrompt, user_message_id: String, result: Result<String, ApiError>) {
-        let Err(e) = result else { return };
-        self.state.reduce(Action::LocalRemove(user_message_id));
-        if self.active_id.as_deref() != Some(&sid) {
+    /// Saisie qui n'a pas pu partir tout de suite : de retour à sa place dans la file, ou
+    /// dans la zone de saisie si aucun tour ne tourne plus (rien ne viderait la file).
+    fn put_back(&mut self, sid: &str, at: usize, item: QueuedPrompt, e: &ApiError) {
+        if self.active_id.as_deref() != Some(sid) {
             // Session changée entre-temps : sa file est déjà revenue dans la zone de saisie.
-            self.error = Some(format!("Message non envoyé ({}) : la session a changé.", err_text(&e)));
+            self.error = Some(format!("Message non envoyé ({}) : la session a changé.", err_text(e)));
             return;
         }
-        // 409 avec `idle` : le tour s'est terminé entre-temps.
-        let idle = e.status == 409 && crate::json::truthy(e.data.as_ref().and_then(|d| d.get("idle")));
-        let busy = self.state.running || self.sending > 0;
-        if idle && !busy {
-            self.post_turn(sid, item.text, item.images, item.mentions, PostOrigin::Flush);
-            return;
-        }
-        if !idle {
-            self.error = Some(err_text(&e));
-        }
+        self.error = Some(err_text(e));
         self.queue.insert(at.min(self.queue.len()), item);
+        if !self.state.running && self.sending == 0 {
+            self.restore_queue_to_draft();
+        }
     }
 
     /// Mémorise une saisie dans l'historique de la session active.
@@ -1604,7 +1595,11 @@ impl CodeStore {
             })));
         }
         self.sending += 1;
-        let req = TurnRequest { text: text.clone(), images: images.clone(), mentions: mentions.clone(), user_message_id: user_message_id.clone(), assistant_message_id };
+        let interrupt = matches!(origin, PostOrigin::Push { .. });
+        if interrupt {
+            self.cutting.push(user_message_id.clone());
+        }
+        let req = TurnRequest { text: text.clone(), images: images.clone(), mentions: mentions.clone(), user_message_id: user_message_id.clone(), assistant_message_id, interrupt };
         self.spawn(move |api| Msg::Posted { result: api.send_turn(&sid, &req), sid, origin, user_message_id, plain, text, images, mentions });
     }
 
@@ -1612,6 +1607,10 @@ impl CodeStore {
     fn posted(&mut self, sid: String, origin: PostOrigin, user_message_id: String, plain: bool, input: (String, Vec<Attachment>, Vec<Value>), result: Result<TurnAccepted, ApiError>) {
         let (text, images, mentions) = input;
         self.sending = self.sending.saturating_sub(1);
+        // Rien n'a commencé (échec, ou commande sans tour : /clear, /status…).
+        if !matches!(&result, Ok(r) if r.turn_id.is_some()) {
+            self.cutting.retain(|c| *c != user_message_id);
+        }
         let res = match result {
             Ok(r) => {
                 let active = self.active_id.as_deref() == Some(&sid);
@@ -1636,7 +1635,10 @@ impl CodeStore {
                     self.state.reduce(Action::LocalRemove(user_message_id));
                 }
                 let action = e.data.as_ref().and_then(|d| d.get("action")).filter(|a| crate::json::truthy(Some(a)));
-                if e.status == 409 {
+                if let PostOrigin::Push { at } = origin {
+                    self.put_back(&sid, at, QueuedPrompt { id: uid(), text, images, mentions }, &e);
+                    SendResult::Failed(err_text(&e))
+                } else if e.status == 409 {
                     // Un tour a démarré entre-temps (autre client) : mis en file, envoyé à sa fin.
                     self.enqueue(text, images, mentions);
                     SendResult::Queued
@@ -1660,6 +1662,11 @@ impl CodeStore {
             }
             PostOrigin::Flush => {
                 if follow {
+                    self.flush_queue(&sid);
+                }
+            }
+            PostOrigin::Push { .. } => {
+                if follow && !self.state.running {
                     self.flush_queue(&sid);
                 }
             }
@@ -2273,6 +2280,73 @@ mod tests {
             m(MessageKind::Scheduled, "Vérifie la CI", Some("Tâche planifiée")),
         ];
         assert_eq!(history_from_messages(&auto), ["Lance le build"]);
+    }
+
+    /// « Envoyer maintenant » : la fin du tour coupé laisse le reste de la file en place ; un
+    /// envoi refusé remet la saisie à sa place.
+    #[test]
+    fn sending_now_cuts_the_turn_and_keeps_the_rest_of_the_queue() {
+        let mut prefs = Prefs::in_memory();
+        prefs.set(ACTIVE_KEY, "s");
+        // Port fermé : les réponses du serveur sont données à la main.
+        let mut store = CodeStore::new(Api::local(9), &egui::Context::default(), &prefs);
+        let mut seq = 0;
+        let mut event = |store: &mut CodeStore, mut v: Value| {
+            seq += 1;
+            v["sessionId"] = json!("s");
+            v["seq"] = json!(seq);
+            store.flush_events(&mut vec![CodeEvent::from_value(&v).unwrap()]);
+        };
+        let start = |turn: &str, user: &str| json!({"type": "turn_start", "turnId": turn, "userMessage": {"id": user, "role": "user", "content": "x"}});
+        let accepted = |turn: &str| Ok(TurnAccepted { turn_id: Some(turn.into()), ..Default::default() });
+        let texts = |store: &CodeStore| store.queue().iter().map(|q| q.text.clone()).collect::<Vec<_>>();
+        let input = |text: &str| (text.to_owned(), Vec::new(), Vec::new());
+
+        event(&mut store, start("t1", "u1"));
+        for t in ["un", "!deux", "trois"] {
+            store.send(t, Vec::new());
+        }
+        assert_eq!(texts(&store), ["un", "!deux", "trois"]);
+
+        // Coupé : « un » et « trois » restent en file, que la réponse du serveur arrive
+        // avant ou après la fin du tour coupé.
+        let id = store.queue()[1].id.clone();
+        store.push_queued(&id);
+        assert_eq!(texts(&store), ["un", "trois"]);
+        let user = store.cutting[0].clone();
+        store.posted("s".into(), PostOrigin::Push { at: 1 }, user.clone(), false, input("!deux"), accepted("t2"));
+        event(&mut store, json!({"type": "turn_end", "status": "interrupted"}));
+        assert_eq!(texts(&store), ["un", "trois"], "la file attend la fin du nouveau tour");
+        event(&mut store, start("t2", &user));
+        assert!(store.cutting.is_empty());
+
+        // Refusé pendant le tour : retour à la même place, l'erreur s'affiche.
+        let id = store.queue()[1].id.clone();
+        store.push_queued(&id);
+        let user = store.cutting[0].clone();
+        let refused = || ApiError { status: 409, message: "Le tour ne s’est pas arrêté.".into(), data: None };
+        store.posted("s".into(), PostOrigin::Push { at: 1 }, user.clone(), true, input("trois"), Err(refused()));
+        assert_eq!(texts(&store), ["un", "trois"]);
+        assert!(store.error().is_some() && store.cutting.is_empty());
+        assert!(!store.state.messages.iter().any(|m| m.id == user), "la bulle affichée d'avance est retirée");
+
+        // Fin normale de ce tour : la file part, en un seul message.
+        event(&mut store, json!({"type": "turn_end", "status": "completed"}));
+        assert!(store.queue().is_empty() && store.cutting.is_empty());
+
+        // Refusé alors que plus rien ne tourne : tout revient dans la zone de saisie.
+        store.sending = 0;
+        event(&mut store, start("t3", "u3"));
+        store.send("quatre", Vec::new());
+        store.send("cinq", Vec::new());
+        let id = store.queue()[0].id.clone();
+        store.push_queued(&id);
+        let user = store.cutting[0].clone();
+        event(&mut store, json!({"type": "turn_end", "status": "interrupted"}));
+        assert_eq!(texts(&store), ["cinq"]);
+        store.posted("s".into(), PostOrigin::Push { at: 0 }, user, true, input("quatre"), Err(refused()));
+        assert!(store.queue().is_empty());
+        assert_eq!(store.draft.as_ref().map(|d| d.text.as_str()), Some("quatre\n\ncinq"));
     }
 
     /// Serveur injoignable : la session mémorisée est gardée (le chargement réessaiera),

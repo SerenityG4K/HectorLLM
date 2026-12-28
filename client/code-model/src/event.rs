@@ -61,9 +61,6 @@ pub enum EventKind {
     Cwd(Option<String>),
     Title(Option<String>),
     Usage { prompt_tokens: Option<i64>, completion_tokens: Option<i64>, total_tokens: Option<i64>, context_length: Option<i64> },
-    /// Message poussé par l'utilisateur pendant le tour (« Envoyer maintenant ») : sa bulle
-    /// prend place dans la transcription, la suite du tour s'écrit dans un nouveau message.
-    UserMessage { message: Option<JsonMap> },
     /// Résumé du contexte (`auto` : compaction automatique avant le tour).
     Compact { message: Option<JsonMap>, auto: bool },
     Notice { text: String, level: Option<String>, markdown: bool },
@@ -100,7 +97,6 @@ impl CodeEvent {
                 assistant_message_id: str_nonempty(m, "assistantMessageId"),
             },
             "message_start" => EventKind::MessageStart { message: msg("message") },
-            "user_message" => EventKind::UserMessage { message: msg("message") },
             "token" => EventKind::Token { message_id: str_nonempty(m, "messageId"), text: m.get("text").and_then(Value::as_str).unwrap_or_default().to_owned() },
             "tool_start" => EventKind::ToolStart { message_id: str_nonempty(m, "messageId"), block: msg("block") },
             "tool_progress" => EventKind::ToolProgress {
@@ -170,7 +166,6 @@ impl CodeEvent {
         match &self.kind {
             EventKind::TurnStart { .. } => "turn_start",
             EventKind::MessageStart { .. } => "message_start",
-            EventKind::UserMessage { .. } => "user_message",
             EventKind::Token { .. } => "token",
             EventKind::ToolStart { .. } => "tool_start",
             EventKind::ToolProgress { .. } => "tool_progress",
