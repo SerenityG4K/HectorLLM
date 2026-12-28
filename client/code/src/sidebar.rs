@@ -140,6 +140,17 @@ pub fn status_tip(status: Status, waiting: Option<PendingKind>, agent: &str) -> 
     }
 }
 
+/// Message annonçant une demande d'une session qui n'est pas à l'écran.
+pub fn wait_text(title: &str, kind: PendingKind, agent: &str) -> String {
+    let tip = status_tip(Status::Waiting, Some(kind), agent);
+    let title = title.trim();
+    match title.chars().count() {
+        0 => format!("Hector Code : {tip}."),
+        n if n > 60 => format!("«\u{a0}{}…\u{a0}» : {tip}.", title.chars().take(58).collect::<String>().trim_end()),
+        _ => format!("«\u{a0}{title}\u{a0}» : {tip}."),
+    }
+}
+
 /// Texte de la confirmation de suppression d'un dossier (`scratch` : groupe des sessions
 /// sans dossier, dont les espaces de travail partent avec elles).
 pub fn folder_confirm_text(name: &str, count: usize, busy: usize, scratch: bool) -> String {
@@ -739,6 +750,9 @@ mod tests {
         assert_eq!(group_status(&[&idle], &finished), None);
         assert_eq!(status_tip(Status::Waiting, Some(PendingKind::Plan), "Hector"), "Hector attend la validation de son plan");
         assert_eq!(status_tip(Status::Waiting, Some(PendingKind::Permission), "Hector"), "Hector attend votre autorisation");
+        assert_eq!(wait_text("Installer ComfyUI", PendingKind::Permission, "Hector"), "«\u{a0}Installer ComfyUI\u{a0}» : Hector attend votre autorisation.");
+        assert_eq!(wait_text(" ", PendingKind::Question, "Hector"), "Hector Code : Hector attend votre réponse à sa question.");
+        assert!(wait_text(&"é".repeat(90), PendingKind::Plan, "Hector").starts_with(&format!("«\u{a0}{}…\u{a0}» : ", "é".repeat(58))));
     }
 
     #[test]

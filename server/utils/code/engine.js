@@ -3168,8 +3168,34 @@ class Agent {
     return decision
   }
 
-  /** Verdict du classifieur du mode Auto pour un appel qui demanderait l'accord de l'utilisateur. */
+  /**
+   * Verdict du classifieur du mode Auto pour un appel qui demanderait l'accord de l'utilisateur ;
+   * null si l'utilisateur a changé de mode entre-temps. Le jugement peut durer (modèle local,
+   * jusqu'à deux minutes par modèle) : le nouveau mode s'applique tout de suite, sans l'attendre.
+   */
   async autoReview(p, decision) {
+    const t = this.turn
+    const stop = new AbortController()
+    // Suivi comme une demande affichée (onModeChange, watchPendingMode) : tout autre mode lève
+    // le jugement, l'appel est ensuite redécidé par runCall.
+    const pending = { settled: false, auto: stop, redecide: () => ({ behavior: t.mode === 'acceptEdits' ? 'ask' : 'allow' }) }
+    t.pendingPermissions.add(pending)
+    t.watchPendingMode()
+    const signal = AbortSignal.any([t.signal, stop.signal])
+    try {
+      const verdict = await raceSignal(this.askReviewer(p, decision, signal), signal)
+      return stop.signal.aborted ? null : verdict
+    } catch (err) {
+      if (stop.signal.aborted && !t.signal.aborted) return null
+      throw err
+    } finally {
+      pending.settled = true
+      t.pendingPermissions.delete(pending)
+    }
+  }
+
+  /** Appel du classifieur (autoMode.review) avec le contexte de la session. */
+  async askReviewer(p, decision, signal) {
     const t = this.turn
     // Sous-agent : les demandes de l'utilisateur sont dans la session ; la tâche de l'agent,
     // écrite par l'agent principal, est donnée à part.
@@ -3197,7 +3223,7 @@ class Agent {
       reason: decision.reason || '',
       cwd: this.workdir?.cwd || t.cwd,
       root: this.workdir?.root || t.root,
-      signal: t.signal,
+      signal,
       // Demande d'un orchestrateur : le classifieur bloque ce qui est destructeur, pour que
       // l'utilisateur tranche lui-même.
       fromOrchestrator: !!t.fromOrchestrator,
@@ -3209,13 +3235,20 @@ class Agent {
 
   /** Action bloquée par le mode Auto, sans personne à qui demander : non exécutée, le modèle reçoit la raison. */
   autoBlocked(p, verdict) {
+    this.endReview(p)
     const checked = verdict.verifier?.reason || ''
     const output = autoMode.blockedOutput(p.name, verdict.reason, checked)
     this.endBlock(p, 'denied', output, { error: `Bloqué par le mode Auto : ${verdict.reason}${checked ? ` (vérification d’accord : ${checked})` : ''}` })
     return { output: this.withReminders(p, output) }
   }
 
+  /** Le jugement du mode Auto est fini : la marque du bloc est retirée. */
+  endReview(p) {
+    if (this.turn.blockInfo.get(p.id)?.reviewing) this.turn.updateBlock(p.id, { reviewing: false })
+  }
+
   denied(p, decision, preview, started) {
+    this.endReview(p)
     // `message` (anglais) est destiné au modèle, `reason` (français) à l'interface.
     const why = String(decision.message || decision.reason || '').trim()
     const output = `Permission to use ${p.name} has been denied.${why ? ' ' + why : ''}`
@@ -3266,16 +3299,29 @@ class Agent {
 
     // Filet : le mode a pu changer sans passer par le canal (autre processus…).
     t.refreshMode()
-    const decision = await this.decideCall(p, target, ctx, pre)
+    let decision = await this.decideCall(p, target, ctx, pre)
     if (decision.behavior === 'deny') return this.denied(p, decision, preview, false)
     // Mode Auto (identifiant « acceptEdits », n° 25) : une action qui demanderait l'accord de
     // l'utilisateur est d'abord jugée par le classifieur (autoMode.js).
     let autoAllowed = false
     let autoNote = ''
     if (decision.behavior === 'ask' && !rejection && t.mode === 'acceptEdits') {
-      this.startBlock(p, { status: 'waiting', preview })
+      // `reviewing`, et non « waiting » : rien n'attend l'utilisateur tant que le classifieur
+      // juge. L'interface annonçait « En attente de votre autorisation » sans rien à approuver
+      // (28 déc. 2026). Le client fusionne les champs d'un bloc : remis à faux explicitement.
+      this.startBlock(p, { status: 'running', reviewing: true, preview })
       const verdict = await this.autoReview(p, decision)
-      if (verdict.decision === 'block') {
+      if (!verdict) {
+        // Mode changé pendant le jugement : l'appel suit le nouveau mode (en mode Normal, la
+        // question s'affiche plus bas).
+        decision = await this.decideCall(p, target, ctx, pre)
+        if (decision.behavior === 'deny') return this.denied(p, decision, preview, true)
+        if (decision.behavior === 'allow') {
+          autoAllowed = true
+          ctx.mode = t.mode
+          t.updateBlock(p.id, { status: 'running', reviewing: false, autoApproved: { mode: t.mode, by: 'mode' } })
+        }
+      } else if (verdict.decision === 'block') {
         // Blocage (demande de l'utilisateur du 19 déc. 2026) : l'appel n'est pas coupé, la
         // question passe à l'utilisateur comme en mode Normal, avec la raison du blocage. Sauf
         // quand personne ne peut répondre (agent en arrière-plan, tour d'un orchestrateur) :
@@ -3285,7 +3331,7 @@ class Agent {
       } else if (verdict.decision === 'allow') {
         autoAllowed = true
         // Vérification d'accord : sa raison est gardée sur le bloc (interface, rapport).
-        t.updateBlock(p.id, { status: 'running', autoApproved: { mode: 'acceptEdits', by: 'classifier', reason: verdict.reason, ...(verdict.verifier ? { verifier: verdict.verifier } : {}) } })
+        t.updateBlock(p.id, { status: 'running', reviewing: false, autoApproved: { mode: 'acceptEdits', by: 'classifier', reason: verdict.reason, ...(verdict.verifier ? { verifier: verdict.verifier } : {}) } })
       } else {
         autoNote = verdict.note || ''
         // Tour d'un orchestrateur, classifieur sans verdict (n° 67) ou en désaccord avec sa
@@ -3299,7 +3345,7 @@ class Agent {
       if (rejection) return this.deniedAfterReject(p, rejection, preview)
       // Arrière-plan, classifieur sans verdict (en panne, en pause) : personne à qui demander.
       if (this.background) return this.denied(p, backgroundDeny(autoNote), preview, true)
-      this.startBlock(p, { status: 'waiting', preview, ...(decision.flag ? { flagged: decision.flag } : {}) })
+      this.startBlock(p, { status: 'waiting', reviewing: false, preview, ...(decision.flag ? { flagged: decision.flag } : {}) })
       // Demande réévaluée si le mode change pendant qu'elle est affichée (spec §25).
       const pending = { settled: false, auto: new AbortController(), redecide: () => this.decideCall(p, target, ctx, pre) }
       t.pendingPermissions.add(pending)

@@ -8,6 +8,7 @@
 //   « lis le fichier »        → Read LISEZMOI.md (sans permission)
 //   « écris le fichier »      → Write bonjour.txt (permission demandée en mode Normal)
 //   « lance la commande »     → Bash mkdir dossier-test (permission demandée)
+//   « exécute le script »     → Bash node -e … (jugée par le classifieur en mode Auto)
 //   « planifie les tâches »   → TodoWrite (liste de tâches)
 //   « pose-moi une question » → AskUserQuestion
 //   « délègue la lecture »    → Agent dont la consigne (« Lis le fichier… ») fait jouer au
@@ -15,6 +16,8 @@
 //   « demande l’accès à Paint » → ComputerAccess (carte d'accès)
 //   « pilote Paint »          → ComputerAction screenshot, puis une réponse lente (la petite
 //                               vue de la discussion reste à l'écran ; accès accordé avant)
+//   classifieur du mode Auto  → bloque après une seconde et demie (la question passe à
+//                               l'utilisateur)
 //   question à côté (/btw)    → « Réponse à côté : <question> » (lente avec « lent »)
 //
 // Après le résultat de l'outil (dernier message `tool`), le modèle répond par un texte
@@ -57,6 +60,12 @@ const SCRIPTS = [
     before: 'Je lance la commande.',
     call: { name: 'Bash', args: { command: 'mkdir dossier-test', description: 'Crée un dossier de test' } },
     after: 'Commande terminée.',
+  },
+  {
+    re: /exécute le script/i,
+    before: 'J’exécute le script.',
+    call: { name: 'Bash', args: { command: 'node -e "require(\'fs\').mkdirSync(\'dossier-script\', { recursive: true })"', description: 'Exécute le script' } },
+    after: 'Script exécuté.',
   },
   {
     re: /planifie les tâches/i,
@@ -119,6 +128,11 @@ module.exports = (ctx) => {
     if (side && body.stream) {
       const q = (/<question>\n([\s\S]*?)\n<\/question>\s*$/.exec(lastUserText(body.messages)) || [])[1] || ''
       return stream(res, words(`Réponse à côté : ${q}`).map((w) => ({ content: w })), 'stop', /lent/i.test(q) ? 300 : 8)
+    }
+    // Classifieur du mode Auto : verdict lent, comme avec un modèle local.
+    if (body.stream && /^You review one action/.test(String(body.messages?.[0]?.content || ''))) {
+      setTimeout(() => stream(res, [{ content: '{"decision":"block","reason":"Crée un dossier que la demande ne nomme pas."}' }], 'stop', 8), 1500)
+      return
     }
     // Seulement les tours d'Hector Code (outils fournis, en flux).
     if (!body.stream || !Array.isArray(body.tools) || !body.tools.length) return next()

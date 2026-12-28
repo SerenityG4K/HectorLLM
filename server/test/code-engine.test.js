@@ -600,6 +600,71 @@ test('mode Auto : modifications du projet sans classifieur ; modèle du réglage
   assert.equal(made[0].model, 'juge')
 })
 
+// Un jugement peut durer (modèle local) : l'interface disait « En attente de votre autorisation »
+// pendant ce temps, sans carte à approuver, et changer de mode ne débloquait rien (28 déc. 2026).
+const blockStates = (events) => events.filter((e) => e.type === 'tool_start' || e.type === 'permission_request')
+  .map((e) => (e.type === 'permission_request' ? 'demande' : `${e.block.status}${e.block.reviewing ? ' (jugement)' : ''}`))
+  .filter((x, i, l) => x !== l[i - 1])
+
+test('mode Auto : pendant le jugement, le bloc n’attend pas l’utilisateur ; « waiting » seulement avec la demande', { skip: !hasFiles && 'tools/files.js absent' }, async () => {
+  require('../utils/code/autoMode').reset()
+  for (const [verdict, states] of [
+    ['{"decision":"allow","reason":"Demandé."}', ['running (jugement)', 'running']],
+    ['{"decision":"block","reason":"Hors du projet."}', ['running (jugement)', 'waiting', 'demande', 'running']],
+  ]) {
+    const outside = project()
+    const { result, events } = await run({
+      root: project(), mode: 'acceptEdits',
+      script: [{ calls: [{ name: 'Write', args: { file_path: path.join(outside, 'n.txt'), content: 'x' } }] }, { content: verdict }, { content: 'Fait.' }],
+      interact: { permission: async () => ({ decision: 'allow' }) },
+    })
+    assert.equal(result.status, 'completed', result.error)
+    assert.deepEqual(blockStates(events), states)
+    assert.equal(fs.readFileSync(path.join(outside, 'n.txt'), 'utf8'), 'x')
+  }
+})
+
+for (const [mode, label] of [['bypassPermissions', 'Sans permissions : exécuté'], ['default', 'Normal : question à l’utilisateur'], ['plan', 'Plan : refusé']]) {
+  test(`mode Auto : mode changé pendant un jugement qui traîne → il s’applique tout de suite (${label})`, { skip: !hasFiles && 'tools/files.js absent', timeout: 20000 }, async () => {
+    require('../utils/code/autoMode').reset()
+    const outside = project()
+    const target = path.join(outside, 'n.txt')
+    const sid = `s-auto-switch-${++seq}`
+    const requests = []
+    let cancelled = false
+    const { result, sessionId, assistantMessageId } = await run({
+      root: project(), sessionId: sid, mode: 'acceptEdits',
+      script: [
+        { calls: [{ name: 'Write', args: { file_path: target, content: 'x' } }] },
+        // Classifieur qui ne répond jamais : seule l'annulation le termine.
+        ({ signal }) => new Promise((resolve, reject) => {
+          signal.addEventListener('abort', () => { cancelled = true; reject(signal.reason) }, { once: true })
+          setTimeout(() => {
+            sessions.updateSession(sid, { mode })
+            require('../utils/code/modeBus').emitModeChange(sid, mode, 'user')
+          }, 30)
+        }),
+        { content: 'Fait.' },
+      ],
+      interact: { permission: async (req) => { requests.push(req); return { decision: 'allow' } } },
+    })
+    assert.equal(result.status, 'completed', result.error)
+    assert.equal(cancelled, true, 'jugement abandonné, le modèle est libéré')
+    const saved = sessions.getMessage(sessionId, assistantMessageId).blocks.find((b) => b.type === 'tool')
+    assert.equal(!!saved.reviewing, false)
+    if (mode === 'plan') {
+      assert.equal(saved.status, 'denied')
+      assert.equal(fs.existsSync(target), false)
+      return
+    }
+    assert.equal(saved.status, 'success')
+    assert.equal(fs.readFileSync(target, 'utf8'), 'x')
+    assert.equal(requests.length, mode === 'default' ? 1 : 0)
+    if (mode === 'default') assert.match(requests[0].reason, /^Modification hors des dossiers de travail/)
+    else assert.deepEqual(saved.autoApproved, { mode: 'bypassPermissions', by: 'mode' })
+  })
+}
+
 /** Faux modèle de vérification : rend `replies` dans l'ordre, garde les messages reçus. */
 function verifierModel(replies) {
   const calls = []

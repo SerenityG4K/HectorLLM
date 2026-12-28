@@ -13,7 +13,7 @@
 use egui::text::{LayoutJob, TextFormat, TextWrapping};
 use egui::{CursorIcon, FontId, Rect, Role, Sense, Stroke, Ui, Vec2, WidgetInfo, pos2, vec2};
 use hector_code_model::format::{
-    AutoApproval, auto_approval, first_line, first_string_arg, is_doom_loop, normalize_status, saved_output, strip_error_tags, strip_saved_output_hint, truncate,
+    AutoApproval, auto_approval, first_line, first_string_arg, is_doom_loop, is_reviewing, normalize_status, saved_output, strip_error_tags, strip_saved_output_hint, truncate,
 };
 use hector_code_model::{ToolBlock, ToolStatus};
 use hector_core::icons;
@@ -185,7 +185,14 @@ pub(crate) fn tool_block(ui: &mut Ui, env: &mut Env<'_>, block: &ToolBlock, live
     });
 }
 
+/// Mode Auto : l'appel n'est pas lancé et n'attend pas l'utilisateur, un modèle le juge.
+const REVIEWING: &str = "Le mode Auto vérifie cette action…";
+
 fn body(ui: &mut Ui, env: &mut Env<'_>, r: &Renderer, block: &ToolBlock, st: Status<'_>) {
+    if *st.status == ToolStatus::Running && is_reviewing(block) {
+        result_line(ui, env, Tone::Muted, &[Seg::text(REVIEWING)]);
+        return;
+    }
     if let Some(b) = r.body {
         return b(ui, env, block, st);
     }

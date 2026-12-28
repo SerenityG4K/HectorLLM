@@ -187,7 +187,18 @@ d’accord : …) »). Un blocage et un désaccord n'ont pas de rendu propre : l
 alors une demande de permission ordinaire, comme en mode Normal, dont la raison commence
 par la note du mode Auto (« Le mode Auto a bloqué cette action (« … ») : c’est à vous de
 décider. », ou les deux verdicts). Seul un blocage sans personne à qui demander (arrière-plan,
-tour d'un orchestrateur) finit en bloc refusé « Bloqué par le mode Auto : … ».
+tour d'un orchestrateur) finit en bloc refusé « Bloqué par le mode Auto : … ». Pendant le
+jugement, le bloc est `running` avec `reviewing: true` (`format::is_reviewing`) et affiche « Le
+mode Auto vérifie cette action… » : « En attente de votre autorisation… » (`waiting`) veut dire
+qu'il y a une carte à laquelle répondre, jamais autre chose.
+
+Demandes qui attendent l'utilisateur (autorisation, question, plan) : `CodeStore::take_waits` donne
+une fois chaque demande nouvelle, de la session ouverte (son flux) comme des autres (la liste des
+sessions, relue toutes les 2 à 5 s) ; `CodeMode::announce_waits` fait clignoter la barre des tâches
+si la fenêtre n'a pas le focus, puis affiche un message nommant la session quand on y revient, sauf
+si la carte est à l'écran ou a reçu sa réponse. Le mode Code continue d'être relevé quand il n'est
+pas dessiné : la coquille appelle `CodeMode::background` en mode Chat et, fenêtre réduite, dans
+`App::logic`.
 
 ## Règles
 

@@ -276,8 +276,16 @@ impl Shared {
         self.push_toast(text.into(), true);
     }
 
+    /// Message qui demande quelque chose à l'utilisateur : il reste plus longtemps.
+    pub fn toast_request(&mut self, text: impl Into<String>) {
+        self.push_toast_for(text.into(), false, 10);
+    }
+
     fn push_toast(&mut self, text: String, error: bool) {
-        let secs = if error { 6 } else { 3 };
+        self.push_toast_for(text, error, if error { 6 } else { 3 });
+    }
+
+    fn push_toast_for(&mut self, text: String, error: bool, secs: u64) {
         self.toasts.retain(|t| t.text != text);
         let born = Instant::now();
         self.toasts.push(Toast { text, error, born, until: born + Duration::from_secs(secs) });

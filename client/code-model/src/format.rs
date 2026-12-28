@@ -1221,6 +1221,12 @@ pub fn parse_diagnostics(display: Option<&Value>, output: &str) -> Vec<Diagnosti
 re!(FEEDBACK_TAIL, r"The user provided the following feedback:[\s\S]*$");
 re!(DOOM_LOOP, r"(?i)doom[ _-]?loop|same (?:tool )?call|same arguments|identical (?:tool )?calls?|même appel|appel (?:identique )?répété");
 
+/// Appel en cours de jugement par le mode Auto (`reviewing`, posé par le moteur) : ni lancé, ni
+/// en attente de l'utilisateur.
+pub fn is_reviewing(block: &ToolBlock) -> bool {
+    block.status == ToolStatus::Running && block.extra("reviewing") == Some(&Value::Bool(true))
+}
+
 /// Appel refusé ou arrêté parce que le modèle répétait exactement le même appel
 /// (« doom loop ») : marque du moteur, sinon texte du refus.
 pub fn is_doom_loop(block: &ToolBlock) -> bool {

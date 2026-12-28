@@ -448,6 +448,10 @@ impl HectorApp {
             Mode::Chat => {
                 let chat = self.chat.get_or_insert_with(|| ChatMode::new(shared));
                 chat.ui(ui, shared, self.browser.as_mut());
+                // Les sessions Code continuent pendant qu'on est dans le Chat.
+                if let Some(code) = self.code.as_mut() {
+                    code.background(&ctx, shared);
+                }
             }
             Mode::Code => {
                 let code = self.code.get_or_insert_with(|| CodeMode::new(shared));
@@ -551,6 +555,10 @@ impl eframe::App for HectorApp {
             if computer.pill().is_some() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
             }
+        }
+        // Une demande d'Hector Code fait clignoter la barre des tâches.
+        if let (Some(code), Some(shared)) = (self.code.as_mut(), self.shared.as_mut()) {
+            code.background(ctx, shared);
         }
     }
 

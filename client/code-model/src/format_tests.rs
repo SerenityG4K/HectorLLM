@@ -288,6 +288,13 @@ fn edits_diagnostics_loops() {
     assert_eq!(auto_approval(&b), Some(AutoApproval { mode: Some("acceptEdits".into()), label: Some("Auto"), reason: Some("Lance les tests demandés.".into()), verifier: None }));
     b.extra.insert("autoApproved".into(), json!({"mode": "acceptEdits", "by": "classifier"}));
     assert_eq!(auto_approval(&b).unwrap().reason.as_deref(), Some("action jugée sûre et dans la demande"));
+    // Jugement en cours : seulement tant que l'appel est marqué, et jamais en attente.
+    let mut r = ToolBlock { status: ToolStatus::Running, ..Default::default() };
+    assert!(!is_reviewing(&r));
+    r.extra.insert("reviewing".into(), json!(true));
+    assert!(is_reviewing(&r));
+    r.status = ToolStatus::Waiting;
+    assert!(!is_reviewing(&r));
     // Verdict vérifié par le second modèle (code.autoModeVerifierModel).
     b.extra.insert("autoApproved".into(), json!({"mode": "acceptEdits", "by": "classifier", "reason": "Tests demandés.", "verifier": {"reason": "Lance seulement les tests."}}));
     assert_eq!(auto_approval(&b).unwrap().verifier.as_deref(), Some("Lance seulement les tests."));

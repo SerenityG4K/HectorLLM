@@ -1070,6 +1070,14 @@ Without a verdict (model unreachable, unreadable answer) or after 3 counted bloc
 in the session, the question goes back to the user. The classifier's instruction says what
 happens to a block (asked of the user, or refused where nobody can be asked), like the
 "Permission modes" section of the session's prompt.
+- **While the classifier judges** (Dec. 28, 2026): with a local model this can take a minute or
+  more. The block is `status: 'running', reviewing: true`, never `waiting`: nothing waits for the
+  user yet, and the interface used to announce "En attente de votre autorisation" (waiting for your
+  authorisation) with no card to answer. `reviewing` is set back to `false` explicitly (the client
+  merges block fields). `waiting` comes only with `permission_request`. A mode change during the
+  review applies at once: `autoReview` registers itself in `pendingPermissions`, drops the
+  judgement (the model's call is cancelled) and returns `null`, then `runCall` decides again under
+  the new mode.
 - **Verification of verdicts** (the user's request of Dec. 18, 2026: "check the
   answers with a judge-type model", specialized in decisions): setting
   `code.autoModeVerifierModel` (`null` = no verification, default; `{ providerId, model }`).

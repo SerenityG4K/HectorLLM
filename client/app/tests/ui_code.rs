@@ -421,6 +421,7 @@ fn status_dots_of_background_sessions() {
     click(&mut h, "Autre travail");
     settle(&mut h, "autre session ouverte", |h| !has_text(h, "Hector attend votre réponse ci-dessus"));
     settle(&mut h, "pastille orange en arrière-plan", |h| label_exists(h, "En attente"));
+    assert!(h.state().shared().is_some_and(|s| s.toasts.is_empty()), "demande déjà vue à l'écran : pas annoncée une seconde fois");
     capture(&mut h, "code-20-pastille-attente");
 
     // Réponse donnée hors de l'interface : le tour finit, la pastille devient bleue.
@@ -436,6 +437,46 @@ fn status_dots_of_background_sessions() {
     // Ouvrir la session : son résultat est vu, la pastille s'en va.
     click(&mut h, "Écriture");
     settle(&mut h, "pastille effacée", |h| !label_exists(h, "Terminée") && has_text(h, "bonjour.txt"));
+    assert_no_panic(&h);
+}
+
+fn toasted(h: &Harness<'_, HectorApp>, text: &str) -> bool {
+    h.state().shared().is_some_and(|s| s.toasts.iter().any(|t| t.text.contains(text)))
+}
+
+/// Mode Auto : pendant que le classifieur juge, l'interface dit ce qui se passe au lieu
+/// d'annoncer une autorisation à donner ; s'il bloque, la carte s'affiche. La même demande,
+/// arrivée pendant qu'on est dans le Chat, est annoncée par un message.
+#[test]
+fn auto_mode_review_then_request_reaches_the_user() {
+    let _gpu = gpu();
+    let (server, mut h, root, _cleanup) = open("auto_wait");
+    new_session(&mut h, "Ouvrir un dossier", &root, None);
+    let id = sessions(&server)[0].str_of("id").to_owned();
+    server.api().patch(&format!("/api/code/sessions/{id}"), &serde_json::json!({ "mode": "acceptEdits", "title": "Rangement" })).expect("mode Auto");
+    settle(&mut h, "mode Auto", |h| label_exists(h, "Mode de permission : Auto"));
+
+    send(&mut h, "exécute le script");
+    settle(&mut h, "jugement en cours", |h| has_text(h, "Le mode Auto vérifie cette action…"));
+    assert!(!has_text(&h, "En attente de votre autorisation"), "rien à autoriser pendant le jugement");
+    capture_now(&mut h, "code-22-auto-jugement");
+    settle(&mut h, "carte de permission", |h| has_text(h, "Le mode Auto a bloqué cette action") && label_exists(h, "Oui"));
+    assert!(!has_text(&h, "Le mode Auto vérifie cette action…"));
+    assert!(!toasted(&h, "attend votre autorisation"), "carte à l'écran : pas de message en plus");
+    capture(&mut h, "code-23-auto-demande");
+    click(&mut h, "Oui");
+    settle(&mut h, "tour terminé", |h| !label_exists(h, "Stop") && root.join("dossier-script").is_dir());
+    assert!(!has_text(&h, "Le mode Auto vérifie cette action…"));
+
+    // Même chose, parti dans le Chat pendant le jugement.
+    send(&mut h, "exécute le script");
+    settle(&mut h, "second jugement", |h| has_text(h, "Le mode Auto vérifie cette action…"));
+    h.get_by_label("Chat").click();
+    settle(&mut h, "mode Chat", |h| label_exists(h, "Nouvelle discussion"));
+    settle(&mut h, "demande annoncée", |h| toasted(h, "Rangement\u{a0}» : Hector attend votre autorisation."));
+    capture(&mut h, "code-24-demande-annoncee");
+    h.get_by_label("Code").click();
+    settle(&mut h, "carte retrouvée", |h| label_exists(h, "Oui") && has_text(h, "Hector attend votre réponse ci-dessus"));
     assert_no_panic(&h);
 }
 

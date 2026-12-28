@@ -239,7 +239,12 @@ In both cases:
   (Verdict check): a second model, preferably one specialised in decisions, reviews
   each verdict and gives its own; the action runs without you only if both allow it,
   otherwise it is put to you with their reasons. *Aucune vérification* (No check — the
-  default): the classifier's verdict applies on its own.
+  default): the classifier's verdict applies on its own. While it judges, the call shows
+  *Le mode Auto vérifie cette action…* (Auto mode is checking this action); switching mode
+  meanwhile applies at once.
+- **Requests that wait for you**: when a session asks for permission, asks a question or
+  submits a plan while you are elsewhere (another session, Chat, another window), a message
+  names the session, and the taskbar button flashes if HectorLLM is not in front.
 - **"Always allow" rules** per session or per project, global deny rules
   (Réglages › Hector Code).
 - **Project memory**: `HECTOR.md` (or `CLAUDE.md` for the Claude Code engine);

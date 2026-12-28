@@ -135,7 +135,7 @@ pub use event::{CodeEvent, EventKind};
 pub use git::GitStore;
 pub use reducer::{Action, CodeState, SessionPatch, SessionSnapshot, SnapshotOptions, UI_OUTPUT_MAX, clip_output, merge_transient, rebuild_state};
 pub use store::{
-    ACTIVE_KEY, CLIENT_COMMANDS, CodeStore, Draft, FileSearch, HISTORY_PREFIX, Loadable, Outcome, QueuedPrompt, SendResult, Ticket, fallback_commands, history_from_messages,
+    ACTIVE_KEY, CLIENT_COMMANDS, CodeStore, Draft, FileSearch, HISTORY_PREFIX, Loadable, Outcome, QueuedPrompt, SendResult, Ticket, WaitNote, fallback_commands, history_from_messages,
     is_plain_prompt, normalize_commands, parse_client_command, path_key,
 };
 pub use stream::{Connection, EventSubscription, StreamMsg, SubscribeOptions};

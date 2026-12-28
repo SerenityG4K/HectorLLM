@@ -37,7 +37,7 @@ use egui::{Event, FocusDirection, Frame, Key, Margin, Rect, Ui};
 use hector_browser::Browser;
 use hector_code_model::{
     Attachment, Block, ToolStatus, TurnStatus,
-    CODE_MODES, ClaudeModel, CodeStore, Engine, NewSession, NoticeLevel, Outcome, PendingKind, PermissionMode, RequestResponse, SendResult, SessionInfo, SideQuestions, GitStore, Ticket, claude_code_models,
+    CODE_MODES, ClaudeModel, CodeStore, Engine, NewSession, NoticeLevel, Outcome, PendingKind, PermissionMode, RequestResponse, SendResult, SessionInfo, SideQuestions, GitStore, Ticket, WaitNote, claude_code_models,
     claude_model_label, parse_client_command,
 };
 use hector_code_transcript::{PromptView, TranscriptAction, TranscriptCtx, TranscriptView};
@@ -174,6 +174,8 @@ pub struct CodeMode {
     dock_reserve: f32,
     /// Bord du panneau du terminal survolé ou tiré à l'image précédente.
     terminal_edge: bool,
+    /// Demandes à annoncer dans l'application dès que sa fenêtre a le focus.
+    waits: Vec<WaitNote>,
     /// Questions à côté (« /btw ») : panneau et état par session.
     side: SidePanel,
     btw: SideQuestions,
@@ -235,6 +237,7 @@ impl CodeMode {
             terminal: TerminalPanel::new(shared.api.clone(), &shared.ctx, &shared.prefs),
             dock_reserve: 0.0,
             terminal_edge: false,
+            waits: Vec::new(),
             side: SidePanel::default(),
             btw: SideQuestions::new(shared.api.clone(), &shared.ctx),
             git_panel: GitPanel::default(),
@@ -271,6 +274,7 @@ impl CodeMode {
         self.poll_captures();
         self.mention_search.poll();
         self.pushes(ui.ctx(), shared);
+        self.announce_waits(ui.ctx(), shared, true);
         self.sync_catalog(shared);
         self.sync_reasoning(shared);
         if let Some(d) = self.store.take_draft() {
@@ -865,6 +869,35 @@ impl CodeMode {
 
     fn notify(&mut self, level: NoticeLevel, text: impl Into<String>, markdown: bool) {
         self.store.notify(level, text, markdown);
+    }
+
+    /// Mode Code pas à l'écran (mode Chat, fenêtre réduite) : ses sessions continuent, une
+    /// demande ou une notification doit quand même parvenir à l'utilisateur. Ne dessine rien.
+    pub fn background(&mut self, ctx: &egui::Context, shared: &mut Shared) {
+        self.store.poll(&mut shared.prefs);
+        self.pushes(ctx, shared);
+        self.announce_waits(ctx, shared, false);
+    }
+
+    /// Une demande bloque le travail jusqu'à la réponse. Fenêtre sans focus : la barre des tâches
+    /// clignote tout de suite ; message dans l'application dès qu'on y revient, sauf si la carte
+    /// de la demande est à l'écran (`shown` : mode Code affiché) ou si elle a reçu sa réponse.
+    fn announce_waits(&mut self, ctx: &egui::Context, shared: &mut Shared, shown: bool) {
+        let focused = ctx.input(|i| i.focused);
+        let fresh = self.store.take_waits();
+        if !fresh.is_empty() && !focused {
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
+        }
+        self.waits.extend(fresh);
+        if !focused {
+            return;
+        }
+        for n in std::mem::take(&mut self.waits) {
+            let on_screen = shown && self.store.active_id() == Some(n.session_id.as_str());
+            if !on_screen && self.store.is_waiting(&n.session_id) {
+                shared.toast_request(sidebar::wait_text(&n.title, n.kind, self.store.agent().name));
+            }
+        }
     }
 
     /// Notifications de bureau (outil PushNotification) : message dans l'application et,

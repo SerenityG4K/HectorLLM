@@ -455,7 +455,22 @@ pub struct CodeStore {
     /// Sessions qui ont fini un tour pendant que l'utilisateur était ailleurs (pastille
     /// bleue), jusqu'à ce qu'il les ouvre.
     finished: HashSet<String>,
+    /// Demandes en attente déjà vues, et celles qui restent à signaler ([`CodeStore::take_waits`]).
+    waits: Waits,
+    wait_queue: Vec<WaitNote>,
 }
+
+/// Demande qui attend l'utilisateur dans une session (ouverte ou non).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WaitNote {
+    pub session_id: String,
+    pub title: String,
+    pub kind: PendingKind,
+}
+
+/// Demandes en attente par session : genre, et identifiant quand il est connu (session ouverte ;
+/// la liste des sessions ne donne que le genre).
+type Waits = HashMap<String, (PendingKind, Option<String>)>;
 
 impl Drop for CodeStore {
     fn drop(&mut self) {
@@ -531,6 +546,8 @@ impl CodeStore {
             focused: None,
             sessions_refreshing: false,
             finished: HashSet::new(),
+            waits: Waits::new(),
+            wait_queue: Vec::new(),
         };
         store.spawn(|api| Msg::Info(api.info()));
         store.spawn_sessions(false, true);
@@ -769,6 +786,47 @@ impl CodeStore {
         std::mem::take(&mut self.push_queue)
     }
 
+    /// Demandes apparues depuis le dernier appel, dans toutes les sessions (à signaler une fois).
+    pub fn take_waits(&mut self) -> Vec<WaitNote> {
+        std::mem::take(&mut self.wait_queue)
+    }
+
+    /// Une demande attend-elle encore l'utilisateur dans cette session ?
+    pub fn is_waiting(&self, session_id: &str) -> bool {
+        self.waits.contains_key(session_id)
+    }
+
+    /// Relève les demandes en attente : la session ouverte par son flux, les autres par la liste.
+    fn note_waits(&mut self) {
+        let live = self.active_id.is_some() && self.state.session_id == self.active_id;
+        let pending = self.state.pending.as_ref().filter(|_| live).map(|p| (p.kind, p.request_id.clone()));
+        let active = self.active_id.clone().filter(|_| live);
+        let mut now = Waits::new();
+        for s in &mut self.sessions {
+            if active.as_ref() == Some(&s.id) {
+                // Liste tenue à jour : une demande à laquelle on vient de répondre ne doit pas
+                // ressortir en ouvrant une autre session.
+                s.waiting = pending.as_ref().map(|(k, _)| *k);
+            } else if let Some(kind) = s.waiting {
+                now.insert(s.id.clone(), (kind, None));
+            }
+        }
+        if let (Some(id), Some((kind, request))) = (active, pending) {
+            now.insert(id, (kind, Some(request)));
+        }
+        if now.is_empty() && self.waits.is_empty() {
+            return;
+        }
+        let (waits, fresh) = waits_after(&self.waits, now);
+        self.waits = waits;
+        for id in fresh {
+            let kind = self.waits[&id].0;
+            let live_title = self.state.session.as_ref().filter(|s| s.id == id).map(|s| s.title.clone());
+            let title = live_title.filter(|t| !t.is_empty()).or_else(|| self.sessions.iter().find(|s| s.id == id).map(|s| s.title.clone())).unwrap_or_default();
+            self.wait_queue.push(WaitNote { session_id: id, title, kind });
+        }
+    }
+
     /// Tâche dont [`CodeStore::task_detail`] porte le détail.
     pub fn task_detail_id(&self) -> Option<&str> {
         self.task_detail_id.as_deref()
@@ -822,6 +880,7 @@ impl CodeStore {
         }
         self.apply_prefs(prefs);
         self.after_change();
+        self.note_waits();
         self.background_refresh();
     }
 
@@ -2182,9 +2241,51 @@ fn finished_after(before: &[SessionInfo], after: &[SessionInfo], active: Option<
     out
 }
 
+/// Demandes en attente à présent, et sessions dont la demande est nouvelle. La même demande vue
+/// par la liste puis par le flux (session qu'on ouvre), ou l'inverse, n'est pas nouvelle.
+fn waits_after(before: &Waits, now: Waits) -> (Waits, Vec<String>) {
+    let mut fresh = Vec::new();
+    let mut out = Waits::new();
+    for (id, (kind, request)) in now {
+        let old = before.get(&id).filter(|(k, _)| *k == kind);
+        let same = old.is_some_and(|(_, r)| r.is_none() || request.is_none() || *r == request);
+        if !same {
+            fresh.push(id.clone());
+        }
+        let request = request.or_else(|| old.and_then(|(_, r)| r.clone()));
+        out.insert(id, (kind, request));
+    }
+    fresh.sort();
+    (out, fresh)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_request_is_reported_once_wherever_it_is_seen() {
+        use PendingKind::{Permission, Question};
+        let w = |list: &[(&str, PendingKind, Option<&str>)]| list.iter().map(|(id, k, r)| ((*id).to_owned(), (*k, r.map(str::to_owned)))).collect::<Waits>();
+        // Une autre session demande : signalée une fois, pas à chaque relecture de la liste.
+        let (seen, fresh) = waits_after(&Waits::new(), w(&[("a", Permission, None)]));
+        assert_eq!(fresh, ["a"]);
+        let (seen, fresh) = waits_after(&seen, w(&[("a", Permission, None)]));
+        assert!(fresh.is_empty());
+        // Ouverte : la même demande arrive par le flux, avec son identifiant ; puis refermée.
+        let (seen, fresh) = waits_after(&seen, w(&[("a", Permission, Some("r1"))]));
+        assert!(fresh.is_empty());
+        let (seen, fresh) = waits_after(&seen, w(&[("a", Permission, None)]));
+        assert!(fresh.is_empty());
+        // Demande suivante de la session ouverte ; autre genre ; plus rien, puis une nouvelle.
+        let (seen, fresh) = waits_after(&seen, w(&[("a", Permission, Some("r2"))]));
+        assert_eq!(fresh, ["a"]);
+        let (seen, fresh) = waits_after(&seen, w(&[("a", Question, None), ("b", Permission, None)]));
+        assert_eq!(fresh, ["a", "b"]);
+        let (seen, fresh) = waits_after(&seen, Waits::new());
+        assert!(seen.is_empty() && fresh.is_empty());
+        assert_eq!(waits_after(&seen, w(&[("a", Question, None)])).1, ["a"]);
+    }
 
     #[test]
     fn sessions_that_finish_elsewhere_are_marked_until_opened() {
