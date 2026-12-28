@@ -446,7 +446,7 @@ fn appearance(ui: &mut Ui, shared: &mut Shared) {
         ui,
         &mut snow,
         "Chutes de neige",
-        "De décembre à février, quelques petites averses de neige passent derrière les messages, et la neige se dépose sur la saisie. À la souris, prenez-en une poignée, roulez-la, posez-la ou lancez-la.",
+        "De décembre à février, quelques petites averses de neige passent derrière les messages, et la neige se dépose sur la saisie. Passez la souris dedans pour rouler une boule, puis saisissez-la et lancez-la.",
     ) {
         shared.prefs.set(buddy::snow::PREF_KEY, snow);
         buddy::snow::set_on(&shared.ctx, snow);

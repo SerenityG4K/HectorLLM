@@ -408,15 +408,19 @@ fois par lancement, et après une longue sieste.
   de la créature.
 - Ce qu'un geste y déclenche (gerbe, boule, trace, bonhomme) : `Buddy::cue`, au moment du geste
   fixé dans `pose.rs`. Il faut `PLENTY` de neige pour plonger, creuser ou faire un bonhomme.
-- La souris (`hands`, `ball::hold`) : un clic dans la neige lance une boule sur la créature, un
-  glissement en prend une poignée, qui grossit en roulant dans la couche et part avec l'élan du
-  pointeur ; un mouvement vif sans bouton balaie ; un clic sur un bonhomme le fait tomber. La
-  poignée en main suit le pointeur brut (`Snow::hand`), pas la réponse d'un widget : la boule
-  reprise n'en a plus.
+- La souris (`hands`, `ball::hold`) : le pointeur qui passe dans la couche sans appuyer y roule
+  une boule (`Snow::trail`), qui grossit et reste sous lui pour être saisie ; elle s'arrête
+  contre la créature et les bonshommes, et deux petites n'en font qu'une. Un clic dans la neige
+  lance une boule sur la créature, un glissement en prend une poignée, qui roule aussi et part
+  avec l'élan du pointeur ; un clic sur un bonhomme le fait tomber. Ce qui est en main suit le
+  pointeur brut (`Snow::hand`), pas la réponse d'un widget : la boule reprise n'en a plus.
+- Une boule d'au moins `BURIES` l'ensevelit (`Act::Buried`), lancée ou lâchée : le tas est la
+  bosse du dépôt (`Snow::bulge`, hauteur `play::heap`), pas une neige ajoutée. Quoi qui
+  interrompe le geste, `Buddy::buried` éparpille le tas.
 - Physique des boules (`Snow::step`, un pas par image, découpé pour ne rien traverser) : au-delà
   de `GENTLE` une boule éclate sur ce qu'elle touche (créature, bonhomme, boule, couche), en deçà
   elle se pose, roule, et se fait pousser par la créature. Deux boules posées l'une sur l'autre
-  font un bonhomme (`STACKED`), qu'elle vient finir (`Buddy::finish`). Touchée deux fois de suite
+  font un bonhomme (`STACKED`) à la taille de celle du bas, qu'elle vient finir (`Buddy::finish`). Touchée deux fois de suite
   (`PATIENCE`), elle réplique vers le pointeur. Une boule posée fond en huit minutes et ne demande
   aucune image.
 - Animations réduites : une fine couche immobile, rien ne tombe.

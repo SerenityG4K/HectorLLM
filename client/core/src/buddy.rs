@@ -52,7 +52,7 @@ use crate::motion;
 use crate::widgets;
 
 use draw::{HALF, ISLAND, Ink};
-use pose::{Act, DIVE_IN, DIVE_OUT, Pose, RELEASE, TOSSED, TUNNEL, ZZZ, between, gesture, posture};
+use pose::{Act, DIVE_IN, DIVE_OUT, FREE, PEEK, Pose, RELEASE, SHRUG, TOSSED, TUNNEL, ZZZ, between, gesture, posture};
 pub use season::{Season, Wardrobe, season, set_wardrobe, wardrobe};
 pub use stage::{Level, celebrate, front};
 
@@ -347,7 +347,7 @@ pub fn portrait(p: &Painter, at: Pos2, size: f32, tail: bool) {
 }
 
 /// Gestes de saison et de jeu, dans l'ordre de [`plate`] (planches des tests).
-pub const PLATES: [(&str, Season); 28] = [
+pub const PLATES: [(&str, Season); 29] = [
     ("frisson", Season::Winter),
     ("neige", Season::Winter),
     ("glissade", Season::Winter),
@@ -361,6 +361,7 @@ pub const PLATES: [(&str, Season); 28] = [
     ("coup de patte", Season::Winter),
     ("lance une boule", Season::Winter),
     ("touchée", Season::Winter),
+    ("ensevelie", Season::Winter),
     ("plongeon", Season::Winter),
     ("tunnel", Season::Winter),
     ("bonhomme", Season::Winter),
@@ -395,6 +396,7 @@ fn rehearsal(index: usize, from: f32) -> Act {
         Act::Kick(-1.0),
         Act::Throw(-1.0),
         Act::Struck(1.0),
+        Act::Buried,
         Act::Dive,
         Act::Tunnel { from, to },
         Act::Build { from: 0.0, side: -1.0 },
@@ -437,6 +439,9 @@ pub fn plate(p: &Painter, at: Pos2, size: f32, index: usize, t: f32) {
         draw::snowman(&ink, pos2(side * MATE, 1.0), 1.0, built(from, t));
     }
     draw::creature(&ink, &pose, 1.0, PLATES[index].1, 0.0);
+    if act == Act::Buried {
+        draw::heap(&ink, play::heap(t), play::HEAP);
+    }
 }
 
 /// Le bonhomme se dresse à cette distance d'elle.
@@ -548,6 +553,8 @@ struct Buddy {
     hits: u32,
     hit_at: f64,
     revenge: bool,
+    /// Un tas de neige la recouvre.
+    buried: bool,
     /// Elle n'a pas encore dit bonjour.
     greets: bool,
     /// Prochain geste spontané.
@@ -585,6 +592,7 @@ impl Default for Buddy {
             hits: 0,
             hit_at: 0.0,
             revenge: false,
+            buried: false,
             greets: true,
             next: 0.0,
             active_at: 0.0,
@@ -867,7 +875,7 @@ impl Buddy {
         let target = self.watch(&ctx, head(self.x), now);
         self.touched(&ctx, &resp, size, (near, far), now, still);
         // La neige de la saisie, sous ses pattes.
-        let under = matches!(self.act, Some((Act::Dive | Act::Tunnel { .. } | Act::Arrive, _)));
+        let under = matches!(self.act, Some((Act::Dive | Act::Tunnel { .. } | Act::Arrive | Act::Buried, _)));
         let top = (!under).then_some(seat.edge.top() - 30.0 - if self.held { self.touch.up } else { self.peak });
         let field = (seat.level == Level::Page).then(|| snow::field(&ctx, self.x, top));
         if let Some(field) = &field {
@@ -893,7 +901,7 @@ impl Buddy {
                 self.asleep = Some(now);
             }
             // Une boule de trop : elle réplique, vers le pointeur.
-            if matches!(act, Act::Struck(_))
+            if matches!(act, Act::Struck(_) | Act::Buried)
                 && self.hits >= PATIENCE
                 && let Some(p) = ctx.pointer_latest_pos()
             {
@@ -911,6 +919,12 @@ impl Buddy {
             } else if !still && now >= self.next {
                 self.fidget(now, (near, seat.far().max(near)), season, field);
             }
+        }
+
+        // Quoi qui l'en ait sortie, le tas s'éparpille.
+        if self.buried && !matches!(self.act, Some((Act::Buried, _))) {
+            self.buried = false;
+            snow::scatter(&ctx, self.x);
         }
 
         // --- Pose ---
@@ -1014,6 +1028,8 @@ impl Buddy {
             t.clicks = if now - t.clicked_at < 0.7 { t.clicks + 1 } else { 1 };
             t.clicked_at = now;
             match t.clicks {
+                // Un coup de main pour sortir du tas.
+                _ if self.buried => self.play(Act::Shake, now),
                 n if still || n == 1 => self.play(Act::Pat, now),
                 2 => self.play(Act::Flip, now),
                 CLICKS => self.play(Act::Dizzy, now),
@@ -1051,7 +1067,14 @@ impl Buddy {
     fn surprised(&mut self, ctx: &Context, now: f64) {
         let felled = snow::take_felled(ctx);
         let act = match snow::take_hit(ctx) {
-            Some(snow::Hit { dir, hard: true }) => {
+            // Il ne se passe plus rien pour elle là-dessous.
+            _ if self.buried => return,
+            // Après cela, elle réplique à coup sûr.
+            Some(snow::Hit { big: true, .. }) => {
+                (self.hits, self.hit_at) = (PATIENCE, now);
+                Act::Buried
+            }
+            Some(snow::Hit { dir, hard: true, .. }) => {
                 self.hits = if now - self.hit_at < GRUDGE { self.hits + 1 } else { 1 };
                 self.hit_at = now;
                 Act::Struck(dir)
@@ -1083,6 +1106,21 @@ impl Buddy {
                 let aim = if revenge { ctx.pointer_latest_pos() } else { target.filter(|p| (p.x - from.x) * dir > 20.0 && p.distance(from) < 320.0) };
                 snow::toss(ctx, from, aim, x - dir * (80.0 + 90.0 * self.chance()));
             }
+            Act::Buried => {
+                if t < FREE {
+                    self.buried = true;
+                } else if std::mem::take(&mut self.buried) {
+                    snow::scatter(ctx, x);
+                }
+                if hits(PEEK) {
+                    snow::shed(ctx, seat.at(x) - vec2(0.0, 27.0));
+                    snow::powder(ctx);
+                }
+                if hits(SHRUG + 0.03) {
+                    snow::shed(ctx, seat.at(x) - vec2(0.0, 40.0));
+                }
+                snow::bulge(ctx, x, play::heap(t), play::HEAP);
+            }
             Act::Dive => {
                 if hits(DIVE_IN) || hits(DIVE_OUT) {
                     snow::puff(ctx, x, 1.25, 0.0);
@@ -1096,7 +1134,7 @@ impl Buddy {
                     snow::puff(ctx, x, 1.2, 0.0);
                 }
                 if t > TUNNEL.0 && t < TUNNEL.1 + 0.03 {
-                    snow::bulge(ctx, x, 6.0);
+                    snow::bulge(ctx, x, 6.0, 9.0);
                 }
                 if hits(TUNNEL.1) {
                     snow::powder(ctx);
@@ -1218,11 +1256,12 @@ mod tests {
     /// Gestes qui se passent en partie dans la neige, ou qui commencent en l'air.
     const DEEP: [Act; 3] = [Act::Dive, Act::Tunnel { from: 40.0, to: 140.0 }, Act::Drop(24.0)];
 
-    const GAMES: [Act; 19] = [
+    const GAMES: [Act; 20] = [
         Act::Shake,
         Act::Kick(1.0),
         Act::Throw(-1.0),
         Act::Struck(1.0),
+        Act::Buried,
         Act::Build { from: 0.0, side: 1.0 },
         Act::Build { from: 0.6, side: -1.0 },
         Act::Sled { from: 140.0, to: 40.0 },

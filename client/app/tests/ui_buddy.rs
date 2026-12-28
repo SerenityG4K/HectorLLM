@@ -504,20 +504,20 @@ fn the_user_throws_and_stacks_snow() {
         y.sheet.clear();
         buddy::snow::pile(&y.h.ctx, 5.0);
         y.h.step();
-        y.carry(pos2(258.0, edge - 2.0), &[pos2(300.0, edge - 2.0), pos2(300.0, edge - 12.0)]);
+        y.carry(pos2(190.0, edge - 2.0), &[pos2(300.0, edge - 2.0), pos2(300.0, edge - 12.0)]);
         y.until(y.now() + 0.4);
         let ball = y.image(buddy::snow::BALL_LABEL).expect("une boule posée").center();
         y.shoot();
-        y.press(pos2(262.0, edge - 2.0), true);
-        for at in [pos2(266.0, edge - 4.0), pos2(272.0, edge - 16.0), pos2(280.0, edge - 30.0), pos2(290.0, edge - 34.0)] {
+        y.press(pos2(330.0, edge - 2.0), true);
+        for at in [pos2(326.0, edge - 4.0), pos2(320.0, edge - 26.0), pos2(314.0, edge - 34.0), pos2(306.0, edge - 38.0)] {
             y.point(at);
         }
         y.shoot();
         for _ in 0..6 {
-            y.point(pos2(ball.x, edge - 32.0));
+            y.point(pos2(ball.x, edge - 36.0));
         }
         y.shoot();
-        y.press(pos2(ball.x, edge - 32.0), false);
+        y.press(pos2(ball.x, edge - 36.0), false);
         let mine = |y: &Yard| buddy::snow::snowmen(&y.h.ctx).into_iter().find(|m| (Yard::CARD.right() - m.0 - ball.x).abs() < 2.0).map(|m| m.1);
         for _ in 0..10 {
             y.h.step();
@@ -537,6 +537,84 @@ fn the_user_throws_and_stacks_snow() {
         assert_eq!(mine(&y), Some(1.0), "elle ne l'a pas renversé");
         y.shoot();
         y.save(&format!("buddy-neige-empiler-{tag}"));
+    }
+}
+
+/// Le pointeur roule une boule le long du bord ; très grosse, elle ensevelit la créature, qui
+/// ressort du tas et réplique.
+#[test]
+fn a_big_ball_buries_it_and_it_comes_out() {
+    let _gpu = gpu();
+    for (theme, tag) in [(Theme::Light, "clair"), (Theme::Dark, "sombre")] {
+        let mut y = Yard::new(theme);
+        let _restore = Restore(y.h.ctx.clone());
+        let edge = Yard::CARD.top();
+        // Passe sans appuyer, puis saisit ce qui a roulé sous le pointeur.
+        let grab = |y: &mut Yard, shots: bool| {
+            buddy::snow::pile(&y.h.ctx, 5.0);
+            y.h.step();
+            y.point(pos2(150.0, edge - 40.0));
+            for i in 0..=30 {
+                y.point(pos2(150.0 + 5.0 * i as f32, edge - 3.0));
+                if shots && i > 20 && i % 4 == 0 {
+                    y.shoot();
+                }
+            }
+            let (at, r) = *buddy::snow::balls(&y.h.ctx).last().expect("une boule a roulé");
+            assert!((at.x - 300.0).abs() < 2.0 && r > 8.0, "sous le pointeur : {at}, {r}");
+            y.press(at, true);
+            for i in 1..=8 {
+                y.point(at + vec2(4.0, -6.0) * i as f32);
+            }
+            assert!(buddy::snow::balls(&y.h.ctx).iter().all(|b| (b.0.x - 300.0).abs() > 20.0), "elle est en main");
+        };
+        let over = |y: &Yard| y.image(buddy::LABEL).expect("elle est là").center() - vec2(0.0, 38.0);
+        let release = |y: &mut Yard, at: egui::Pos2| {
+            for _ in 0..5 {
+                y.point(at);
+            }
+            y.shoot();
+            y.press(at, false);
+            for _ in 0..12 {
+                y.h.step();
+            }
+            assert!(buddy::snow::heap(&y.h.ctx) > 20.0, "un tas la recouvre");
+            y.shoot();
+        };
+
+        grab(&mut y, true);
+        let at = over(&y);
+        release(&mut y, at);
+        y.point(pos2(320.0, edge - 45.0));
+        for _ in 0..19 {
+            y.until(y.now() + 0.2);
+            y.shoot();
+        }
+        assert_eq!(buddy::snow::heap(&y.h.ctx), 0.0, "elle en est sortie");
+        for _ in 0..6 {
+            y.until(y.now() + 0.2);
+            y.shoot();
+        }
+
+        // Tirée du tas à la main, elle en sort tout de suite.
+        y.until(y.now() + 3.0);
+        grab(&mut y, false);
+        let at = over(&y);
+        release(&mut y, at);
+        let her = y.image(buddy::LABEL).unwrap().center();
+        y.press(her, true);
+        for i in 1..=6 {
+            y.point(her - vec2(5.0, 4.0) * i as f32);
+        }
+        assert_eq!(buddy::snow::heap(&y.h.ctx), 0.0, "le tas s'éparpille");
+        y.shoot();
+        y.press(her - vec2(30.0, 24.0), false);
+        y.save(&format!("buddy-neige-tas-{tag}"));
+
+        // Tout se pose : plus aucune image demandée d'affilée.
+        y.h.input_mut().events.push(egui::Event::PointerGone);
+        y.until(y.now() + 60.0);
+        y.h.run();
     }
 }
 

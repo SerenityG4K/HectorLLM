@@ -119,6 +119,8 @@ struct Man {
     x: f32,
     built: f32,
     at: f64,
+    /// Sa taille suit celle de sa boule du bas.
+    size: f32,
 }
 
 #[derive(Default)]
@@ -140,11 +142,15 @@ struct Snow {
     balls: Vec<ball::Ball>,
     /// Poignée que tient l'utilisateur.
     hand: Option<ball::Hand>,
+    /// Boule qui roule sous le pointeur ; chemin qu'il a fait dans la neige sans en trouver.
+    rolled: Option<u32>,
+    way: f32,
     /// Heure du dernier pas de la physique.
     stepped_at: f64,
     men: Vec<Man>,
-    /// Bosse de la créature qui creuse dessous (distance, hauteur).
-    bulge: Option<(f32, f32)>,
+    /// Bosse de la créature qui creuse, ou tas qui la recouvre : distance, hauteur,
+    /// demi-largeur.
+    bulge: Option<(f32, f32, f32)>,
     // La créature.
     /// Sa place et le haut de sa tête, si elle est sur ce bord à cette image.
     buddy: Option<(f32, f32)>,
@@ -359,6 +365,16 @@ pub fn snowmen(ctx: &Context) -> Vec<(f32, f32)> {
     with(ctx, |s| s.men.iter().map(|m| (m.x, m.built)).collect())
 }
 
+/// Boules posées sur la saisie : place sur l'écran, rayon (tests).
+pub fn balls(ctx: &Context) -> Vec<(Pos2, f32)> {
+    with(ctx, |s| s.balls.iter().filter(|b| b.resting()).map(|b| (b.at, b.r)).collect())
+}
+
+/// Hauteur du tas qui la recouvre, ou de la bosse du tunnel (tests).
+pub fn heap(ctx: &Context) -> f32 {
+    with(ctx, |s| s.bulge.map_or(0.0, |b| b.1))
+}
+
 /// Hauteur moyenne du dépôt (tests).
 pub fn mean(ctx: &Context) -> f32 {
     with(ctx, |s| s.drift.h.iter().sum::<f32>() / s.drift.h.len().max(1) as f32)
@@ -490,11 +506,11 @@ impl Snow {
     }
 
     /// Un nouveau bonhomme ; de trop, il remplace le plus ancien.
-    fn stand(&mut self, x: f32, built: f32, now: f64) {
+    fn stand(&mut self, x: f32, built: f32, size: f32, now: f64) {
         if self.men.len() >= CROWD {
             self.men.remove(0);
         }
-        self.men.push(Man { x, built, at: now });
+        self.men.push(Man { x, built, at: now, size });
     }
 
     /// Fait tomber celui qui se tient à `x`.
@@ -502,8 +518,8 @@ impl Snow {
         let Some(i) = self.man_at(x, 0.5) else { return };
         let m = self.men.remove(i);
         if let Some(at) = self.surface(m.x) {
-            self.burst(at - vec2(0.0, 7.0), 26, 1.1, 0.0, now);
-            self.drift.add(m.x, 2.4 * m.built, 8.0);
+            self.burst(at - vec2(0.0, 7.0 * m.size), (26.0 * m.size) as usize, 1.1, 0.0, now);
+            self.drift.add(m.x, 2.4 * m.built * m.size, 8.0 * m.size);
         }
     }
 }
@@ -519,6 +535,7 @@ pub(super) fn ground(ui: &Ui, id: Id, edge: Rect, roomy: bool) {
     let pass = ctx.cumulative_pass_nr();
     let snowy = with(ctx, |s| {
         s.ledge = Some((edge, pass));
+        s.bulge = None;
         s.drift.fit(edge.width());
         if !winter() {
             s.drift.h.fill(0.0);
@@ -526,7 +543,7 @@ pub(super) fn ground(ui: &Ui, id: Id, edge: Rect, roomy: bool) {
             s.cap = 0.0;
             s.grains.clear();
             s.balls.clear();
-            s.hand = None;
+            (s.hand, s.rolled) = (None, None);
             return None;
         }
         if !motion::enabled() && s.drift.empty() {
@@ -538,7 +555,7 @@ pub(super) fn ground(ui: &Ui, id: Id, edge: Rect, roomy: bool) {
             s.drift.seen_at = now;
         }
         s.men.retain(|m| now - m.at < MAN_LIFE);
-        Some((s.drift.empty(), s.men.iter().map(|m| m.x).collect::<Vec<_>>()))
+        Some((s.drift.empty(), s.men.iter().map(|m| (m.x, m.size)).collect::<Vec<_>>()))
     });
     if let Some((bare, men)) = snowy {
         hands(ui, id, edge, roomy, bare, &men);
@@ -547,16 +564,16 @@ pub(super) fn ground(ui: &Ui, id: Id, edge: Rect, roomy: bool) {
     with(ctx, |s| s.buddy = None);
 }
 
-/// Les gestes de la souris dans la neige ; `bare` : il n'y en a pas, `men` : places des
-/// bonshommes.
-fn hands(ui: &Ui, id: Id, edge: Rect, roomy: bool, bare: bool, men: &[f32]) {
+/// Les gestes de la souris dans la neige ; `bare` : il n'y en a pas, `men` : places et
+/// tailles des bonshommes.
+fn hands(ui: &Ui, id: Id, edge: Rect, roomy: bool, bare: bool, men: &[(f32, f32)]) {
     let ctx = ui.ctx();
     let now = motion::now(ctx);
 
     // Un clic sur un bonhomme le fait tomber.
-    for (i, &x) in men.iter().enumerate() {
+    for (i, &(x, size)) in men.iter().enumerate() {
         let foot = pos2(edge.right() - x, edge.top());
-        let resp = ui.interact(Rect::from_min_max(foot - vec2(7.0, 20.0), foot + vec2(7.0, 1.0)), id.with(("man", i)), Sense::CLICK | Sense::DRAG);
+        let resp = ui.interact(Rect::from_min_max(foot - vec2(7.0, 20.0) * size, foot + vec2(7.0 * size, 1.0)), id.with(("man", i)), Sense::CLICK | Sense::DRAG);
         resp.widget_info(|| WidgetInfo::labeled(Role::Image, true, "Bonhomme de neige"));
         let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
         if resp.clicked() || resp.drag_started() {
@@ -566,22 +583,18 @@ fn hands(ui: &Ui, id: Id, edge: Rect, roomy: bool, bare: bool, men: &[f32]) {
             });
         }
     }
-    // La couche : un clic en fait une boule, un glissement en prend une poignée, un mouvement vif
-    // la balaie.
+    // La couche : un clic en lance une boule, un glissement en prend une poignée. Ce que le
+    // pointeur y roule en passant : [`ball::hold`].
     let zone = Rect::from_min_max(edge.left_top() + vec2(8.0, -most(roomy) - 1.0), edge.right_top() + vec2(-8.0, 1.0));
     let snow = (!bare).then(|| ui.interact(zone, id.with("snow"), Sense::CLICK | Sense::DRAG));
     if let Some(resp) = &snow {
         resp.widget_info(|| WidgetInfo::labeled(Role::Image, true, LABEL));
-        let free = with(ctx, |s| s.hand.is_none());
-        if let Some(p) = resp.hover_pos().filter(|_| free) {
+        if let Some(p) = resp.hover_pos() {
             let x = edge.right() - p.x;
-            let delta = ctx.input(|i| if i.pointer.any_down() { Vec2::ZERO } else { i.pointer.delta() });
-            if with(ctx, |s| s.drift.depth(x)) > 0.8 {
+            if with(ctx, |s| s.hand.is_none() && s.drift.depth(x) > 0.8) {
                 ctx.set_cursor_icon(CursorIcon::Grab);
                 if resp.clicked() {
                     with(ctx, |s| s.user_ball(x, now));
-                } else if delta.x.abs() > 7.0 {
-                    with(ctx, |s| s.push(x, -delta.x.signum(), 5.0, 1.0, now));
                 }
             }
         }
@@ -620,9 +633,7 @@ pub(super) fn cover(ui: &mut Ui, edge: Rect, roomy: bool) -> Vec<ClippedShape> {
                 s.drift.relax();
             }
             s.paint(&ink, edge, most(roomy), now);
-            let moving = s.drift.loose || !s.grains.is_empty() || s.balls.iter().any(ball::Ball::moving) || s.hand.is_some() || s.bulge.is_some();
-            s.bulge = None;
-            moving
+            s.drift.loose || !s.grains.is_empty() || s.balls.iter().any(ball::Ball::moving) || s.hand.is_some() || s.bulge.is_some()
         });
         if moving {
             ctx.request_repaint_after(FRAME);
@@ -635,10 +646,15 @@ impl Snow {
     fn paint(&self, ink: &Ink<'_>, edge: Rect, most: f32, now: f64) {
         for m in &self.men {
             let age = ((now - m.at) / MAN_LIFE).clamp(0.0, 1.0) as f32;
-            draw::snowman(ink, pos2(edge.right() - m.x, edge.top() - self.drift.depth(m.x).min(2.0) + 1.0), 1.0 - 0.5 * age * age * age, m.built);
+            draw::snowman(ink, pos2(edge.right() - m.x, edge.top() - self.drift.depth(m.x).min(2.0) + 1.0), m.size * (1.0 - 0.5 * age * age * age), m.built);
         }
         self.paint_balls(ink, true, now);
-        let bulge = |x: f32| self.bulge.map_or(0.0, |(at, h)| h * (-((x - at) / 9.0).powi(2)).exp());
+        let bulge = |x: f32| self.bulge.map_or(0.0, |(at, h, half)| h * draw::mound((x - at) / half) * (0.94 + 0.12 * rough(x * 2.7)));
+        // Hauteur lissée avec ses voisines.
+        let height = |x: f32| {
+            let h = (self.drift.depth(x - STEP) + 2.0 * self.drift.depth(x) + self.drift.depth(x + STEP)) / 4.0;
+            h.min(most) + bulge(x)
+        };
         // Le bord suit les coins arrondis de la carte.
         let r = RADIUS as f32;
         let base = |x: f32| {
@@ -650,15 +666,15 @@ impl Snow {
         let mut rows: [Vec<(Pos2, Color32)>; 6] = Default::default();
         for i in 0..self.drift.h.len() {
             let x = i as f32 * STEP;
-            // Hauteur lissée avec ses voisines.
-            let h = (self.drift.depth(x - STEP) + 2.0 * self.drift.depth(x) + self.drift.depth(x + STEP)) / 4.0;
-            let h = h.min(most) + bulge(x);
+            let h = height(x);
+            // Le contour garde son épaisseur sur les pentes.
+            let k = ((height(x + 1.0) - height(x - 1.0)) / 2.0).hypot(1.0).min(2.5);
             let (y, left) = (base(x), edge.right() - x);
             // La lèvre déborde un peu sur la carte.
             let lip = (h * 0.45).min(2.4) * (0.45 + 0.8 * rough(x * 2.3));
             let (solid, line) = ((h / 1.1).min(1.0), (h / 2.4).min(1.0));
             let (snow, rim) = (BUDDY_SNOW.gamma_multiply(solid), BUDDY_SNOW_EDGE.gamma_multiply(line));
-            let points = [(y - h - 0.9, Color32::TRANSPARENT), (y - h - 0.1, rim), (y - h + 0.8, snow), (y + lip - 0.7, snow), (y + lip + 0.1, rim), (y + lip + 1.3, Color32::TRANSPARENT)];
+            let points = [(y - h - 0.9 * k, Color32::TRANSPARENT), (y - h - 0.1, rim), (y - h + 0.8 * k, snow), (y + lip - 0.7, snow), (y + lip + 0.1, rim), (y + lip + 1.3, Color32::TRANSPARENT)];
             for (row, (y, color)) in rows.iter_mut().zip(points) {
                 row.push((pos2(left, y), color));
             }
@@ -766,9 +782,22 @@ pub(super) fn jolt(ctx: &Context) {
     });
 }
 
-/// Une bosse court au-dessus d'elle pendant qu'elle creuse.
-pub(super) fn bulge(ctx: &Context, x: f32, height: f32) {
-    with(ctx, |s| s.bulge = Some((x, height)));
+/// Une bosse au-dessus d'elle à cette image : elle creuse, ou un tas la recouvre.
+pub(super) fn bulge(ctx: &Context, x: f32, height: f32, half: f32) {
+    with(ctx, |s| s.bulge = Some((x, height, half)));
+}
+
+/// Le tas qui la recouvrait s'éparpille des deux côtés.
+pub(super) fn scatter(ctx: &Context, x: f32) {
+    let now = motion::now(ctx);
+    with(ctx, |s| {
+        for side in [-1.0f32, 1.0] {
+            s.drift.add(x + side * 17.0, 5.0, 8.0);
+            if let Some(at) = s.surface(x - side * 9.0) {
+                s.burst(at - vec2(0.0, 9.0), 18, 1.15, side, now);
+            }
+        }
+    });
 }
 
 /// Elle se secoue : la neige de son bonnet s'envole. `at` : le bonnet.
@@ -794,7 +823,7 @@ pub(super) fn build(ctx: &Context, x: f32, built: f32) {
     with(ctx, |s| {
         match s.man_at(x, 5.0) {
             Some(i) => (s.men[i].built, s.men[i].at) = (built, now),
-            None => s.stand(x, built, now),
+            None => s.stand(x, built, 1.0, now),
         }
         // La neige des boules vient d'autour.
         s.drift.press(x, 10.0 + 8.0 * built, 2.0);

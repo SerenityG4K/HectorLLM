@@ -6,7 +6,7 @@ use std::f32::consts::{PI, TAU};
 
 use egui::vec2;
 
-use super::pose::{Act, DIVE_IN, Extra, Eyes, LANDED, Mouth, Pose, RELEASE, TOSSED, TUNNEL, arc, between, jump};
+use super::pose::{Act, DIVE_IN, Extra, Eyes, FREE, LANDED, Mouth, PEEK, Pose, RELEASE, SHRUG, TOSSED, TUNNEL, arc, between, jump};
 use crate::motion::{ease, lerp};
 
 /// Assez bas pour disparaître tout entière, bonnet compris.
@@ -14,6 +14,15 @@ pub(super) const UNDER: f32 = -38.0;
 
 /// Tête en bas, enfoncée jusqu'à l'écharpe.
 const HEAD_DOWN: f32 = -12.5;
+
+/// Tas de neige qui l'ensevelit : demi-largeur, et hauteur à l'avancement `t` du geste.
+pub(super) const HEAP: f32 = 19.0;
+pub(super) fn heap(t: f32) -> f32 {
+    // Il remue, s'affaisse quand sa tête en sort, puis s'éparpille.
+    let stir = between(t, 0.19, 0.22) * (1.0 - between(t, 0.32, PEEK));
+    let there = ease::out_cubic(between(t, 0.0, 0.06)) * (1.0 - ease::out_cubic(between(t, FREE, FREE + 0.09)));
+    there * (28.0 - 9.5 * ease::out_cubic(between(t, PEEK, PEEK + 0.09)) + 1.6 * stir * (t * TAU * 21.0).sin())
+}
 
 /// Elle ressort de la neige d'un petit bond ; `t` de 0 à 1.
 fn surge(p: &mut Pose, t: f32) {
@@ -86,6 +95,23 @@ pub(super) fn gesture(mut p: Pose, act: Act, t: f32, secs: f32, hold: f32) -> Po
             p.tail = (secs * TAU * 2.2).sin() * laugh;
             p.look = vec2(0.0, 0.0);
             p.extra = Extra::Splat(1.0 - between(t, 0.36, 0.6));
+        }
+        Act::Buried => {
+            // Plus rien ; ça remue ; la tête sort du tas, regarde à gauche, à droite ; elle se
+            // secoue et saute dehors.
+            let (peek, out) = (ease::out_cubic(between(t, PEEK, PEEK + 0.09)), between(t, FREE, 0.9));
+            let shrug = between(t, SHRUG, SHRUG + 0.02) * (1.0 - between(t, FREE - 0.03, FREE));
+            let glad = between(t, 0.9, 0.93) * (1.0 - between(t, 0.97, 1.0));
+            let down = -17.0 * between(t, 0.0, 0.05);
+            p.lift = if t < FREE { lerp(down, 13.0, peek) } else { lerp(13.0, 0.0, out) + 9.0 * arc(out) };
+            p.shake = 1.6 * shrug * (secs * TAU * 8.0).sin();
+            p.lean = 0.1 * between(t, PEEK + 0.1, PEEK + 0.13) * (1.0 - between(t, SHRUG - 0.04, SHRUG)) * if t < 0.54 { -1.0 } else { 1.0 };
+            p.look = vec2(if t < 0.47 || t > SHRUG { 0.0 } else if t < 0.54 { -1.0 } else { 1.0 }, -0.1);
+            p.ears = if t < PEEK { -0.8 * between(t, 0.0, 0.05) } else { lerp(-0.8, 0.6, peek) * (1.0 - between(t, 0.93, 1.0)) };
+            p.eyes = if t < PEEK + 0.03 || shrug > 0.2 { Eyes::Closed } else if t < SHRUG { Eyes::Open(1.2) } else { Eyes::Happy };
+            p.mouth = if t < SHRUG { Mouth::Round(1.0) } else { Mouth::Cat };
+            p.squash = 0.13 * (between(t, 0.89, 0.95) * PI).sin();
+            p.tail = (secs * TAU * 2.0).sin() * glad;
         }
         Act::Dive => {
             if t < DIVE_IN {

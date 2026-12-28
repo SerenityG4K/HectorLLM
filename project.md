@@ -1732,6 +1732,8 @@ snow settled on the input box where it plays, and "lots of little interactions".
 - Next request, the same day: the snow should "have a mini physics and be manipulable with the
   mouse, so that I could throw snow at him too". You grab a handful, roll it, put it down or throw
   it; pelted, it throws back; stack two balls and it comes to finish the snowman.
+- Then: running the pointer along the top of the input box rolls snowballs, to grab and drop on
+  it. A big one buries it under a heap, and it climbs out.
 - All year round: a pirouette on double-click, purring when the pointer rubs it, carried, thrown or
   dazed when shaken, a file caught in mid-air, a message sent off as a paper plane.
 

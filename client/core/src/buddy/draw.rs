@@ -486,6 +486,29 @@ pub(super) fn snowball(ink: &Ink<'_>, c: Pos2, r: f32) {
     }
 }
 
+/// Une boule qui a roulé : sur une grosse, quelques creux tournent avec elle.
+pub(super) fn rolled(ink: &Ink<'_>, c: Pos2, r: f32, turn: f32) {
+    snowball(ink, c, r);
+    if r > 4.0 {
+        for (k, far) in [(0.0f32, 0.62), (2.3, 0.48), (4.1, 0.66)] {
+            ink.dot(c + r * far * Vec2::angled(turn + k), 0.11 * r, BUDDY_SNOW_EDGE.gamma_multiply(0.55));
+        }
+    }
+}
+
+/// Profil d'un tas de neige, de 1 au milieu à 0 ; `d` : distance au milieu, en demi-largeurs.
+pub(super) fn mound(d: f32) -> f32 {
+    (-d.abs().powf(2.4)).exp()
+}
+
+/// Un tas de neige seul, haut de `height` (planches des tests).
+pub(super) fn heap(ink: &Ink<'_>, height: f32, half: f32) {
+    let row = |up: f32, color: Color32| -> Vec<(Pos2, Color32)> {
+        (-20..=20).map(|i| i as f32 / 9.0).map(|d| (pos2(d * half, -(height * mound(d) + up).max(0.0)), color)).collect()
+    };
+    ink.sheet(&[row(0.4, *BUDDY_SNOW_EDGE), row(-0.8, *BUDDY_SNOW), row(-height - 1.0, *BUDDY_SNOW)]);
+}
+
 /// Le bonhomme de neige qu'elle a fait, posé en `at` ; `built` : avancement (0 à 1).
 pub(super) fn snowman(ink: &Ink<'_>, at: Pos2, size: f32, built: f32) {
     let step = |from: f32, to: f32| ease::out_cubic(between(built, from, to));

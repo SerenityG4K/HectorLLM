@@ -67,6 +67,8 @@ pub(super) enum Act {
     Throw(f32),
     /// Une boule reçue, qui allait de ce côté.
     Struck(f32),
+    /// Ensevelie sous une très grosse boule : elle ressort du tas.
+    Buried,
     /// Un plongeon tête la première : il n'en dépasse que les pattes.
     Dive,
     /// Elle creuse un tunnel et ressort plus loin.
@@ -114,6 +116,10 @@ const SHOT: f32 = 270.0;
 pub(super) const RELEASE: f32 = 0.5;
 pub(super) const DIVE_IN: f32 = 0.26;
 pub(super) const DIVE_OUT: f32 = 0.84;
+/// Ensevelie : la tête sort, elle se secoue, elle saute hors du tas.
+pub(super) const PEEK: f32 = 0.36;
+pub(super) const SHRUG: f32 = 0.64;
+pub(super) const FREE: f32 = 0.75;
 pub(super) const TUNNEL: (f32, f32) = (0.2, 0.82);
 pub(super) const LANDED: f32 = 0.42;
 pub(super) const TOSSED: f32 = 0.34;
@@ -147,6 +153,7 @@ impl Act {
             Act::Kick(_) => 1.3,
             Act::Throw(_) => 1.5,
             Act::Struck(_) => 1.9,
+            Act::Buried => 3.9,
             Act::Dive => 3.4,
             Act::Tunnel { from, to } => 1.5 + (from - to).abs() / DIG,
             Act::Build { from, .. } => 0.6 + 6.4 * (1.0 - from),

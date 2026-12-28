@@ -538,9 +538,9 @@ is not local (protection against DNS rebinding).
   and never calls the model.
 - **Snow**, from December to February: a short snowfall now and then, behind the messages. It
   settles on the message box, where Hector Buddy digs, sleds, throws snowballs and builds a
-  snowman. The snow has its own little physics: grab a handful with the mouse, roll it to make
-  it bigger, throw it at him (he throws back), or stack two balls and he comes to finish your
-  snowman. Off switch in Réglages › Apparence.
+  snowman. The snow has its own little physics: run the pointer along the box to roll a ball,
+  grab it and throw it at him (he throws back). A really big one buries him, and he climbs out
+  of the heap. Stack two balls and he comes to finish your snowman. Off switch in Réglages › Apparence.
 - **A loaded screen stays smooth**: long conversations and long Hector Code sessions
   only draw what is near the visible area (when no screen reader is running), and at
   rest the interface no longer asks for any frame.
