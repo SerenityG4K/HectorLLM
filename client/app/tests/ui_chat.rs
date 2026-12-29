@@ -326,6 +326,39 @@ fn tool_activity_and_meter() {
     assert_no_panic(&h);
 }
 
+/// Modèle rechargé dans LM Studio avec une autre fenêtre : le compteur la suit au retour dans
+/// Hector et à la fin d'une réponse ; modèle déchargé, aucune limite n'est annoncée.
+#[test]
+fn the_meter_follows_a_reloaded_model() {
+    let _gpu = gpu();
+    let (server, mut h) = open("chat_context", "demo+chat");
+    let loaded = |n: Option<i64>| {
+        server.api().post("/fixture/context", &serde_json::json!({ "loaded": n })).expect("réglage du serveur de test");
+    };
+    let limit = |h: &Harness<'_, HectorApp>, text: &str| h.query_all_by_label_contains(text).next().is_some();
+    settle(&mut h, "fenêtre du modèle chargé", |h| limit(h, "/ 32\u{202F}768 tokens"));
+
+    // L'utilisateur recharge le modèle dans LM Studio, puis revient.
+    let away = |h: &mut Harness<'_, HectorApp>, n: Option<i64>| {
+        h.input_mut().focused = false;
+        h.step();
+        loaded(n);
+        h.input_mut().focused = true;
+        h.step();
+    };
+    away(&mut h, Some(131_072));
+    settle(&mut h, "nouvelle fenêtre au retour", |h| limit(h, "/ 131\u{202F}072 tokens"));
+    away(&mut h, None);
+    settle(&mut h, "modèle déchargé : aucune limite", |h| !limit(h, "/ 131\u{202F}072 tokens") && limit(h, "tokens"));
+
+    // Chargé par LM Studio au premier message, avec une fenêtre de 64k.
+    loaded(Some(65_536));
+    send(&mut h, "Bonjour");
+    settle(&mut h, "fenêtre lue avec la réponse", |h| limit(h, "/ 65\u{202F}536 tokens"));
+    capture(&mut h, "chat-15-fenetre-relue");
+    assert_no_panic(&h);
+}
+
 #[test]
 fn widgets_gallery() {
     let _gpu = gpu();

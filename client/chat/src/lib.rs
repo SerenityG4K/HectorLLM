@@ -37,6 +37,7 @@ use std::time::Instant;
 use egui::{Frame, Margin, RichText, Ui};
 use hector_browser::Browser;
 use hector_core::buddy;
+use hector_core::context_watch::ContextWatch;
 use hector_core::mentions::{self, Mention, Prepared};
 use hector_core::reasoning::{Cache as ReasoningCache, Pick, Scope, Setting};
 use hector_core::theme::*;
@@ -58,7 +59,6 @@ use tools_menu::ToolsMenu;
 pub const CLOSED_TEXT: &str = "Cette conversation est clôturée. Son historique est conservé ; créez une branche depuis un message pour poursuivre.";
 
 /// Clé (fournisseur, modèle).
-type ModelKey = (String, String);
 
 /// Encarts d'exécution gardés dans la barre latérale.
 const MAX_NOTICES: usize = 3;
@@ -82,8 +82,8 @@ pub struct ChatMode {
     /// Fournisseur pour lequel on a déjà cherché un premier modèle.
     model_attempt: Option<String>,
     model_task: Option<Task<Option<String>>>,
-    context_key: Option<ModelKey>,
-    context_task: Option<Task<(ModelKey, Option<i64>)>>,
+    /// Fenêtre de contexte du modèle actif (compteur de jetons).
+    context: ContextWatch,
     context_len: Option<i64>,
     /// Discussion affichée à l'image précédente (pour repartir en bas du fil).
     last_active: Option<String>,
@@ -126,8 +126,7 @@ impl ChatMode {
             auto: AutoMemory::new(Instant::now()),
             model_attempt: None,
             model_task: None,
-            context_key: None,
-            context_task: None,
+            context: ContextWatch::default(),
             context_len: None,
             last_active: None,
             view_key: 0,
@@ -539,23 +538,12 @@ impl ChatMode {
                 }
             }
         }
-        let key = provider.zip(model);
-        if key != self.context_key {
-            self.context_key = key.clone();
+        let path = provider.zip(model).map(|(p, m)| format!("/api/providers/{}/context?model={}", enc(&p), enc(&m)));
+        if path.as_deref() != self.context.key() {
             self.context_len = None;
-            self.context_task = key.map(|k| {
-                let api = shared.api.clone();
-                let path = format!("/api/providers/{}/context?model={}", enc(&k.0), enc(&k.1));
-                Task::spawn(&shared.ctx, move || {
-                    let len = api.get(&path).ok().and_then(|v| v.i64_of("contextLength")).filter(|n| *n > 0);
-                    (k, len)
-                })
-            });
         }
-        if let Some((k, len)) = task::poll(&mut self.context_task) {
-            if Some(&k) == self.context_key.as_ref() {
-                self.context_len = len;
-            }
+        if let Some(len) = self.context.poll(&shared.ctx, &shared.api, path.as_deref(), path.as_deref().unwrap_or_default(), self.store.any_streaming()) {
+            self.context_len = len;
         }
     }
 

@@ -293,6 +293,32 @@ fn slash_and_mention_menus_then_model() {
 
 /// Session créée ailleurs (orchestrateur MCP, tâche planifiée) : elle apparaît dans la liste
 /// sans aucune action dans la fenêtre.
+/// Modèle rechargé dans LM Studio avec une autre fenêtre pendant que l'utilisateur est ailleurs :
+/// le compteur de la session la montre dès son retour.
+#[test]
+fn the_meter_follows_a_reloaded_model() {
+    let _gpu = gpu();
+    let (server, mut h, root, _cleanup) = open("context");
+    new_session(&mut h, "Ouvrir un dossier", &root, None);
+    let limit = |h: &Harness<'_, HectorApp>, text: &str| h.query_all_by_label_contains(text).next().is_some();
+    settle(&mut h, "fenêtre du modèle chargé", |h| limit(h, "/ 65\u{202F}536 tokens"));
+    let away = |h: &mut Harness<'_, HectorApp>, n: Option<i64>| {
+        h.input_mut().focused = false;
+        h.step();
+        server.api().post("/fixture/context", &serde_json::json!({ "loaded": n })).expect("réglage du serveur de test");
+        h.input_mut().focused = true;
+        h.step();
+    };
+    away(&mut h, Some(131_072));
+    settle(&mut h, "nouvelle fenêtre au retour", |h| limit(h, "/ 131\u{202F}072 tokens"));
+    away(&mut h, None);
+    settle(&mut h, "modèle déchargé : aucune limite", |h| !limit(h, "/ 131\u{202F}072 tokens"));
+    away(&mut h, Some(131_072));
+    settle(&mut h, "fenêtre de nouveau connue", |h| limit(h, "/ 131\u{202F}072 tokens"));
+    capture(&mut h, "code-24-fenetre-relue");
+    assert_no_panic(&h);
+}
+
 #[test]
 fn sessions_created_elsewhere_appear_without_interaction() {
     let _gpu = gpu();

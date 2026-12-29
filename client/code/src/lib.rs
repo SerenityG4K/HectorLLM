@@ -41,7 +41,9 @@ use hector_code_model::{
     claude_model_label, parse_client_command,
 };
 use hector_code_transcript::{PromptView, TranscriptAction, TranscriptCtx, TranscriptView};
+use hector_core::api::enc;
 use hector_core::buddy;
+use hector_core::context_watch::ContextWatch;
 use hector_core::mentions::{self, Mention, MentionSearch, Prepared, SearchOpts};
 use hector_core::reasoning::{self, Pick, Scope, Setting};
 use hector_core::theme::*;
@@ -184,6 +186,8 @@ pub struct CodeMode {
     git: GitStore,
     /// Ce qui peut avoir changé les fichiers depuis la dernière lecture du dépôt.
     git_seen: GitSeen,
+    /// Fenêtre de contexte du modèle de la session, relue quand elle a pu changer.
+    context: ContextWatch,
     ctx: egui::Context,
 }
 
@@ -243,6 +247,7 @@ impl CodeMode {
             git_panel: GitPanel::default(),
             git: GitStore::new(shared.api.clone(), &shared.ctx),
             git_seen: GitSeen::default(),
+            context: ContextWatch::default(),
             ctx: shared.ctx.clone(),
         }
     }
@@ -277,6 +282,7 @@ impl CodeMode {
         self.announce_waits(ui.ctx(), shared, true);
         self.sync_catalog(shared);
         self.sync_reasoning(shared);
+        self.sync_context(shared);
         if let Some(d) = self.store.take_draft() {
             self.composer.inject(d);
         }
@@ -997,6 +1003,19 @@ impl CodeMode {
                     self.apply_effort(&arg, &options, shared);
                 }
             }
+        }
+    }
+
+    /// Fenêtre de contexte du modèle de la session (compteur de jetons).
+    fn sync_context(&mut self, shared: &Shared) {
+        let source = self.store.active_id().map(str::to_owned).zip(self.effective(shared)).map(|(id, eff)| {
+            let key = format!("{id}|{}|{}", eff.provider_id.unwrap_or_default(), eff.model.unwrap_or_default());
+            (id, key)
+        });
+        let path = source.as_ref().map(|(id, _)| format!("/api/code/sessions/{}/context", enc(id))).unwrap_or_default();
+        let key = source.as_ref().map(|(_, key)| key.as_str());
+        if let Some(len) = self.context.poll(&self.ctx, &shared.api, key, &path, self.store.running()) {
+            self.store.set_context_length(len);
         }
     }
 

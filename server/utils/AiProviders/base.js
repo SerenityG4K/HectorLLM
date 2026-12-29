@@ -117,6 +117,19 @@ class LLMProvider {
   }
 
   /**
+   * Durée (ms) pendant laquelle la fenêtre lue reste valable (utils/contextWindow) : longue quand
+   * elle est propre au modèle, courte quand le serveur la fixe au chargement.
+   */
+  get contextTtl() {
+    return 10 * 60 * 1000
+  }
+
+  /** Le serveur charge ses modèles à la demande : fenêtre inconnue avant, connue après. */
+  get loadsModels() {
+    return false
+  }
+
+  /**
    * Nombre de paramètres du modèle tel que le serveur l'annonce : { total, active?, source }
    * en milliards (voir utils/modelSize), ou null. Surchargé par les serveurs locaux qui le
    * disent ; sans lui, la taille se déduit du nom du modèle.

@@ -4,6 +4,7 @@
 pub mod api;
 pub mod buddy;
 pub mod computer;
+pub mod context_watch;
 pub mod desktop;
 pub mod fonts;
 pub mod gateway;

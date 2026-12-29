@@ -22,6 +22,7 @@ const settings = require('../models/setting')
 const { dataDir } = require('../utils/database')
 const { getLLMProvider } = require('../utils/AiProviders')
 const reasoningLib = require('../utils/reasoning')
+const contextWindow = require('../utils/contextWindow')
 const runtimeState = require('../utils/runtimeState')
 const runtime = require('../utils/code/runtime')
 const modeBus = require('../utils/code/modeBus')
@@ -63,7 +64,6 @@ const CLAUDE_CODE_MODELS = [
 ]
 
 const DEFAULT_TITLE = 'Nouvelle session'
-const DEFAULT_CONTEXT = 32768
 const ID_RE = /^[A-Za-z0-9_-]{1,128}$/
 const MAX_TEXT = 1_000_000
 const MAX_IMAGES = 10
@@ -178,21 +178,10 @@ function requireProvider(target) {
   }
 }
 
-// Taille de contexte par fournisseur/modèle (mise en cache : l'appel réseau ne doit
-// pas ralentir chaque requête ; une valeur inconnue est redemandée plus souvent).
-const contextCache = new Map()
-async function contextLengthOf(target) {
-  if (!target.cfg || !target.model) return DEFAULT_CONTEXT
-  const key = `${target.cfg.id}|${target.cfg.type}|${target.cfg.baseUrl}|${target.model}`
-  const hit = contextCache.get(key)
-  if (hit && Date.now() - hit.at < (hit.value ? 300000 : 30000)) return hit.value || DEFAULT_CONTEXT
-  let value = null
-  try {
-    value = await withTimeout(providerOf(target).getContextLength(target.model), 3000)
-  } catch { /* inconnue */ }
-  value = Number.isInteger(value) && value > 0 ? value : null
-  contextCache.set(key, { at: Date.now(), value })
-  return value || DEFAULT_CONTEXT
+/** Fournisseur d'une cible pour lire sa fenêtre, ou null (aucun modèle, type inconnu). */
+function readableProvider(target) {
+  if (!target.cfg || !target.model) return null
+  try { return providerOf(target) } catch { return null }
 }
 
 function shellList(sessionId) {
@@ -265,10 +254,22 @@ function claudeCodeModel(model) {
   return model.trim()
 }
 
-/** Taille de contexte d'une session (fournisseur, ou dernière valeur publiée par Claude Code). */
+const claudeContextLength = (session) => runtime.lastUsage(session.id)?.contextLength || mods.claudeCode().contextFor(session.model)
+
+/** Taille de contexte avec laquelle travailler (fournisseur, ou dernière valeur publiée par Claude Code). */
 async function sessionContextLength(session, appSettings) {
-  if (isClaudeCode(session)) return runtime.lastUsage(session.id)?.contextLength || mods.claudeCode().contextFor(session.model)
-  return contextLengthOf(targetOf(session, appSettings))
+  if (isClaudeCode(session)) return claudeContextLength(session)
+  const target = targetOf(session, appSettings)
+  const provider = readableProvider(target)
+  return provider ? (await contextWindow.resolve(provider, target.model)).value : contextWindow.DEFAULT_CONTEXT
+}
+
+/** Taille de contexte à montrer : null tant que le serveur du modèle ne l'a pas dite. */
+async function shownContextLength(session, appSettings, opts) {
+  if (isClaudeCode(session)) return claudeContextLength(session)
+  const target = targetOf(session, appSettings)
+  const provider = readableProvider(target)
+  return provider ? contextWindow.shown(provider, target.model, opts) : null
 }
 
 /** Dossier des images collées d'une session, enregistrées pour que le modèle ait leur chemin. */
@@ -500,8 +501,15 @@ router.get('/sessions/:id', ah(async (req, res) => {
     shells: shellList(session.id),
     tasks: taskList(session.id),
     crons: cronList(session.id),
-    contextLength: await sessionContextLength(session, appSettings),
+    contextLength: await shownContextLength(session, appSettings),
   })
+}))
+
+// Taille de contexte seule, redemandée au serveur du modèle : le client la relit quand elle a pu
+// changer (retour dans la fenêtre, modèle choisi, début et fin d'une réponse).
+router.get('/sessions/:id/context', ah(async (req, res) => {
+  const session = requireSession(req.params.id)
+  res.json({ contextLength: await shownContextLength(session, settings.loadSettings(), { fresh: true }) })
 }))
 
 /** Modifie une session (route PATCH /sessions/:id et orchestrateur). Lève une HttpError. */
@@ -1344,7 +1352,7 @@ async function clearSession(session) {
   try { stopBtw(session.id); mods.btw().clear(session.id) } catch { /* aucune */ }
   runtime.clearBuffer(session.id)
   let contextLength = null
-  try { contextLength = await sessionContextLength(dao.getSession(session.id), settings.loadSettings()) } catch { /* inconnue */ }
+  try { contextLength = await shownContextLength(dao.getSession(session.id), settings.loadSettings()) } catch { /* inconnue */ }
   runtime.emit(session.id, { type: 'cleared' })
   runtime.emit(session.id, { type: 'title', title: DEFAULT_TITLE })
   runtime.emit(session.id, { type: 'usage', promptTokens: 0, completionTokens: 0, totalTokens: 0, contextLength })

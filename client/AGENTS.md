@@ -44,6 +44,11 @@ Modules transverses de `core` :
   Hector Code, qui travaille sur la machine du serveur, garde la recherche du serveur.
   `mention_picker.rs` : menu « @ » autonome (zone de saisie du chat). Hector Code a son
   propre menu (`code/src/composer.rs`), partagé avec les commandes « / ».
+- `context_watch.rs` : fenêtre de contexte des deux compteurs de jetons. LM Studio et llama.cpp
+  la fixent au chargement du modèle, que l'utilisateur recharge quand il veut : elle est relue
+  au changement de modèle, au retour dans la fenêtre, au début et à la fin d'une réponse, et
+  jamais en continu. Inconnue (modèle déchargé) : aucune limite n'est affichée, plutôt qu'une
+  ancienne ou une supposée.
 - `quote.rs` : « Répondre à une partie d'un message », dans les deux modes. Un greffon
   posé par `install` relève l'extrait qu'egui annonce une fois la sélection réglée
   (`OutputCommand::TextSelectionSettled`) et la position du pointeur ; `in_rect` dit si

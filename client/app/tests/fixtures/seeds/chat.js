@@ -56,7 +56,10 @@ module.exports = (ctx) => {
   })
 
   // API native de LM Studio : taille de contexte du modèle de test.
-  app.get('/fake/api/v0/models', (_req, res) => res.json({ data: ctx.MODELS.map((id) => ({ id, max_context_length: 32768, loaded_context_length: 32768 })) }))
+  //   POST /fixture/context { loaded }   fenêtre du modèle chargé, null : modèle déchargé
+  let loaded = 32768
+  app.post('/fixture/context', (req, res) => { loaded = req.body.loaded; res.json({ loaded }) })
+  app.get('/fake/api/v0/models', (_req, res) => res.json({ data: ctx.MODELS.map((id) => ({ id, max_context_length: 1048576, state: loaded ? 'loaded' : 'not-loaded', ...(loaded ? { loaded_context_length: loaded } : {}) })) }))
 
   // --- Discussion clôturée ---
   conversations.createConversation({ id: 'c-close', title: 'Discussion clôturée', providerId: 'lmstudio', model: 'modele-test' })

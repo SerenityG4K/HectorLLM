@@ -181,6 +181,15 @@ class LlamaCppProvider extends OpenAICompatibleProvider {
     }))
   }
 
+  // Fenêtre fixée au lancement du serveur, ou au chargement du modèle en mode routeur.
+  get contextTtl() {
+    return 5000
+  }
+
+  get loadsModels() {
+    return true
+  }
+
   async getContextLength(model) {
     try {
       const { router, model: m } = await this.entry(model)

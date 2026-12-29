@@ -15,6 +15,7 @@
 const { Router } = require('express')
 const settings = require('../models/setting')
 const { providerFromConfig, providerTypes, PROVIDERS } = require('../utils/AiProviders')
+const contextWindow = require('../utils/contextWindow')
 
 const router = Router()
 
@@ -154,7 +155,8 @@ router.get('/:id/context', async (req, res) => {
       return res.status(404).json({ error: `Fournisseur introuvable : ${req.params.id}` })
     }
     const provider = providerFromConfig(cfg, req.query.model)
-    const contextLength = await provider.getContextLength(req.query.model)
+    // Demandée par le client quand elle a pu changer : jamais une valeur gardée.
+    const contextLength = await contextWindow.read(provider, req.query.model, { fresh: true })
     res.json({ contextLength })
   } catch {
     // La taille de contexte est un bonus : on ne casse rien si indisponible.

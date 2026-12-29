@@ -135,6 +135,15 @@ class LMStudioProvider extends OpenAICompatibleProvider {
     return (data.data || []).map((m) => ({ id: m.id, label: m.id }))
   }
 
+  // Fenêtre choisie au chargement : le même modèle peut être rechargé avec une autre.
+  get contextTtl() {
+    return 5000
+  }
+
+  get loadsModels() {
+    return true
+  }
+
   /** Fiche du modèle dans l'API native LM Studio (hors /v1) : http://host:port/api/v0/models. */
   async nativeModel(model) {
     const origin = this.baseUrl.replace(/\/v1$/, '')

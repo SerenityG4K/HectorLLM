@@ -141,4 +141,4 @@ function retryDelay(err, attempt) {
   return null
 }
 
-module.exports = { ProviderError, classify, providerError, networkError, missingKeyError, errorBodyDetail, httpError, retryDelay, CONTEXT_RE }
+module.exports = { ProviderError, classify, providerError, networkError, missingKeyError, errorBodyDetail, httpError, retryDelay, isLocalHost, CONTEXT_RE }

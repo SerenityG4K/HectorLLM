@@ -689,6 +689,11 @@ impl CodeStore {
         self.state.context_length
     }
 
+    /// Fenêtre de contexte relue pour la session ouverte (`None` : inconnue pour l'instant).
+    pub fn set_context_length(&mut self, length: Option<i64>) {
+        self.state.context_length = length;
+    }
+
     /// État de la connexion au flux de la session active.
     pub fn connection(&self) -> Connection {
         self.connection

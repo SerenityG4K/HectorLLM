@@ -10,7 +10,7 @@
 
 const { LLMProvider } = require('../base')
 const { iterateLines, sleep, modelFetchInit, isIdleTimeout, idleTimeoutError, streamCutError } = require('../stream')
-const { ProviderError, providerError, networkError, httpError, retryDelay } = require('../errors')
+const { ProviderError, providerError, networkError, httpError, retryDelay, isLocalHost } = require('../errors')
 const { CALL_ID_RE, providerDataOf, replayedReasoning, keepsReasoning, stripThink, idMapper } = require('../messages')
 const { compatEffort, normalizeLevel } = require('../../reasoning')
 const { sizeFrom } = require('../../modelSize')
@@ -114,6 +114,13 @@ class OpenAICompatibleProvider extends LLMProvider {
       const contextLength = contextOf(m)
       return contextLength ? { id: m.id, label: m.id, contextLength } : { id: m.id, label: m.id }
     })
+  }
+
+  /** Serveur de cette machine (llama-server, vLLM…) : il peut être relancé avec une autre fenêtre. */
+  get contextTtl() {
+    let host = ''
+    try { host = new URL(this.baseUrl).hostname } catch { /* adresse illisible */ }
+    return isLocalHost(host) ? 5000 : super.contextTtl
   }
 
   async getContextLength(model) {

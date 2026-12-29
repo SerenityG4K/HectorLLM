@@ -98,10 +98,11 @@ function hangingReply() {
 async function fakeModel(t) {
   const script = []
   const requests = []
+  const loaded = { context: 65536 } // null : modèle déchargé
   const url = await listen(t, async (req, res) => {
     if (req.method === 'GET' && req.url.startsWith('/api/v0/models')) {
       res.writeHead(200, { 'Content-Type': 'application/json' })
-      return res.end(JSON.stringify({ data: [{ id: 'test-model', loaded_context_length: 65536 }] })) // 64k : voir code-engine.test.js (fakeProvider) — le prompt et les outils d'un petit modèle dépassent le seuil de compaction d'une fenêtre de 32k.
+      return res.end(JSON.stringify({ data: [{ id: 'test-model', state: loaded.context ? 'loaded' : 'not-loaded', max_context_length: 1048576, ...(loaded.context ? { loaded_context_length: loaded.context } : {}) }] })) // 64k : voir code-engine.test.js (fakeProvider) — le prompt et les outils d'un petit modèle dépassent le seuil de compaction d'une fenêtre de 32k.
     }
     if (req.method === 'POST' && req.url === '/v1/chat/completions') {
       const body = await readBody(req)
@@ -120,7 +121,7 @@ async function fakeModel(t) {
     activeModel: 'test-model',
     providers: [{ id: 'lmstudio', type: 'lmstudio', label: 'LM Studio', baseUrl: `${url}/v1`, enabled: true }],
   })
-  return { script, requests }
+  return { script, requests, loaded }
 }
 
 async function startApp(t) {
@@ -201,6 +202,22 @@ function makeProject(name) {
 
 // ---------------------------------------------------------------------------
 // Tests
+
+test('fenêtre de contexte : relue au serveur du modèle à chaque demande ; déchargé, aucune limite annoncée', async (t) => {
+  const { loaded } = await fakeModel(t)
+  const { api } = await startApp(t)
+  const root = makeProject('fenetre')
+  assert.equal((await api('POST', '/sessions', { root, id: 'sess-ctx' })).status, 201)
+  const read = async () => (await api('GET', '/sessions/sess-ctx/context')).data
+  loaded.context = 8192
+  assert.deepEqual(await read(), { contextLength: 8192 })
+  loaded.context = 131072
+  assert.deepEqual(await read(), { contextLength: 131072 }, 'rechargé avec une autre fenêtre')
+  assert.equal((await api('GET', '/sessions/sess-ctx')).data.contextLength, 131072)
+  loaded.context = null
+  assert.deepEqual(await read(), { contextLength: null })
+  assert.equal((await api('GET', '/sessions/absente/context')).status, 404)
+})
 
 test('sessions : création validée, dossiers récents, liste, lecture, modification', async (t) => {
   await fakeModel(t)

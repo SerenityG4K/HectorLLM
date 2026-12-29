@@ -118,7 +118,10 @@ module.exports = (ctx) => {
   // API native de LM Studio : taille de contexte du modèle de test. 64k : avec le prompt
   // détaillé (section « Computer use » comprise, sous Windows), une fenêtre de 32k compacte dès
   // les premiers tours, et le script ne reconnaîtrait plus la fin de son outil.
-  app.get('/fake/api/v0/models', (_req, res) => res.json({ data: ctx.MODELS.map((id) => ({ id, max_context_length: 65536, loaded_context_length: 65536 })) }))
+  //   POST /fixture/context { loaded }   fenêtre du modèle chargé, null : modèle déchargé
+  let loaded = 65536
+  app.post('/fixture/context', (req, res) => { loaded = req.body.loaded; res.json({ loaded }) })
+  app.get('/fake/api/v0/models', (_req, res) => res.json({ data: ctx.MODELS.map((id) => ({ id, max_context_length: 1048576, state: loaded ? 'loaded' : 'not-loaded', ...(loaded ? { loaded_context_length: loaded } : {}) })) }))
 
   app.post('/fake/v1/chat/completions', (req, res, next) => {
     const body = req.body || {}

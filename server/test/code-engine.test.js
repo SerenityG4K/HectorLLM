@@ -1881,6 +1881,38 @@ test('taille de contexte inconnue avant le chargement du modèle : relue après 
   assert.equal(usage.contextLength, 131072)
 })
 
+test('modèle rechargé avec une autre fenêtre : suivie d’un tour à l’autre et pendant un tour', async () => {
+  const root = project()
+  const provider = fakeProvider([{ content: 'Un.' }, { calls: [{ name: 'TodoWrite', args: { todos: [{ content: 'Lire', status: 'in_progress', activeForm: 'Lecture' }] } }] }, () => { size = 262144; return { content: 'Deux.' } }])
+  let size = 65536
+  Object.assign(provider, { loadsModels: true, contextTtl: 0, getContextLength: async () => size })
+  const first = await run({ root, provider })
+  assert.deepEqual(first.events.filter((e) => e.type === 'usage').map((e) => e.contextLength), [65536])
+  size = 131072
+  const second = await run({ root, provider, sessionId: first.sessionId })
+  assert.deepEqual(second.events.filter((e) => e.type === 'usage').map((e) => e.contextLength), [131072, 262144])
+})
+
+test('modèle déchargé par son serveur : aucun résumé sur une fenêtre supposée ; un serveur qui ne la dit jamais garde le repli', async () => {
+  const root = project()
+  // Conversation de 60k jetons : au-delà du seuil d’une fenêtre supposée de 32k.
+  const long = { promptTokens: 60000, completionTokens: 10, totalTokens: 60010 }
+  const talk = async (props) => {
+    let size = 131072
+    const provider = fakeProvider([{ content: 'Un.', usage: long }, ({ messages }) => ({ content: /summariz/i.test(textOf(messages[0].content)) ? '<summary>\n1. Demande : x\n</summary>' : 'Deux.' }), { content: 'Trois.' }])
+    Object.assign(provider, { contextTtl: 0, getContextLength: async () => size }, props)
+    const { sessionId } = await run({ root, provider })
+    // Autre adresse : aucune fenêtre n’a encore été lue pour ce serveur (Hector relancé).
+    provider.baseUrl += '/bis'
+    size = null
+    const { result, events } = await run({ root, provider, sessionId })
+    assert.equal(result.status, 'completed')
+    return events.some((e) => e.type === 'compact')
+  }
+  assert.equal(await talk({ loadsModels: true }), false)
+  assert.equal(await talk({}), true)
+})
+
 test('appel d’outil en cours d’écriture : progression signalée au tour (n° 15)', async () => {
   const root = project()
   const provider = fakeProvider([{ content: 'Fini.' }])

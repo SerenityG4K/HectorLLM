@@ -190,7 +190,7 @@ Base: `http://127.0.0.1:3001` (port configurable via `PORT`).
 | `PATCH /api/providers/:id`            | edits (empty key = kept, `null` = erased)     |
 | `DELETE /api/providers/:id`           | deletes (including the default instances)     |
 | `GET  /api/providers/:id/models`      | the provider's models (502 if unreachable)    |
-| `GET  /api/providers/:id/context`     | the model's `{ contextLength }` (`?model=`), or null |
+| `GET  /api/providers/:id/context`     | the model's `{ contextLength }` (`?model=`), asked to its server each time, or null (not loaded, unknown) |
 | `GET  /api/projects`                  | list of projects (folders)                    |
 | `POST /api/projects`                 | creates (`{ id, name, context }`)             |
 | `PATCH /api/projects/:id`             | updates (`{ name?, context? }`)               |
@@ -961,7 +961,10 @@ models (`toolcalls.js`), per-tool permission decision (`permissions.js`:
 analysis of bash/PowerShell commands, Claude Code-style `Tool(pattern)` rules,
 modes), hooks, subagents (`Agent`, formerly `Task`: foreground or background, named,
 resumed through `SendMessage`, can be isolated in a worktree), automatic compaction beyond the threshold of the
-context window, overlong outputs saved to a file that the model
+context window (`utils/contextWindow.js`, the only cache of that size: 5 s for a server that
+sets it when loading the model, 10 min otherwise; read again after each reply, since the user
+can reload the model with another window; while it is unknown, nothing is summarized on an
+assumed one), overlong outputs saved to a file that the model
 can re-read (`output.js`), `<system-reminder>` reminders (plan mode, todos…). For
 small models, the decisive instructions are repeated at the decision point: a working
 reminder attached to every request ("small model" prompt, see §6), reminders in tool results
@@ -1101,6 +1104,7 @@ happens to a block (asked of the user, or refused where nobody can be asked), li
 | `GET /fs?path=` | folder browser (fallback for the native picker) |
 | `GET /commands` | "/" commands (built-in + `.hector/commands`) |
 | `GET/POST /sessions`, `GET/PATCH/DELETE /sessions/:id` | sessions (`engine` at creation; `scratch: true` instead of `root`: session without a folder, which works in `<data>/code-scratch/<id>`, created with it and deleted with it, never in the recent folders, `utils/code/scratch.js`); each session carries its live state: `busy` (a turn is running), `waiting` (`permission`, `question`, `plan` or `null`: a request awaiting the user), for the sidebar badges, and `scratch` (session without a folder, recognized by its path) |
+| `GET /sessions/:id/context` | `{ contextLength }` of the session's model, asked to its server each time; `null` while a server that loads its models on demand has not loaded this one. The client reads it again when it may have changed (`context_watch.rs`: model picked, return to the window, start and end of a reply), never continuously |
 | `GET /sessions/:id/events` | SSE stream of the turn |
 | `POST /sessions/:id/turn` | message, `!command`, `#note`, `/command`; `interrupt: true` cuts the running turn first (« Envoyer maintenant » (Send now)) |
 | `GET/POST/DELETE /sessions/:id/btw` | side questions ("/btw", `utils/code/btw.js`): list of the last 20 exchanges, question as an SSE stream (`start`, `token`, `done` or `error`; heartbeat every 15 s; closing the stream stops it), erasing. The session's model sees its system prompt, its history (running turn included, without the reply being written) and the previous exchanges; no tools; Claude Code's instruction for `/btw`. Nothing enters the conversation; one question at a time per session; `/clear` erases them; not yet for Claude Code sessions |

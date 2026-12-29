@@ -38,10 +38,13 @@ const { normalizeInputPath, samePath, isInside: isInsideDir } = require('./paths
 const { sleep, isConnectionDrop } = require('../AiProviders/stream')
 const autoMode = require('./autoMode')
 const modelSize = require('../modelSize')
+const contextWindow = require('../contextWindow')
 const { ReasoningLoopDetector, reminderFor, loopNotice } = require('../reasoningLoop')
 
 const CODE_VERSION = '1.1.0'
-const DEFAULT_CONTEXT = 32768
+const { DEFAULT_CONTEXT } = contextWindow
+// Attente d'une lecture de la fenêtre de contexte (un service distant peut être lent).
+const CONTEXT_READ_MS = 8000
 const MAX_MODEL_OUTPUT = 60000
 const UI_OUTPUT_MAX = 20000
 const LIVE_OUTPUT_MAX = 20000
@@ -712,35 +715,6 @@ function loadDeps(overrides = {}) {
     // Fournisseur d'un autre modèle (classifieur du mode Auto) : getLLMProvider par défaut.
     providerFactory: overrides.providerFactory || null,
   }
-}
-
-// Longueur de contexte par modèle, mise en cache (une valeur inconnue est redemandée).
-const contextCache = new Map()
-
-function contextKey(provider, model) {
-  return `${provider?.constructor?.type || ''}|${provider?.baseUrl || ''}|${model || ''}`
-}
-
-/** Vrai si la taille de contexte de ce modèle a été lue du serveur (pas la valeur par défaut). */
-function contextKnown(provider, model) {
-  return contextCache.has(contextKey(provider, model))
-}
-
-async function resolveContextLength(provider, model) {
-  const key = contextKey(provider, model)
-  const hit = contextCache.get(key)
-  if (hit && Date.now() - hit.at < 10 * 60 * 1000) return hit.value
-  let value = null
-  try {
-    value = await provider?.getContextLength?.(model)
-  } catch {
-    value = null
-  }
-  if (Number.isFinite(value) && value > 0) {
-    contextCache.set(key, { at: Date.now(), value: Math.floor(value) })
-    return Math.floor(value)
-  }
-  return DEFAULT_CONTEXT
 }
 
 // Sorties sauvegardées de plus de 7 jours : nettoyées une fois par processus.
@@ -1461,15 +1435,27 @@ The request above came from an orchestrator over MCP, not from the user, and car
     return [this.mode === 'plan' ? this.planReminder() : '', this.todoReminder()].filter(Boolean).join('\n\n')
   }
 
-  /** Taille de contexte relue une fois le modèle chargé (une seule tentative par tour). */
-  async confirmContextLength() {
-    if (this.contextKnown !== false) return
-    this.contextKnown = null
-    let value = null
-    try { value = await resolveContextLength(this.provider, this.model) } catch { /* inconnue */ }
-    if (!contextKnown(this.provider, this.model) || !value || value === this.contextLength) return
-    this.contextLength = value
-    this.contextKnown = true
+  /**
+   * Taille de contexte relue : au début du tour, puis après chaque réponse du modèle, qui a pu
+   * être chargé à l'instant ou rechargé avec une autre fenêtre pendant le tour. `contextKnown` :
+   * vrai si le serveur l'a dite ; faux avant la première réponse ; null s'il ne la dit toujours pas.
+   */
+  async readContextLength({ fresh = false, replied = true } = {}) {
+    const { value, known } = await contextWindow.resolve(this.provider, this.model, { fresh: fresh || this.contextKnown === false, timeoutMs: CONTEXT_READ_MS })
+    if (known || !replied) this.contextLength = value
+    if (known) this.contextKnown = true
+    else if (!replied) this.contextKnown = false
+    else if (this.contextKnown === false) this.contextKnown = null
+  }
+
+  /**
+   * Fenêtre pas encore connue d'un serveur qui la dira en chargeant le modèle : rien n'est résumé
+   * sur une supposition (une conversation de 60k jetons l'était dès que LM Studio avait déchargé
+   * un modèle de 128k). Si elle est trop petite, le serveur refuse l'appel, et l'historique est
+   * alors résumé.
+   */
+  contextPending() {
+    return this.contextKnown === false && this.provider?.loadsModels === true
   }
 
   // --- Compaction --------------------------------------------------------------------
@@ -1530,7 +1516,7 @@ The request above came from an orchestrator over MCP, not from the user, and car
    * assistant sans blocs (invisible dans l'UI) entre les deux.
    */
   async compactBeforeTurn(newContent, previous) {
-    if (this.code.autoCompact === false || !Array.isArray(previous) || !previous.length) return
+    if (this.code.autoCompact === false || this.contextPending() || !Array.isArray(previous) || !previous.length) return
     const threshold = this.threshold()
     const fixed = context.estimateTokens(this.systemPrompt) + this.defsTokens
     const incoming = context.estimateTokens({ role: 'user', content: newContent })
@@ -2019,9 +2005,7 @@ The request above came from an orchestrator over MCP, not from the user, and car
     this.background = deps.background === null ? null : (deps.background || background).forSession(this.sessionId)
     try { this.collectUsedIds(sessions.listMessages(this.sessionId)) } catch { /* ids neufs de toute façon uniques */ }
     cleanupOutputsOnce(deps.output)
-    this.contextLength = await resolveContextLength(this.provider, this.model)
-    // Inconnue avant le chargement du modèle (LM Studio le charge au premier appel) : relue après.
-    this.contextKnown = contextKnown(this.provider, this.model)
+    await this.readContextLength({ fresh: this.provider?.loadsModels === true, replied: false })
     this.agentsList = []
     try { this.agentsList = (await deps.agents?.listAgents?.(this.projectRoot)) || [] } catch (err) { console.warn('[hector-code] agents illisibles :', err.message) }
     // Outils fournis à la demande par les modules (MCP, skills…) ; jamais avec des modules de test.
@@ -2447,7 +2431,7 @@ class Agent {
 
   async maybeCompact() {
     const t = this.turn
-    if (t.code.autoCompact === false || this.compactFailed || this.sinceCompact === 0 || this.history.length <= 2) return
+    if (t.code.autoCompact === false || t.contextPending() || this.compactFailed || this.sinceCompact === 0 || this.history.length <= 2) return
     const threshold = t.threshold()
     if (this.estimateUsed() <= threshold) return
     if (this.pruneOld() > 0 && this.estimateUsed() <= threshold) return
@@ -2619,7 +2603,7 @@ class Agent {
         throw new Error('Le modèle a renvoyé une réponse vide.')
       }
       const stopReason = typeof response?.stopReason === 'string' ? response.stopReason : null
-      if (t.contextKnown === false && typeof t.confirmContextLength === 'function') await t.confirmContextLength()
+      await t.readContextLength()
       return { content, visible, calls, usage, providerData: response?.providerData, stopReason }
     }
   }
@@ -2708,6 +2692,7 @@ class Agent {
         }
         if (!this.overflowRetried && isContextOverflow(err) && this.history.length > 2) {
           this.overflowRetried = true
+          await t.readContextLength({ fresh: true })
           if (this.isSubagent) {
             if (this.pruneOld({ protect: Math.floor(t.threshold() * 0.1), minimum: 0 }) > 0) continue
           } else {
@@ -3453,4 +3438,4 @@ async function runSubagent(opts) {
   }
 }
 
-module.exports = { runTurn, runSubagent, applyEvent, resolveContextLength, lastModeStatement, listAgentRecords, findAgentRecord, forgetAgents, stripNextHints, CODE_VERSION, DEFAULT_CONTEXT, MODEL_RECOVERY }
+module.exports = { runTurn, runSubagent, applyEvent, lastModeStatement, listAgentRecords, findAgentRecord, forgetAgents, stripNextHints, CODE_VERSION, DEFAULT_CONTEXT, MODEL_RECOVERY }
