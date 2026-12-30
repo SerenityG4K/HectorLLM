@@ -456,6 +456,11 @@ impl Composer {
     /// Résultats de la recherche « @ » : fichiers du projet et autres candidats, chacun
     /// pris dès qu'il arrive pour la requête affichée.
     fn apply_results(&mut self, files: &FileSearch, others: &MentionSearch) {
+        // Recherche pas encore lancée : ce qui est là vient d'une autre (au premier « @ », une
+        // recherche jamais faite passait pour une réponse vide, et rien ne s'affichait).
+        if self.mention_due.is_some() {
+            return;
+        }
         let Some(p) = self.popup.as_mut() else { return };
         let Items::Mentions(list) = &mut p.items else { return };
         let files_ready = !files.loading && files.query == p.query;
@@ -888,51 +893,40 @@ impl Composer {
         let mut choose: Option<usize> = None;
         let mut hover: Option<usize> = None;
         let label = if matches!(p.items, Items::Commands(_)) { "Commandes" } else { "Mentions" };
-        egui::Area::new(Id::unique("code-composer-popup"))
-            .order(Order::Foreground)
-            .fixed_pos(pos2(anchor.left(), anchor.top() - 6.0))
-            .pivot(Align2::LEFT_BOTTOM)
-            .show(ui.ctx(), |ui| {
-                let r = popup_frame().show(ui, |ui| {
-                    ui.set_width(anchor.width() - 12.0);
-                    ScrollArea::vertical().id_salt("code-composer-popup-scroll").max_height(300.0).auto_shrink([false, true]).show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        match &p.items {
-                            Items::Commands(list) => {
-                                for (i, c) in list.iter().enumerate() {
-                                    let r = command_item(ui, c, i == p.index);
-                                    track(ui, &r, i, reveal && i == p.index, &mut choose, &mut hover);
-                                }
-                            }
-                            Items::Mentions(list) => {
-                                // Titres de groupe dès que plusieurs genres se côtoient.
-                                let grouped = list.iter().any(|e| e.group() != list[0].group());
-                                let mut last = "";
-                                for (i, e) in list.iter().enumerate() {
-                                    if grouped && e.group() != last {
-                                        last = e.group();
-                                        group_header(ui, last, i > 0);
-                                    }
-                                    let r = match e {
-                                        Entry::File(f) => file_item(ui, f, i == p.index),
-                                        Entry::Other(m) => mention_item(ui, m, i == p.index),
-                                    };
-                                    track(ui, &r, i, reveal && i == p.index, &mut choose, &mut hover);
-                                }
-                            }
+        widgets::suggestions(ui.ctx(), Id::unique("code-composer-popup"), anchor, label, |ui| {
+            match &p.items {
+                Items::Commands(list) => {
+                    for (i, c) in list.iter().enumerate() {
+                        let r = command_item(ui, c, i == p.index);
+                        track(ui, &r, i, reveal && i == p.index, &mut choose, &mut hover);
+                    }
+                }
+                Items::Mentions(list) => {
+                    // Titres de groupe dès que plusieurs genres se côtoient.
+                    let grouped = list.iter().any(|e| e.group() != list[0].group());
+                    let mut last = "";
+                    for (i, e) in list.iter().enumerate() {
+                        if grouped && e.group() != last {
+                            last = e.group();
+                            group_header(ui, last, i > 0);
                         }
-                        if p.loading && p.len() == 0 {
-                            ui.add_space(6.0);
-                            ui.horizontal(|ui| {
-                                ui.add_space(9.0);
-                                ui.label(RichText::new("Recherche…").size(12.5).color(MUTED));
-                            });
-                            ui.add_space(6.0);
-                        }
-                    });
+                        let r = match e {
+                            Entry::File(f) => file_item(ui, f, i == p.index),
+                            Entry::Other(m) => mention_item(ui, m, i == p.index),
+                        };
+                        track(ui, &r, i, reveal && i == p.index, &mut choose, &mut hover);
+                    }
+                }
+            }
+            if p.loading && p.len() == 0 {
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(9.0);
+                    ui.label(RichText::new("Recherche…").size(12.5).color(MUTED));
                 });
-                r.response.widget_info(|| WidgetInfo::labeled(Role::ListBox, true, label));
-            });
+                ui.add_space(6.0);
+            }
+        });
         if let Some(i) = hover {
             p.index = i;
         }
@@ -1322,6 +1316,25 @@ mod tests {
         }
     }
 
+    /// La recherche part, puis ses résultats arrivent.
+    fn deliver(c: &mut Composer, files: &FileSearch, others: &MentionSearch) {
+        c.mention_due = None;
+        c.apply_results(files, others);
+    }
+
+    /// Premier « @ » de l'application : aucune recherche n'a encore eu lieu, ce n'est pas une
+    /// réponse vide.
+    #[test]
+    fn the_first_at_sign_waits_for_its_search() {
+        let mut c = Composer { text: "@".into(), ..Default::default() };
+        c.update_popup(1, &[], 0.0);
+        c.apply_results(&FileSearch::default(), &MentionSearch::default());
+        assert!(c.popup.as_ref().is_some_and(|p| p.loading), "« Recherche… » reste affiché");
+        let files = FileSearch { query: String::new(), files: vec!["src/main.rs".into()], loading: false };
+        deliver(&mut c, &files, &MentionSearch::with_results("", vec![]));
+        assert_eq!(entries(&c), vec![Entry::File("src/main.rs".into())]);
+    }
+
     #[test]
     fn mention_menu_merges_project_files_and_other_candidates() {
         let session = Mention::new(MentionKind::Session, "s1", "Refonte du formulaire");
@@ -1331,16 +1344,16 @@ mod tests {
         // Les autres candidats arrivent d'abord, puis les fichiers du projet (placés devant).
         let pending_files = FileSearch { query: "ref".into(), files: vec![], loading: true };
         let others = MentionSearch::with_results("ref", vec![session.clone()]);
-        c.apply_results(&pending_files, &others);
+        deliver(&mut c, &pending_files, &others);
         assert_eq!(entries(&c), vec![Entry::Other(session.clone())]);
         assert!(c.popup.as_ref().is_some_and(|p| p.loading), "fichiers encore attendus");
         let files = FileSearch { query: "ref".into(), files: vec!["src/refonte.rs".into()], loading: false };
-        c.apply_results(&files, &others);
+        deliver(&mut c, &files, &others);
         assert_eq!(entries(&c), vec![Entry::File("src/refonte.rs".into()), Entry::Other(session.clone())]);
         assert!(c.popup.as_ref().is_some_and(|p| !p.loading));
         // Résultats d'une autre requête : ignorés.
         let stale = MentionSearch::with_results("autre", vec![]);
-        c.apply_results(&files, &stale);
+        deliver(&mut c, &files, &stale);
         assert_eq!(entries(&c).len(), 2);
 
         // Choix de la session : jeton inséré, mention retenue à l'envoi.
@@ -1356,7 +1369,7 @@ mod tests {
         // Jeton effacé avant l'envoi : plus de mention.
         let mut c = Composer { text: "@ref".into(), ..Default::default() };
         c.update_popup(4, &[], 0.0);
-        c.apply_results(&files, &others);
+        deliver(&mut c, &files, &others);
         let mut out = ComposerOut::default();
         c.accept(1, true, false, &view(&files, &others), &mut out);
         c.text = "finalement rien".into();
@@ -1372,7 +1385,7 @@ mod tests {
         c.update_popup(17, &[], 0.0);
         let files = FileSearch { query: "C:\\Users\\Moi\\Mes".into(), files: vec![], loading: false };
         let others = MentionSearch::with_results("C:\\Users\\Moi\\Mes", vec![docs.clone()]);
-        c.apply_results(&files, &others);
+        deliver(&mut c, &files, &others);
         let mut out = ComposerOut::default();
         c.accept(0, false, true, &view(&files, &others), &mut out);
         assert_eq!(c.text, "@\"C:\\Users\\Moi\\Mes documents\\");
@@ -1382,12 +1395,12 @@ mod tests {
         // Entrée sur le dossier : il est mentionné.
         let inside = MentionSearch::with_results("C:\\Users\\Moi\\Mes documents\\", vec![]);
         let files = FileSearch { query: "C:\\Users\\Moi\\Mes documents\\".into(), files: vec![], loading: false };
-        c.apply_results(&files, &inside);
+        deliver(&mut c, &files, &inside);
         assert!(entries(&c).is_empty());
         c.text = "@C:\\Users\\Moi\\Mes".into();
         c.update_popup(17, &[], 0.0);
         let files = FileSearch { query: "C:\\Users\\Moi\\Mes".into(), files: vec![], loading: false };
-        c.apply_results(&files, &others);
+        deliver(&mut c, &files, &others);
         c.accept(0, true, false, &view(&files, &others), &mut out);
         assert_eq!(c.text, "@\"C:\\Users\\Moi\\Mes documents\" ");
         assert_eq!(c.known, vec![docs]);

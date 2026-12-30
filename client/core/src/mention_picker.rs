@@ -15,7 +15,7 @@
 use egui::text::{CCursor, CCursorRange};
 use egui::text_edit::TextEditState;
 use egui::text::{LayoutJob, TextFormat, TextWrapping};
-use egui::{Align2, CursorIcon, Event, Id, Key, Order, Rect, Response, Role, ScrollArea, Sense, Ui, WidgetInfo, pos2, vec2};
+use egui::{CursorIcon, Event, Id, Key, Order, Rect, Response, Role, Sense, Ui, WidgetInfo, pos2, vec2};
 
 use crate::api::Api;
 use crate::icons;
@@ -24,8 +24,6 @@ use crate::theme::*;
 
 /// Délai avant la recherche (frappe continue).
 const DELAY: f64 = 0.12;
-/// Hauteur maximale du menu.
-const MAX_HEIGHT: f32 = 300.0;
 
 struct Open {
     query: String,
@@ -203,44 +201,33 @@ impl Picker {
         let reveal = std::mem::take(&mut o.reveal);
         let (mut choose, mut hover) = (None, None);
         let grouped = items.iter().any(|m| m.kind.group() != items[0].kind.group());
-        egui::Area::new(Id::unique("mention-picker"))
-            .order(Order::Foreground)
-            .fixed_pos(pos2(anchor.left(), anchor.top() - 6.0))
-            .pivot(Align2::LEFT_BOTTOM)
-            .show(&ctx, |ui| {
-                let r = crate::widgets::popup_frame().show(ui, |ui| {
-                    ui.set_width(anchor.width() - 12.0);
-                    ScrollArea::vertical().id_salt("mention-picker-scroll").max_height(MAX_HEIGHT).auto_shrink([false, true]).show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        let mut last = "";
-                        for (i, m) in items.iter().enumerate() {
-                            if grouped && m.kind.group() != last {
-                                last = m.kind.group();
-                                header(ui, last, i > 0);
-                            }
-                            let r = row(ui, m, i == o.index);
-                            if reveal && i == o.index {
-                                r.scroll_to_me(None);
-                            }
-                            if r.hovered() && ui.input(|inp| inp.pointer.delta() != egui::Vec2::ZERO) {
-                                hover = Some(i);
-                            }
-                            if r.clicked() || (r.hovered() && ui.input(|inp| inp.pointer.primary_pressed())) {
-                                choose = Some(i);
-                            }
-                        }
-                        if loading && items.is_empty() {
-                            ui.add_space(6.0);
-                            ui.horizontal(|ui| {
-                                ui.add_space(9.0);
-                                ui.label(egui::RichText::new("Recherche…").size(12.5).color(MUTED));
-                            });
-                            ui.add_space(6.0);
-                        }
-                    });
+        crate::widgets::suggestions(&ctx, Id::unique("mention-picker"), anchor, "Mentions", |ui| {
+            let mut last = "";
+            for (i, m) in items.iter().enumerate() {
+                if grouped && m.kind.group() != last {
+                    last = m.kind.group();
+                    header(ui, last, i > 0);
+                }
+                let r = row(ui, m, i == o.index);
+                if reveal && i == o.index {
+                    r.scroll_to_me(None);
+                }
+                if r.hovered() && ui.input(|inp| inp.pointer.delta() != egui::Vec2::ZERO) {
+                    hover = Some(i);
+                }
+                if r.clicked() || (r.hovered() && ui.input(|inp| inp.pointer.primary_pressed())) {
+                    choose = Some(i);
+                }
+            }
+            if loading && items.is_empty() {
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(9.0);
+                    ui.label(egui::RichText::new("Recherche…").size(12.5).color(MUTED));
                 });
-                r.response.widget_info(|| WidgetInfo::labeled(Role::ListBox, true, "Mentions"));
-            });
+                ui.add_space(6.0);
+            }
+        });
         if let Some(i) = hover {
             o.index = i;
         }

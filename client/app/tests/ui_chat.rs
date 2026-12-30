@@ -359,6 +359,33 @@ fn the_meter_follows_a_reloaded_model() {
     assert_no_panic(&h);
 }
 
+/// Menu « @ » du chat : sa hauteur suit ses résultats dans les deux sens (egui garde celle de
+/// l'image précédente : il restait à deux lignes après « Recherche… »).
+#[test]
+fn the_mention_menu_grows_back() {
+    let _gpu = gpu();
+    let (_server, mut h) = open("chat_mentions_height", "demo+chat");
+    let menu = |h: &Harness<'_, HectorApp>| h.get_by_role_and_label(egui::Role::ListBox, "Mentions").rect();
+    let rows = |h: &Harness<'_, HectorApp>| h.query_all_by_label_contains("Conversation : ").count();
+    h.get_by_label("Votre message").focus();
+    h.step();
+    h.get_by_label("Votre message").type_text("@");
+    settle(&mut h, "conversations proposées", |h| rows(h) > 3);
+    let tall = menu(&h);
+    assert!(tall.height() > 150.0, "menu trop petit : {tall:?}");
+    h.get_by_label("Votre message").type_text("rapide");
+    settle(&mut h, "une seule conversation", |h| rows(h) == 1);
+    assert!(menu(&h).height() < 100.0, "le menu suit ses résultats : {:?}", menu(&h));
+    for _ in 0.."rapide".len() {
+        h.key_press(Key::Backspace);
+        h.step();
+    }
+    settle(&mut h, "liste de nouveau longue", |h| rows(h) > 3);
+    assert_eq!(menu(&h), tall, "le menu retrouve sa hauteur");
+    assert!(tall.top() >= 0.0 && tall.bottom() <= h.get_by_label("Votre message").rect().top());
+    assert_no_panic(&h);
+}
+
 #[test]
 fn widgets_gallery() {
     let _gpu = gpu();

@@ -291,8 +291,47 @@ fn slash_and_mention_menus_then_model() {
     assert_no_panic(&h);
 }
 
-/// Session créée ailleurs (orchestrateur MCP, tâche planifiée) : elle apparaît dans la liste
-/// sans aucune action dans la fenêtre.
+/// Hauteur du menu « @ » ou « / » ouvert (`label` : son nom).
+fn menu_height(h: &Harness<'_, HectorApp>, label: &str) -> f32 {
+    h.get_by_role_and_label(egui::Role::ListBox, label).rect().height()
+}
+
+/// Menu « @ » : assez haut pour une dizaine de fichiers dès l'ouverture, et de nouveau après
+/// une recherche précise (egui garde la hauteur de l'image précédente : il restait à deux lignes).
+#[test]
+fn the_mention_menu_is_tall_and_grows_back() {
+    let _gpu = gpu();
+    let (_server, mut h, root, _cleanup) = open("menu_height");
+    for i in 1..=14 {
+        std::fs::write(root.join(format!("module-{i:02}.js")), "x\n").unwrap();
+    }
+    new_session(&mut h, "Ouvrir un dossier", &root, None);
+    h.get_by_label(COMPOSER).focus();
+    h.step();
+    h.get_by_label(COMPOSER).type_text("lis @");
+    settle(&mut h, "fichiers proposés", |h| label_exists(h, "Mentions") && label_exists(h, "module-01.js"));
+    capture(&mut h, "code-25-menu-mentions");
+    let tall = menu_height(&h, "Mentions");
+    assert!(tall > 330.0, "menu trop petit : {tall} px");
+
+    h.get_by_label(COMPOSER).type_text("module-07");
+    settle(&mut h, "un seul fichier", |h| label_exists(h, "module-07.js") && !label_exists(h, "module-01.js"));
+    let short = menu_height(&h, "Mentions");
+    assert!(short < 60.0, "le menu suit ses résultats : {short} px");
+    for _ in 0..2 {
+        h.key_press(Key::Backspace);
+        h.step();
+    }
+    settle(&mut h, "liste de nouveau longue", |h| label_exists(h, "module-01.js"));
+    let again = menu_height(&h, "Mentions");
+    assert!(again > 330.0, "menu resté petit : {again} px");
+    // Posé juste au-dessus de la saisie, sans la recouvrir ni sortir de l'écran.
+    let menu = h.get_by_role_and_label(egui::Role::ListBox, "Mentions").rect();
+    let input = h.get_by_label(COMPOSER).rect();
+    assert!(menu.top() >= 0.0 && menu.bottom() <= input.top(), "{menu:?} / {input:?}");
+    assert_no_panic(&h);
+}
+
 /// Modèle rechargé dans LM Studio avec une autre fenêtre pendant que l'utilisateur est ailleurs :
 /// le compteur de la session la montre dès son retour.
 #[test]
@@ -319,6 +358,8 @@ fn the_meter_follows_a_reloaded_model() {
     assert_no_panic(&h);
 }
 
+/// Session créée ailleurs (orchestrateur MCP, tâche planifiée) : elle apparaît dans la liste
+/// sans aucune action dans la fenêtre.
 #[test]
 fn sessions_created_elsewhere_appear_without_interaction() {
     let _gpu = gpu();

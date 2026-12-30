@@ -644,8 +644,10 @@ Hector Code ; `Shared::speech` (`speech::Store`) garde l'état de `/api/speech`.
   « aussitôt » ne jouent pas d'image entre les deux, `support::select_then_right_click`).
 - Une `Area` (donc une `Modal`) borne son contenu à **sa taille de l'image précédente** :
   un corps qui doit grandir passe par un sous-`Ui` à `max_rect` explicite (c'est ce que fait
-  `DialogUi::body`). Le thème impose 30 px aux widgets interactifs : un `TextEdit` encadré
-  remet `interact_size.y` à 0 (fait dans `widgets::Input`), sinon son texte colle en haut.
+  `DialogUi::body`), ou reçoit sa place avec `ui.set_max_height`. Les menus « @ » et « / » passent
+  tous par `widgets::suggestions`, qui s'en charge et se place au-dessus de la saisie. Le thème
+  impose 30 px aux widgets interactifs : un `TextEdit` encadré remet `interact_size.y` à 0 (fait
+  dans `widgets::Input`), sinon son texte colle en haut.
 - L'étiquette d'un champ et le champ portent le même libellé : dans un test, visez le champ
   par son rôle (`get_by_role_and_label(Role::TextInput, …)`, `PasswordInput` pour un secret).
 

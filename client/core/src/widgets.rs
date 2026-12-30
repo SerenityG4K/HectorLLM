@@ -700,6 +700,35 @@ pub fn popup_frame() -> Frame {
         .shadow(Elevation::Floating.shadow())
 }
 
+/// Hauteur maximale d'un menu de suggestions : quatorze lignes.
+const SUGGESTIONS_HEIGHT: f32 = 420.0;
+
+/// Menu de suggestions d'une saisie (« @ », « / »), posé au-dessus de `anchor` et à sa largeur :
+/// aussi haut que son contenu, dans la place libre au-dessus, puis défilant. `label` : son nom.
+pub fn suggestions(ctx: &egui::Context, id: Id, anchor: Rect, label: &str, add: impl FnOnce(&mut Ui)) {
+    let frame = popup_frame();
+    let bottom = anchor.top() - 6.0;
+    let room = (bottom - ctx.content_rect().top() - 8.0 - frame.total_margin().sum().y).clamp(120.0, SUGGESTIONS_HEIGHT);
+    let before = egui::AreaState::load(ctx, id).and_then(|s| s.size);
+    let area = egui::Area::new(id).order(egui::Order::Foreground).fixed_pos(pos2(anchor.left(), bottom)).pivot(egui::Align2::LEFT_BOTTOM).show(ctx, |ui| {
+        let r = frame.show(ui, |ui| {
+            ui.set_width(anchor.width() - 12.0);
+            // egui borne une Area à sa hauteur de l'image précédente : ouvert sur « Recherche… »,
+            // le menu restait à deux lignes.
+            ui.set_max_height(room);
+            ScrollArea::vertical().id_salt("suggestions").max_height(room).auto_shrink([false, true]).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                add(ui);
+            });
+        });
+        r.response.widget_info(|| WidgetInfo::labeled(Role::ListBox, true, label));
+    });
+    // Posé par le bas : l'image où sa hauteur change est refaite avant d'être montrée.
+    if before.is_some_and(|s| (s.y - area.response.rect.height()).abs() > 0.5) {
+        ctx.request_discard("hauteur du menu de suggestions");
+    }
+}
+
 /// Élément de menu (icône facultative ; rouge si destructeur).
 pub fn menu_item(ui: &mut Ui, icon: Option<&str>, label: &str, danger: bool) -> Response {
     // Un libellé plus long que le menu l'élargit : il n'en déborde jamais.
