@@ -342,12 +342,17 @@ class Tab {
       this.events.once('exit', resolve)
     })
     if (isWin) {
-      await new Promise((resolve) => {
-        execFile(taskkillPath(), ['/PID', String(p.pid), '/T', '/F'], { windowsHide: true, timeout: 10000 }, () => resolve())
+      await inTurn(async () => {
+        if (this.status !== 'running') return
+        await new Promise((resolve) => {
+          execFile(taskkillPath(), ['/PID', String(p.pid), '/T', '/F'], { windowsHide: true, timeout: 10000 }, () => resolve())
+        })
+        // Code de sortie connu : le fil de node-pty n'a plus rien à écrire dans sa liste.
+        for (let i = 0; i < 200 && p._agent && p._agent.exitCode === undefined; i++) await sleep(10)
+        // Pseudo-console fermée (ConPTY de node-pty seulement : celui du système lance un agent
+        // qui échoue bruyamment sur un shell déjà tué, et se ferme seul avec ses processus).
+        if (this.useDll) closePseudoConsole(p)
       })
-      // Pseudo-console fermée (ConPTY de node-pty seulement : celui du système lance un agent
-      // qui échoue bruyamment sur un shell déjà tué, et se ferme seul avec ses processus).
-      if (this.useDll) closePseudoConsole(p)
     } else {
       try { p.kill('SIGHUP') } catch { /* déjà terminé */ }
       setTimeout(() => {
@@ -803,6 +808,18 @@ class Tab {
   }
 }
 
+/**
+ * Fermetures Windows l'une après l'autre. node-pty (1.1) garde ses consoles dans une liste sans
+ * verrou, que le fil de chaque shell modifie en se terminant : deux shells tués ensemble, ou une
+ * console fermée au même instant, corrompaient cette liste et arrêtaient Node (0xC0000005).
+ */
+let lastClosing = Promise.resolve()
+function inTurn(close) {
+  const turn = lastClosing.then(close)
+  lastClosing = turn.catch(() => {})
+  return turn
+}
+
 function taskkillPath() {
   return path.join(process.env.SystemRoot || process.env.windir || 'C:\\Windows', 'System32', 'taskkill.exe')
 }
@@ -877,6 +894,8 @@ class TerminalManager extends EventEmitter {
     super()
     this.setMaxListeners(0)
     this.tabs = new Map()
+    /** Onglets retirés de la liste dont le shell n'est pas encore tué (voir inTurn). */
+    this.closing = new Set()
     this.seq = 0
     this.view = { open: false, activeId: null }
     this.subscribers = new Set()
@@ -1002,7 +1021,8 @@ class TerminalManager extends EventEmitter {
       sub.send({ type: 'closed', id: t.id })
     }
     if (this.view.activeId === t.id) this.view.activeId = null
-    await t.kill()
+    this.closing.add(t)
+    try { await t.kill() } finally { this.closing.delete(t) }
     t.disposed = true
     try { t.cMarker?.dispose() } catch { /* ignoré */ }
     try { t.term.dispose() } catch { /* ignoré */ }
@@ -1215,7 +1235,7 @@ class TerminalManager extends EventEmitter {
   }
 
   killAllSync() {
-    for (const t of this.tabs.values()) t.killSync()
+    for (const t of [...this.tabs.values(), ...this.closing]) t.killSync()
   }
 
   /** Ferme tous les onglets (tests, arrêt). */
@@ -1241,6 +1261,7 @@ module.exports = {
   show: (id) => manager.show(id),
   activity: (id, label) => manager.activity(id, label),
   shutdown: () => manager.shutdown(),
+  inTurn,
   closeStreams: () => manager.closeStreams(),
   loadDeps,
   bufferLines,

@@ -1241,6 +1241,26 @@ rl.question('Quel est ton prénom ? ', (name) => { console.log('Bonjour ' + name
     assert.equal(tab.sessionId, 'engine-terminal')
   })
 
+  // Deux shells tués au même instant faisaient planter Node (liste sans verrou de node-pty 1.1).
+  test('plusieurs onglets fermés d’un coup : un seul shell tué à la fois', { skip: !isWin && 'propre à Windows' }, async () => {
+    const tabs = [1, 2, 3, 4].map(() => M.create({ cwd: projectDir, settings: SETTINGS, shell: hasShell('cmd') ? 'cmd' : MAIN }))
+    await Promise.all(tabs.map((t) => t.waitReady()))
+    const agents = tabs.map((t) => t.pty._agent)
+    let most = 0
+    const watch = setInterval(() => { most = Math.max(most, agents.filter((a) => a.exitCode !== undefined).length - tabs.filter((t) => t.status === 'exited').length) }, 1)
+    await M.shutdown()
+    clearInterval(watch)
+    assert.ok(agents.every((a) => a.exitCode !== undefined), 'tous les shells sont arrêtés')
+    assert.ok(most <= 1, `${most} shells tués ensemble`)
+    // Une fermeture en échec ne bloque pas les suivantes.
+    const order = []
+    await Promise.allSettled([
+      T.inTurn(async () => { order.push('a'); await sleep(20); order.push('b'); throw new Error('échec') }),
+      T.inTurn(async () => { order.push('c') }),
+    ])
+    assert.deepEqual(order, ['a', 'b', 'c'])
+  })
+
   test('aucun shell ni pseudo-console restant après la fermeture des onglets', async () => {
     await M.shutdown()
     await sleep(1500)

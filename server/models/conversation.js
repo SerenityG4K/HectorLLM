@@ -96,7 +96,7 @@ function getConversation(id) {
     )
     .all(id)
     .map(rowToMessage)
-  return { ...rowToConversation(c), messages }
+  return { ...rowToConversation(c), summary: getSummary(id), messages }
 }
 
 function createConversation({
@@ -155,11 +155,57 @@ function touchConversation(id) {
     .run(Date.now(), id)
 }
 
-/** Met à jour le nombre de tokens occupés par la conversation (contexte). */
-function setTokenCount(id, tokenCount) {
+/**
+ * Met à jour le nombre de tokens occupés par la conversation (contexte). `throughMessageId` :
+ * dernier message compté, la réponse qui vient d'être écrite.
+ */
+function setTokenCount(id, tokenCount, throughMessageId = null) {
   getDb()
-    .prepare('UPDATE conversations SET token_count = ? WHERE id = ?')
-    .run(tokenCount, id)
+    .prepare('UPDATE conversations SET token_count = ?, token_count_through = ? WHERE id = ?')
+    .run(tokenCount, throughMessageId, id)
+}
+
+/** Dernier compte de tokens rendu par le modèle, s'il vaut encore : { tokens, throughMessageId } ou null. */
+function getTokenMeasure(id) {
+  const row = getDb().prepare('SELECT token_count, token_count_through FROM conversations WHERE id = ?').get(id)
+  return row?.token_count > 0 && row.token_count_through ? { tokens: row.token_count, throughMessageId: row.token_count_through } : null
+}
+
+/** Résumé le plus avancé du début de la conversation, ou null (utils/chatSummary.js). */
+function getSummary(id) {
+  return getDb()
+    .prepare(
+      `SELECT s.through_message_id AS throughMessageId, s.text, s.messages, s.created_at AS createdAt
+         FROM conversation_summaries s JOIN messages m ON m.id = s.through_message_id
+        WHERE s.conversation_id = ? ORDER BY m.rowid DESC LIMIT 1`
+    )
+    .get(id) || null
+}
+
+/** Garde le résumé des `messages` premiers messages, jusqu'à `throughMessageId` compris. */
+function saveSummary(id, { throughMessageId, text, messages }) {
+  const db = getDb()
+  db.prepare(
+    `INSERT OR REPLACE INTO conversation_summaries (through_message_id, conversation_id, text, messages, created_at)
+     VALUES (?, ?, ?, ?, ?)`
+  ).run(throughMessageId, id, text, messages, Date.now())
+  // Le dernier compte de tokens portait sur les messages entiers.
+  db.prepare('UPDATE conversations SET token_count_through = NULL WHERE id = ?').run(id)
+}
+
+/** Le contenu de ce message change ou disparaît : oublie les résumés et le compte de tokens qui le couvrent. */
+function forgetFrom(conversationId, messageId) {
+  const rowid = getMessageRowid(conversationId, messageId)
+  if (rowid == null) return
+  const db = getDb()
+  db.prepare(
+    `DELETE FROM conversation_summaries
+      WHERE conversation_id = ? AND (SELECT rowid FROM messages WHERE id = through_message_id) >= ?`
+  ).run(conversationId, rowid)
+  db.prepare(
+    `UPDATE conversations SET token_count_through = NULL
+      WHERE id = ? AND (SELECT rowid FROM messages WHERE id = token_count_through) >= ?`
+  ).run(conversationId, rowid)
 }
 
 /** Épingle / désépingle une conversation. */
@@ -222,6 +268,7 @@ function getMessageRowid(conversationId, messageId) {
 
 /** Supprime UN message d'une conversation. */
 function deleteMessage(conversationId, messageId) {
+  forgetFrom(conversationId, messageId)
   getDb()
     .prepare('DELETE FROM messages WHERE id = ? AND conversation_id = ?')
     .run(messageId, conversationId)
@@ -234,6 +281,7 @@ function deleteMessage(conversationId, messageId) {
  * quand l'utilisateur MODIFIE son message (= nouvel envoi).
  */
 function updateMessageContent(conversationId, messageId, content, error = null, { touchCreatedAt = false } = {}) {
+  forgetFrom(conversationId, messageId)
   if (touchCreatedAt) {
     getDb()
       .prepare(
@@ -275,8 +323,8 @@ function deleteMessagesFrom(conversationId, messageId, { inclusive = false } = {
 /**
  * Duplique une conversation en une NOUVELLE, en copiant les messages depuis le
  * début jusqu'au message `throughMessageId` INCLUS (« fork à partir d'ici »).
- * Conserve projet, fournisseur, modèle, ordre et pièces jointes. Renvoie la
- * nouvelle conversation complète (avec ses messages), ou null si la source manque.
+ * Conserve projet, fournisseur, modèle, ordre, pièces jointes et résumés du début.
+ * Renvoie la nouvelle conversation complète (avec ses messages), ou null si la source manque.
  */
 function forkConversation({ sourceId, throughMessageId, newId, title }) {
   const db = getDb()
@@ -305,14 +353,22 @@ function forkConversation({ sourceId, throughMessageId, newId, title }) {
     now
   )
   const insert = db.prepare(
-    `INSERT INTO messages (id, conversation_id, role, content, error, attachments, created_at, tool_events, tool_history)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    `INSERT INTO messages (id, conversation_id, role, content, error, attachments, created_at, tool_events, tool_history, mentions, context)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   )
   const copyAll = db.transaction((list) => {
     const rewrite = (value) => value?.replaceAll(`/api/artifacts/${encodeURIComponent(sourceId)}?`, `/api/artifacts/${encodeURIComponent(newId)}?`) ?? value
-    list.forEach((m, i) => {
-      insert.run(`${newId}_m${i}`, newId, m.role, m.content, m.error, m.attachments, m.created_at, rewrite(m.tool_events), rewrite(m.tool_history))
-    })
+    const ids = new Map(list.map((m, i) => [m.id, `${newId}_m${i}`]))
+    for (const m of list) {
+      insert.run(ids.get(m.id), newId, m.role, m.content, m.error, m.attachments, m.created_at, rewrite(m.tool_events), rewrite(m.tool_history), m.mentions, m.context)
+    }
+    // Résumés et compte de tokens qui ne couvrent que des messages copiés.
+    const summaries = db.prepare('SELECT * FROM conversation_summaries WHERE conversation_id = ?').all(sourceId)
+    const keep = db.prepare('INSERT INTO conversation_summaries (through_message_id, conversation_id, text, messages, created_at) VALUES (?, ?, ?, ?, ?)')
+    for (const s of summaries) {
+      if (ids.has(s.through_message_id)) keep.run(ids.get(s.through_message_id), newId, s.text, s.messages, s.created_at)
+    }
+    db.prepare('UPDATE conversations SET token_count_through = ? WHERE id = ?').run(ids.get(src.token_count_through) ?? null, newId)
   })
   try { require('../utils/tools/storage').copyWorkspace(sourceId, newId) }
   catch (error) { db.prepare('DELETE FROM conversations WHERE id = ?').run(newId); throw error }
@@ -321,8 +377,10 @@ function forkConversation({ sourceId, throughMessageId, newId, title }) {
 }
 
 /**
- * Historique pour l'envoi au modèle. Pour les messages porteurs d'images, le
- * contenu est construit au format multimodal compatible OpenAI :
+ * Historique pour l'envoi au modèle, message par message : [{ id, role, messages }], où
+ * `messages` est ce que le modèle reçoit pour ce message (plusieurs avec des appels d'outils).
+ * Pour les messages porteurs d'images, le contenu est construit au format multimodal compatible
+ * OpenAI :
  *   content: [ {type:'text', text}, {type:'image_url', image_url:{url: dataUrl}}, … ]
  * (nécessite un modèle vision). Les messages sans pièce jointe restent en texte.
  *
@@ -330,8 +388,8 @@ function forkConversation({ sourceId, throughMessageId, newId, title }) {
  * (exclu) — utilisé pour régénérer une réponse « en place » à partir du contexte
  * qui la précède.
  */
-function getHistory(conversationId, { beforeMessageId } = {}) {
-  let sql = 'SELECT role, content, attachments, tool_history, context FROM messages WHERE conversation_id = ?'
+function getHistoryRows(conversationId, { beforeMessageId } = {}) {
+  let sql = 'SELECT id, role, content, attachments, tool_history, context FROM messages WHERE conversation_id = ?'
   const params = [conversationId]
   if (beforeMessageId) {
     const rowid = getMessageRowid(conversationId, beforeMessageId)
@@ -344,20 +402,27 @@ function getHistory(conversationId, { beforeMessageId } = {}) {
   return getDb()
     .prepare(sql)
     .all(...params)
-    .flatMap((m) => {
-      const toolHistory = parseAttachments(m.tool_history)
-      if (m.role === 'assistant' && toolHistory.length) return recoverToolHistory(toolHistory)
-      const images = parseAttachments(m.attachments).filter((a) => a && a.dataUrl)
-      // Contexte des mentions « @ » : envoyé au modèle, jamais affiché dans la bulle.
-      const text = m.context ? `${m.content}\n\n${m.context}` : m.content
-      if (images.length === 0) return { role: m.role, content: text }
-      const parts = []
-      if (text) parts.push({ type: 'text', text })
-      for (const img of images) {
-        parts.push({ type: 'image_url', image_url: { url: img.dataUrl } })
-      }
-      return { role: m.role, content: parts }
-    })
+    .map((m) => ({ id: m.id, role: m.role, messages: modelMessages(m) }))
+}
+
+function modelMessages(m) {
+  const toolHistory = parseAttachments(m.tool_history)
+  if (m.role === 'assistant' && toolHistory.length) return recoverToolHistory(toolHistory)
+  const images = parseAttachments(m.attachments).filter((a) => a && a.dataUrl)
+  // Contexte des mentions « @ » : envoyé au modèle, jamais affiché dans la bulle.
+  const text = m.context ? `${m.content}\n\n${m.context}` : m.content
+  if (images.length === 0) return [{ role: m.role, content: text }]
+  const parts = []
+  if (text) parts.push({ type: 'text', text })
+  for (const img of images) {
+    parts.push({ type: 'image_url', image_url: { url: img.dataUrl } })
+  }
+  return [{ role: m.role, content: parts }]
+}
+
+/** Le même historique, à plat. */
+function getHistory(conversationId, opts) {
+  return getHistoryRows(conversationId, opts).flatMap((row) => row.messages)
 }
 
 // Extrait un passage autour de la 1ʳᵉ occurrence d'un terme (pour l'aperçu).
@@ -409,6 +474,30 @@ function userMessagesWith(text, { limit = 200 } = {}) {
     .map((r) => String(r.content || ''))
 }
 
+// Requête préparée une fois par base : la recherche l'exécute pour chaque discussion.
+let textsOf = { db: null, statement: null }
+
+/**
+ * Textes des messages d'une discussion, dans l'ordre, une page à la fois : [[position, texte], …].
+ * Rien d'autre n'est lu : la recherche (utils/chatSearch.js) en parcourt des milliers et ne
+ * s'intéresse qu'à quelques-uns (`messageAt`).
+ */
+function readTexts(conversationId, { offset = 0, limit = 100 } = {}) {
+  const db = getDb()
+  if (textsOf.db !== db) {
+    textsOf = {
+      db,
+      statement: db.prepare('SELECT rowid, content FROM messages WHERE conversation_id = ? ORDER BY created_at ASC, rowid ASC LIMIT ? OFFSET ?').raw(),
+    }
+  }
+  return textsOf.statement.all(conversationId, limit, offset)
+}
+
+/** Message trouvé à cette position : { id, role, createdAt }. */
+function messageAt(position) {
+  return getDb().prepare('SELECT id, role, created_at AS createdAt FROM messages WHERE rowid = ?').get(position)
+}
+
 /**
  * Recherche par mots-clés dans le contenu des messages, TOUTES discussions
  * confondues. Renvoie des extraits avec le titre de la discussion d'origine.
@@ -455,6 +544,9 @@ module.exports = {
   setConversationReasoning,
   touchConversation,
   setTokenCount,
+  getTokenMeasure,
+  getSummary,
+  saveSummary,
   setPinned,
   deleteConversation,
   markMemorySynced,
@@ -468,6 +560,9 @@ module.exports = {
   forkConversation,
   userMessagesWith,
   getHistory,
+  getHistoryRows,
+  readTexts,
+  messageAt,
   searchMessages,
   recentUserMessages,
 }

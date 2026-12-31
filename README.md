@@ -2,127 +2,136 @@
 
 # HectorLLM
 
-A **desktop** chat interface for your **local LLMs**: a **native Rust (egui) client**
-on top of a **local Node/Express server** (an architecture inspired by AnythingLLM
-and by the local-first spirit of **Claude Desktop**), with **Hector Code**, a
-Claude Code–style programming agent that works in your folders.
-It works with **Ollama**, **LM Studio** and **llama.cpp** (and any OpenAI-compatible
-server); the cloud APIs (**Claude**, **GPT**, **Gemini**) are optional, and your
-**Claude subscription** can be used in Hector Code through the official Claude Code.
-Conversations and memory stay local. Web tools and cloud providers are optional:
-when they are used, their requests leave the machine.
+HectorLLM is a Windows application for talking to the language models that run on your own
+computer, through **LM Studio**, **Ollama** or **llama.cpp**. It also includes
+**Hector Code**, a programming agent in the style of Claude Code that reads and edits the
+files of a folder you choose.
 
-The interface is in French: this README gives each label as it appears in the app,
+![The chat, dark theme: a reply with a block of Python code and a table](docs/images/chat.png)
+
+[Installation](#installation) · [Using the chat](#using-the-chat) ·
+[Hector Code](#hector-code) · [Model providers](#model-providers) ·
+[Architecture](#architecture) · [Development](#development) · [License](#license)
+
+The interface is in French. This README gives each label as it appears in the application,
 with its meaning in English.
 
-![stack](https://img.shields.io/badge/Rust-egui_0.37-B7410E) ![stack](https://img.shields.io/badge/Express-4-000000) ![stack](https://img.shields.io/badge/SQLite-better--sqlite3-003B57)
+## What it does
 
-## Architecture
+- **Chat** with your local models: replies appear as they are written, with formatted text,
+  tables, highlighted code and charts. Several conversations can answer at the same time.
+- **Attached files**: PDF, Word, spreadsheets, presentations, e-mails, code and images.
+- **Hector Code**: an agent that reads and edits code, runs commands, uses a browser and a
+  terminal, and asks before acting, depending on the permission mode you choose.
+- **Tools for the model**: web search without an API key, page reading, memory, calculations
+  in a sandbox, scheduled tasks, and connectors to services such as Notion, Linear or GitHub
+  (MCP).
+- **Dictation**: speech is recognised on your computer.
+- **Your model server stays in charge**: by default HectorLLM sends no temperature, no reply
+  length and no context size.
 
-```
-client/ (Rust + egui, HectorLLM.exe)  ──REST + SSE──▶  server/ (Express + SQLite)  ──▶  local LLM
-        └── starts "node server/index.js" (Windows job) or attaches to :3001
-```
+Conversations, memory and settings stay on your computer. Requests leave it when you use a
+web tool, a connector or a cloud provider, when you download a dictation model, and when
+HectorLLM asks GitHub whether a new version exists (this check can be turned off). The cloud providers (**Claude**, **GPT** and
+**Gemini**, with your own API key) are optional, and Hector Code can also use your
+**Claude subscription** through the official Claude Code.
 
-- **`client/`** — the native application (Cargo workspace, egui 0.37): one crate per
-  domain (`core`, `chat`, `settings`, `code-model`, `code-transcript`, `code`, `gateway`, `app`).
-  It starts the server without a console window and stops it when it exits, or attaches
-  to a server that is already running (development). Conventions and tests:
-  **[client/AGENTS.md](client/AGENTS.md)** (in French).
-- **`server/`** — Express: providers as **classes**, **SQLite** persistence,
-  REST/SSE endpoints. It can run on its own (`node server/index.js`).
+![Hector Code: a request, the change made to a file and the result of the tests](docs/images/hector-code.png)
 
-## Quick start
+## Installation
 
-Requirements: **Node.js 22+** and **Rust** (MSVC toolchain on Windows).
+You need Windows (64-bit, x64) and a model server: [LM Studio](https://lmstudio.ai/),
+[Ollama](https://ollama.com/) or
+[llama.cpp](https://github.com/ggml-org/llama.cpp). No version is published for macOS or
+Linux.
 
-```bash
-# 1. Install the server dependencies (npm workspaces monorepo)
-npm install
+1. Open the [latest release](https://github.com/SerenityG4K/HectorLLM/releases/latest) and
+   download `HectorLLM-<version>-windows-x64.zip` (about 110 MB).
+2. Extract it into a folder of your own, outside `Program Files`: updates replace the files
+   in place, without administrator rights.
+3. Run `HectorLLM\HectorLLM.exe`. Node.js is in the archive: you do not need to install it.
+4. On first launch, an assistant asks for a model server, a default model and your first
+   name. « Configurer plus tard » (Set up later) skips the model. Everything can be changed
+   afterwards in **Réglages** (Settings), from the user area at the bottom of the sidebar.
 
-# 2. Start a local LLM server, for example:
-#    Ollama    -> ollama serve   (then: ollama pull llama3.2)
-#    LM Studio -> "Local Server" tab > Start   (http://127.0.0.1:1234)
+`HectorLLM.exe` is not code-signed. Each release comes with the SHA-256 fingerprint of its
+archive (`.sha256` file); to compare it with your download, in PowerShell:
 
-# 3. Development: server in --watch mode + native client
-npm run dev
-#    or only the client (it starts the server itself):
-npm start
-```
-
-On first launch, an assistant sets up the first **provider** and **model**. Everything
-else is set in ⚙ **Réglages** (Settings), from the user area at the bottom of the
-sidebar.
-
-## Build / distribution
-
-```bash
-npm run build     # client in release mode (client/target/release/HectorLLM.exe)
-npm run package   # release\HectorLLM\: HectorLLM.exe + node.exe + server\ (production dependencies)
-npm test          # server tests, then client tests (unit + off-screen interface)
+```powershell
+Get-FileHash HectorLLM-<version>-windows-x64.zip
 ```
 
-Data stays in `~/.hectorllm` (or `HECTOR_DATA_DIR`). Interface preferences (Chat/Code
-mode, window size…) are in `%APPDATA%\HectorLLM\client.json`. Useful variables:
-`HECTOR_PORT` (server port, 3001 by default), `HECTOR_NODE` and `HECTOR_SERVER_DIR`
-(forced locations of Node and of the server).
+For Hector Code, [Git for Windows](https://git-scm.com/download/win) is recommended: it
+provides the `Bash` tool and what the Git panel needs. Without it, Hector Code uses
+PowerShell. The integrated browser panel needs the Microsoft Edge WebView2 Runtime.
 
-### Install and update
+### Connect a model server
 
-Versions are published on GitHub, under
-[Releases](https://github.com/SerenityG4K/HectorLLM/releases).
+| Server | Start it | Address used by default |
+| --- | --- | --- |
+| LM Studio | load a model, then start the local server | `http://127.0.0.1:1234/v1` |
+| Ollama | `ollama serve` if Ollama is not already running, then `ollama pull llama3.2` | `http://127.0.0.1:11434` |
+| llama.cpp | `llama-server -m model.gguf` | `http://127.0.0.1:8080/v1` |
 
-- **Install:** unzip `HectorLLM-<version>-windows-x64.zip` wherever you like, then run
-  `HectorLLM\HectorLLM.exe`. Node.js ships with the archive.
-- **Update:** when a new version is out, a card appears at the bottom of the sidebar. Click
-  « Installer » (Install) and HectorLLM does the rest: it downloads the version, checks its
-  SHA-256 fingerprint, then closes and reopens in the new version.
-  - Nothing is cut short: the restart waits for running sessions, replies and commands, for
-    the preview servers Hector Code started (the card names them), and for a message you have
-    started to write. « Installer maintenant » (Install now) skips
-    the wait, « Plus tard » (Later) cancels.
-  - The same button is in **Réglages › Mises à jour** (Settings › Updates), with the release
-    notes.
-  - HectorLLM asks GitHub for its latest version when it opens, then at most once every
-    12 hours. Only that question is sent; the check can be turned off in the same tab.
-  - The previous version stays in `HectorLLM\.previous\`. If the replacement fails, it
-    is put back in place and started again.
-  - Your data (`~/.hectorllm`) is never touched.
-- **A copy built from source** is never overwritten: the published version is installed next
-  to it, in the repository's `release\HectorLLM`, and that copy opens.
+« Tester la connexion » (Test the connection) checks the address. Tools and Hector Code need a
+model that supports function calling.
 
-### Publish a version
+### Context window for Hector Code
 
-1. Put the same version in `client/Cargo.toml`, `package.json` and
-   `server/package.json`.
-2. Commit your changes.
-3. Run:
+Hector Code's instructions and tools take about 28,000 tokens before your first message.
+Load the model with a context window of **64k tokens or more**; with 32k, the conversation is
+summarized almost at once. The size is chosen in the model server, not in HectorLLM:
 
-   ```powershell
-   powershell -ExecutionPolicy Bypass -File client\scripts\release.ps1
-   ```
+- **LM Studio**: the context length, when you load the model;
+- **Ollama**: the context length in its settings, or `OLLAMA_CONTEXT_LENGTH=65536` in the
+  environment of `ollama serve`;
+- **llama.cpp**: `llama-server -c 65536` (divided between the slots if you use `--parallel`
+  without `--kv-unified`).
 
-The script:
-- builds the package (in `client\target\package`, without touching the running
-  application);
-- creates the `v<version>` tag;
-- publishes the GitHub release with the archive and its fingerprint (`.sha256`),
-  through `gh`.
+A larger window uses more memory. The chat alone works with less.
 
-## Features
+### Updates
 
-- 💬 Chat **streamed over SSE** token by token, with a **Stop** button.
-- 🔌 **Multiple local providers** (Ollama, LM Studio, llama.cpp) — providers as classes,
-  extensible.
-- 🗂️ Multiple conversations, persisted in **SQLite** on the server.
-- 🎨 **Markdown** rendering + syntax highlighting.
-- ⚡ **Parallel conversations**: each conversation answers on its own, and the sidebar
+When a new version is out, a card appears at the bottom of the sidebar. Click
+« Installer » (Install) and HectorLLM does the rest: it downloads the version, checks its
+SHA-256 fingerprint, then closes and reopens in the new version.
+
+- Nothing is cut short: the restart waits for running sessions, replies and commands, for
+  the preview servers Hector Code started (the card names them), and for a message you have
+  started to write. « Installer maintenant » (Install now) skips
+  the wait, « Plus tard » (Later) cancels.
+- The same button is in **Réglages › Mises à jour** (Settings › Updates), with the release
+  notes.
+- HectorLLM asks GitHub for its latest version when it opens, then at most once every
+  12 hours. Only that question is sent; the check can be turned off in the same tab.
+- The previous version stays in `HectorLLM\.previous\`. If the replacement fails, it
+  is put back in place and started again.
+- Your data (`~/.hectorllm`) is never touched.
+
+To uninstall, delete the `HectorLLM` folder. Your data is in `%USERPROFILE%\.hectorllm` and the
+interface preferences in `%APPDATA%\HectorLLM`: delete them too if you no longer want them.
+
+## Using the chat
+
+Replies are streamed token by token; the **Stop** button interrupts them at once.
+Conversations are saved in SQLite on the server. When the model runs a tool, the call
+appears in the chat with its result or its error.
+
+- **Parallel conversations**: each conversation answers on its own, and the sidebar
   shows which ones are working. While a reply is being written, a new message joins its
   conversation's **queue** and is sent at the end of the turn — or right away with
   « Envoyer maintenant » (Send now), which **cuts** the current reply, like Stop, and sends
   the message at once. The model sees what it had already written. Hector Code sessions work
   the same way, commands (`/`, `!`, `#`) included.
-- ↩️ **Reply to part of a message** (chat and Hector Code): select a passage, then
+- **Model**: the button under the input box shows the model that will answer and opens the list
+  of all your providers' models. The choice applies from the next message, in this conversation
+  and the following ones.
+- **Search** (`Ctrl+F`): finds words in the titles and messages of all your conversations,
+  ignoring accents and case, and opens the conversation at the message found.
+- **Long conversations**: when a conversation approaches the model's context limit, its
+  beginning is summarized for the model. Your messages stay on screen, and a separator shows
+  where the summary stops; click it to read the summary.
+- **Reply to part of a message** (chat and Hector Code): select a passage, then
   right-click it and choose « Joindre comme contexte » (Attach as context). The same
   button also appears in the message's actions, and the menu also offers « Copier »
   (Copy). The excerpt is attached as context, as a card above the input box (the cross
@@ -130,7 +139,7 @@ The script:
   the model reads as a reply to that passage, and the bubble shows it again as a card.
   In Hector Code, a « / », « ! » or « # » command is sent on its own: the excerpt waits
   for the next request.
-- 🖼️ **Image and video viewer** (chat and Hector Code): images and videos the AI hands
+- **Image and video viewer** (chat and Hector Code): images and videos the AI hands
   over appear as thumbnails, and a click opens them over the application. The same viewer
   opens screenshots, images you attached, and image or video paths quoted in a Hector Code
   reply.
@@ -142,17 +151,45 @@ The script:
     Windows cannot read can be opened in another application.
   - Keyboard: `←` `→` or `Page Up`/`Page Down` for the previous and next file (`←` `→` move
     by 5 seconds in a video), `Space`, `M` (sound), `F` (full screen), `Esc`.
-- 🔒 Sandboxed renderer; all LLM traffic goes through the local server.
-- 🛠️ Tools the model can run: web search, page reading, memory reading/search,
-  adding, correcting and deleting memories. Each call appears in the chat, with its
-  result or its error.
-- 🧑‍💻 **Hector Code**: a programming agent in your folders (reading, editing, shell,
-  search, web, tasks, sub-agents), permission modes, rewind, with the model of your
-  choice or your Claude subscription.
-- ☁️ Optional **cloud providers**: Anthropic API (Claude), OpenAI (GPT), Google Gemini,
-  with keys stored locally and never sent back to the interface.
-- 🎛️ **No intervention on inference** by default: HectorLLM imposes neither a
-  temperature nor a reply length; the model's server decides.
+- **Dictation** (chat and Hector Code): the microphone button of the input box or
+  `Ctrl+Shift+D`; `Esc` cancels. The text is written at the cursor while you speak and is never
+  sent on its own. The first time, a panel offers three models to download (whisper.cpp and
+  Parakeet); recognition then runs on the processor of the server's machine, without any
+  online service. Model, language and microphone are in Réglages › Voix (Settings › Voice).
+- **Scheduled tasks** (clock icon in the sidebar, or ask the model): a message sent once,
+  every hour, every day, on weekdays, every week, every month or according to a cron
+  expression, in a new conversation or always the same one. Deadlines missed while the
+  application was closed are caught up at startup.
+- **Tools menu** below the input box: web search, page reading, memory, scheduled tasks
+  and connectors, each toggled in one click.
+- **Custom instructions** (Réglages › Instructions): several instructions, each one
+  switchable and reserved for the chat, for Hector Code or for both.
+- **Dark theme** (Réglages › Apparence — Appearance): light, dark or the Windows theme.
+- **Animations** (Réglages › Apparence): transitions between screens, messages that make
+  an entrance (a cascade when a conversation opens, a bubble that blooms when sent), a
+  reply written at a smoothed pace, highlights that glide to the chosen item, menus and
+  windows that bloom, a soft ripple from the point where you press any clickable item,
+  disclosure chevrons that turn, and unfolded content that slides in with a fade.
+  « Système » follows Windows' animation setting; « Réduites » (Reduced) puts
+  everything straight in place.
+- **Hector Buddy**: the mascot, a small creature that follows you around the app: on the
+  message box, on the windows you open, on its own little island on the welcome screens.
+  It looks up while the model thinks, taps while it works, hops when Hector waits for your
+  answer and celebrates a finished reply. When nothing happens, it reads a book or plays on its
+  handheld console, then falls asleep. It dresses for
+  **winter** (woolly hat, snowflakes, hot chocolate) and for **summer** (straw hat,
+  sunglasses, surfing). Click to pet it, click twice for a somersault, rub it and it purrs,
+  pick it up, throw it along the edge, right-click to hide it; it catches the files you drop
+  and sends your message off as a paper plane. Outfit in Réglages › Apparence. It never speaks
+  and never calls the model.
+- **Snow**, from December to February: a short snowfall now and then, behind the messages. It
+  settles on the message box, where Hector Buddy digs, sleds, throws snowballs and builds a
+  snowman. The snow has its own little physics: run the pointer along the box to roll a ball,
+  grab it and throw it at him (he throws back). A really big one buries him, and he climbs out
+  of the heap. Stack two balls and he comes to finish your snowman. Off switch in Réglages › Apparence.
+- **A loaded screen stays smooth**: long conversations and long Hector Code sessions
+  only draw what is near the visible area (when no screen reader is running), and at
+  rest the interface no longer asks for any frame.
 
 ## Hector Code
 
@@ -263,6 +300,8 @@ In both cases:
 - Claude Code–style **hooks** (Réglages › Hector Code).
 
 ### Git panel
+
+![Hector Code with the Git panel open, light theme](docs/images/git-light.png)
 
 The branch in a session's header (or the **Git** button, `/git`, `Ctrl+Shift+G`) opens a
 panel on the right of the conversation. It works with the git installed on your computer,
@@ -515,43 +554,6 @@ orchestrator then calls `wait_for_turn` again.
 The MCP server only listens on the local machine and refuses requests whose `Host` header
 is not local (protection against DNS rebinding).
 
-## Chat: scheduled tasks, tools, instructions
-
-- **Scheduled tasks** (clock icon in the sidebar, or ask the model): a message sent once,
-  every hour, every day, on weekdays, every week, every month or according to a cron
-  expression, in a new conversation or always the same one. Deadlines missed while the
-  application was closed are caught up at startup.
-- **Tools menu** below the input box: web search, page reading, memory, scheduled tasks
-  and connectors, each toggled in one click.
-- **Custom instructions** (Réglages › Instructions): several instructions, each one
-  switchable and reserved for the chat, for Hector Code or for both.
-- **Dark theme** (Réglages › Apparence — Appearance): light, dark or the Windows theme.
-- **Animations** (Réglages › Apparence): transitions between screens, messages that make
-  an entrance (a cascade when a conversation opens, a bubble that blooms when sent), a
-  reply written at a smoothed pace, highlights that glide to the chosen item, menus and
-  windows that bloom, a soft ripple from the point where you press any clickable item,
-  disclosure chevrons that turn, and unfolded content that slides in with a fade.
-  « Système » follows Windows' animation setting; « Réduites » (Reduced) puts
-  everything straight in place.
-- **Hector Buddy**: the mascot, a small creature that follows you around the app: on the
-  message box, on the windows you open, on its own little island on the welcome screens.
-  It looks up while the model thinks, taps while it works, hops when Hector waits for your
-  answer and celebrates a finished reply. When nothing happens, it reads a book or plays on its
-  handheld console, then falls asleep. It dresses for
-  **winter** (woolly hat, snowflakes, hot chocolate) and for **summer** (straw hat,
-  sunglasses, surfing). Click to pet it, click twice for a somersault, rub it and it purrs,
-  pick it up, throw it along the edge, right-click to hide it; it catches the files you drop
-  and sends your message off as a paper plane. Outfit in Réglages › Apparence. It never speaks
-  and never calls the model.
-- **Snow**, from December to February: a short snowfall now and then, behind the messages. It
-  settles on the message box, where Hector Buddy digs, sleds, throws snowballs and builds a
-  snowman. The snow has its own little physics: run the pointer along the box to roll a ball,
-  grab it and throw it at him (he throws back). A really big one buries him, and he climbs out
-  of the heap. Stack two balls and he comes to finish your snowman. Off switch in Réglages › Apparence.
-- **A loaded screen stays smooth**: long conversations and long Hector Code sessions
-  only draw what is near the visible area (when no screen reader is running), and at
-  rest the interface no longer asks for any frame.
-
 ## Model providers
 
 Réglages › **Fournisseurs & modèle** (Providers & model): LM Studio, **llama.cpp**,
@@ -570,6 +572,10 @@ levels the template announces (`chat_template_caps.reasoning_effort_levels`), «
 (None) turns thinking off, « Par défaut » (Default) lets the server's
 `--reasoning-effort` and `--reasoning-budget` apply. Past reasoning goes back to its
 place in the history (`<think>…</think>`).
+
+With **Ollama**, the context window shown is the one the model is loaded with (4k by default
+under 24 GB of VRAM), known after the first message; raise it in Ollama's settings or with
+`OLLAMA_CONTEXT_LENGTH`.
 
 The Claude subscription (Pro/Max) does not give an API key: it is used with Hector
 Code's **Claude Code · abonnement** engine (see above).
@@ -624,14 +630,14 @@ The catalogue has **39 chat tools**, grouped as follows:
 
 Besides these: the scheduled-task tools (`schedule_create`, `schedule_list`,
 `schedule_delete`), the connector tools (`connector_list`, `connector_add`,
-`connector_update`, `connector_remove`, `connector_connect`, see "Connectors") and the
-browser tools below.
+`connector_update`, `connector_remove`, `connector_connect`, see "Connectors"), `run_code`
+(JavaScript in a sandbox, without network or disk access) and the browser tools below.
 
 **Built-in browser** (**Outils → Navigateur**, on by default). Hector opens pages in a real
 browser, reads them (accessibility tree with refs, or text), takes screenshots, clicks,
 types and fills forms: `browser_navigate`, `browser_read_page`, `browser_find`,
-`browser_action`, `browser_form_input`, `browser_page_text`, `browser_javascript`,
-`browser_tabs` (the tools of Hector Code's browser, renamed for the chat). Each
+`browser_action`, `browser_form_input`, `browser_page_text`, `browser_listen`,
+`browser_javascript`, `browser_tabs` (the tools of Hector Code's browser, renamed for the chat). Each
 conversation has its own browser: its own tabs, cookies and sign-ins, shown in a column on
 the right (globe button next to **Outils**); deleting the conversation closes its tabs and
 erases its profile. The first time a site is opened in a conversation, and the first time
@@ -778,7 +784,66 @@ history. A fork lets you continue in another conversation. The **Stop** button c
 the requests in progress; actions already carried out are kept. Regeneration offers the
 read-only tools.
 
-### Verification
+## Architecture
+
+A **native Rust client (egui)** on top of a **local Node/Express server**, an architecture
+inspired by AnythingLLM and by the local-first spirit of Claude Desktop. All model traffic goes
+through the local server.
+
+![stack](https://img.shields.io/badge/Rust-egui_0.37-B7410E) ![stack](https://img.shields.io/badge/Express-4-000000) ![stack](https://img.shields.io/badge/SQLite-better--sqlite3-003B57)
+
+```
+client/ (Rust + egui, HectorLLM.exe)  ──REST + SSE──▶  server/ (Express + SQLite)  ──▶  local LLM
+        └── starts "node server/index.js" (Windows job) or attaches to :3001
+```
+
+- **`client/`** — the native application (Cargo workspace, egui 0.37): one crate per
+  domain (`core`, `chat`, `settings`, `code-model`, `code-transcript`, `code`, `gateway`,
+  `browser`, `terminal`, `computer`, `app`).
+  It starts the server without a console window and stops it when it exits, or attaches
+  to a server that is already running (development). Conventions and tests:
+  **[client/AGENTS.md](client/AGENTS.md)** (in French).
+- **`server/`** — Express: providers as **classes**, **SQLite** persistence,
+  REST/SSE endpoints. It can run on its own (`node server/index.js`).
+
+## Development
+
+### Run from source
+
+Requirements: **Node.js 22+** and **Rust 1.95+** (MSVC toolchain on Windows).
+
+```bash
+# 1. Install the server dependencies (npm workspaces monorepo)
+npm install
+
+# 2. Start a local LLM server, for example:
+#    Ollama    -> ollama serve   (then: ollama pull llama3.2)
+#    LM Studio -> "Local Server" tab > Start   (http://127.0.0.1:1234)
+
+# 3. Development: server in --watch mode + native client
+npm run dev
+#    or only the client (it starts the server itself):
+npm start
+```
+
+**A copy built from source** is never overwritten: the published version is installed next
+to it, in the repository's `release\HectorLLM`, and that copy opens.
+
+### Build and test
+
+```bash
+npm run build     # client in release mode (client/target/release/HectorLLM.exe)
+npm run package   # release\HectorLLM\: HectorLLM.exe + node.exe + server\ (production dependencies)
+npm test          # server tests, then client tests (unit + off-screen interface)
+```
+
+Data stays in `~/.hectorllm` (or `HECTOR_DATA_DIR`). Interface preferences (Chat/Code
+mode, window size…) are in `%APPDATA%\HectorLLM\client.json`. Useful variables:
+`HECTOR_PORT` (server port, 3001 by default), `HECTOR_NODE` and `HECTOR_SERVER_DIR`
+(forced locations of Node and of the server).
+
+`package` also puts a short `LISEZMOI.txt` in the folder; `client/scripts/package.ps1 -Zip`
+adds the archive and its fingerprint.
 
 `npm test` runs the isolated tests (SQLite, memory, files, local and simulated cloud LLM
 providers, MCP, search, Hector Code and its Claude Code engine against a fake binary
@@ -792,6 +857,30 @@ web research loop (search, reading, citation). The identifier must be that of a 
 that is already loaded: `GET http://127.0.0.1:1234/api/v0/models` gives the state of
 each. Simulated tests do not prove the reliability of a real model.
 
+The images of this README come from an ignored test, on made-up data (from `client/`):
+
+```bash
+cargo test -p hectorllm --test ui_screenshots -- --ignored
+```
+
+### Publish a version
+
+1. Put the same version in `client/Cargo.toml`, `package.json` and
+   `server/package.json`.
+2. Commit your changes.
+3. Run:
+
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File client\scripts\release.ps1
+   ```
+
+The script:
+- builds the package (in `client\target\package`, without touching the running
+  application);
+- creates the `v<version>` tag;
+- publishes the GitHub release with the archive and its fingerprint (`.sha256`),
+  through `gh`.
+
 ## Documentation
 
 Full architecture, REST/SSE API, and a guide to **adding a provider** or **workspaces**:
@@ -799,4 +888,4 @@ Full architecture, REST/SSE API, and a guide to **adding a provider** or **works
 
 ## License
 
-MIT
+[MIT](LICENSE)

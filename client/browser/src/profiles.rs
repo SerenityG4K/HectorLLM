@@ -17,6 +17,8 @@ pub const PREFIX: &str = "hc-";
 const DIR_PREFIX: &str = "WV2Profile_";
 /// Liste des profils à effacer au prochain démarrage.
 const PENDING_FILE: &str = "profils-a-effacer.txt";
+/// Identité de la base dont les sessions ont créé ces profils.
+const BASE_FILE: &str = "base-des-sessions.txt";
 /// Longueur maximale d'un nom de profil WebView2.
 const MAX_NAME: usize = 64;
 
@@ -97,6 +99,23 @@ pub fn purge(data_dir: &Path) -> Vec<String> {
     done
 }
 
+/// Ces profils viennent-ils de la base `base` ? Une session absente d'une autre base (essai,
+/// dossier de données changé, base remise à neuf) n'est pas supprimée pour autant : ses cookies
+/// et ses connexions restent. Sans identité notée : on note celle-ci, sans rien effacer.
+pub fn belongs_to(data_dir: &Path, base: &str) -> bool {
+    let path = data_dir.join(BASE_FILE);
+    match std::fs::read_to_string(&path) {
+        Ok(known) => known.trim() == base,
+        Err(e) => {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                let _ = std::fs::create_dir_all(data_dir);
+                let _ = std::fs::write(path, base);
+            }
+            false
+        }
+    }
+}
+
 /// Profils de session présents sur le disque dont la session n'existe plus.
 pub fn stale(data_dir: &Path, live_sessions: &[String]) -> Vec<String> {
     let live: HashSet<String> = live_sessions.iter().map(|s| profile_name(s)).collect();
@@ -120,6 +139,16 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn another_database_never_erases_the_profiles() {
+        let dir = temp("base");
+        assert!(!belongs_to(&dir, "11"), "première rencontre : notée, rien d'effacé");
+        assert!(belongs_to(&dir, "11"));
+        assert!(!belongs_to(&dir, "22"), "autre base : ses sessions ne sont pas celles-ci");
+        assert!(belongs_to(&dir, "11"), "l'identité notée ne change pas");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

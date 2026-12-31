@@ -208,15 +208,70 @@ test('fenêtre de contexte : relue au serveur du modèle à chaque demande ; dé
   const { api } = await startApp(t)
   const root = makeProject('fenetre')
   assert.equal((await api('POST', '/sessions', { root, id: 'sess-ctx' })).status, 201)
-  const read = async () => (await api('GET', '/sessions/sess-ctx/context')).data
+  const read = async () => (await api('GET', '/sessions/sess-ctx/context')).data.contextLength
   loaded.context = 8192
-  assert.deepEqual(await read(), { contextLength: 8192 })
+  assert.equal(await read(), 8192)
   loaded.context = 131072
-  assert.deepEqual(await read(), { contextLength: 131072 }, 'rechargé avec une autre fenêtre')
+  assert.equal(await read(), 131072, 'rechargé avec une autre fenêtre')
   assert.equal((await api('GET', '/sessions/sess-ctx')).data.contextLength, 131072)
   loaded.context = null
-  assert.deepEqual(await read(), { contextLength: null })
+  assert.equal(await read(), null)
   assert.equal((await api('GET', '/sessions/absente/context')).status, 404)
+})
+
+test('besoin en contexte d’une session : donné avec la fenêtre, suit le modèle choisi ; null pour Claude Code et une fenêtre supposée', async (t) => {
+  await fakeModel(t)
+  const { api } = await startApp(t)
+  const root = makeProject('besoin')
+  const json = (res, body) => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(body)) }
+  const ollama = await listen(t, (req, res) => json(res, req.url === '/api/ps' ? { models: [{ name: 'llama3:latest', context_length: 4096 }] } : {}))
+  const silent = await listen(t, (_req, res) => json(res, { data: [{ id: 'muet' }] }))
+  settings.saveSettings({ providers: [
+    ...settings.loadSettings().providers.filter((p) => !['ollama', 'muet'].includes(p.id)),
+    { id: 'ollama', type: 'ollama', label: 'Ollama', baseUrl: ollama, enabled: true },
+    { id: 'muet', type: 'openai-compatible', label: 'Serveur muet', baseUrl: `${silent}/v1`, enabled: true },
+  ] })
+  assert.equal((await api('POST', '/sessions', { root, id: 'sess-need' })).status, 201)
+  const open = async () => (await api('GET', '/sessions/sess-need')).data
+  const { contextLength, contextNeed } = await open()
+  assert.equal(contextLength, 65536)
+  assert.ok(contextNeed.fixed < contextNeed.minimum && contextNeed.minimum < contextNeed.comfortable, JSON.stringify(contextNeed))
+  assert.match(contextNeed.advice, /^rechargez-le dans LM Studio avec /)
+  assert.deepEqual((await api('GET', '/sessions/sess-need/context')).data, { contextLength, contextNeed }, 'même réponse sur la route légère')
+
+  assert.equal((await api('PATCH', '/sessions/sess-need', { providerId: 'ollama', model: 'llama3' })).status, 200)
+  const other = await open()
+  assert.equal(other.contextLength, 4096)
+  assert.match(other.contextNeed.advice, /dans les réglages d’Ollama/)
+
+  assert.equal((await api('PATCH', '/sessions/sess-need', { providerId: 'muet', model: 'muet' })).status, 200)
+  const unknown = await open()
+  assert.equal(unknown.contextLength, 32768, 'fenêtre dont le moteur se sert, faute de mieux')
+  assert.equal(unknown.contextNeed, null, 'aucun avertissement sur une supposition')
+
+  assert.equal((await api('POST', '/sessions', { root, id: 'sess-need-cc', engine: 'claude-code' })).status, 201)
+  assert.equal((await api('GET', '/sessions/sess-need-cc')).data.contextNeed, null)
+})
+
+test('modèle chargé trop petit : premier message refusé avec la consigne d’Hector Code, pour l’utilisateur comme pour un orchestrateur', { skip: !engineReady && 'engine.js absent' }, async (t) => {
+  const { script, requests, loaded } = await fakeModel(t)
+  const { base, api } = await startApp(t)
+  loaded.context = 8192
+  const refuse = (_body, _req, res) => {
+    res.writeHead(400, { 'Content-Type': 'application/json' })
+    res.end(JSON.stringify({ error: 'Trying to keep the first 28345 tokens when context the overflows. However, the model is loaded with context length of only 8192 tokens, which is not enough.' }))
+  }
+  script.push(refuse, refuse)
+  assert.equal((await api('POST', '/sessions', { root: makeProject('petit'), id: 'sess-small' })).status, 201)
+  const stream = openEvents(t, base, 'sess-small')
+  const wanted = /^Ce modèle est chargé avec 8k de contexte\. Hector Code en demande au moins \d+k : rechargez-le dans LM Studio avec \d+k ou plus, puis renvoyez votre message\./
+  assert.equal((await api('POST', '/sessions/sess-small/turn', { text: 'Bonjour' })).status, 202)
+  assert.match((await stream.waitFor(type('turn_end'))).error, wanted)
+  const from = stream.events.length
+  const { orchestration } = require('../endpoints/code')
+  await orchestration.startTurnFrom('sess-small', { text: 'Tu es là ?', origin: 'orchestrator', author: 'Superviseur' })
+  assert.match((await stream.waitFor(type('turn_end'), { from })).error, wanted)
+  assert.equal(requests.length, 2, 'aucun appel pour résumer')
 })
 
 test('sessions : création validée, dossiers récents, liste, lecture, modification', async (t) => {

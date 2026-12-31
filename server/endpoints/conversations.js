@@ -3,13 +3,28 @@
 const { Router } = require('express')
 const convo = require('../models/conversation')
 const reasoningLib = require('../utils/reasoning')
+const { searchConversations } = require('../utils/chatSearch')
 
 const router = Router()
 
 // GET    /api/conversations    -> toutes les métadonnées (sans messages)
 router.get('/', (_req, res) => res.json(convo.listConversations()))
 
-// GET    /api/conversations/:id    -> conversation complète (avec messages)
+// GET    /api/conversations/search?q=…&limit=30  -> discussions où figurent tous les mots
+router.get('/search', async (req, res, next) => {
+  // Une nouvelle lettre tapée abandonne la demande précédente.
+  const left = new AbortController()
+  res.on('close', () => left.abort())
+  try {
+    const q = typeof req.query.q === 'string' ? req.query.q : ''
+    res.json(await searchConversations(q, { limit: Number(req.query.limit), signal: left.signal }))
+  } catch (err) {
+    if (!left.signal.aborted) next(err)
+  }
+})
+
+// GET    /api/conversations/:id    -> conversation complète (avec messages, et le résumé de son
+//        début s'il y en a un : { throughMessageId, text, messages, createdAt })
 router.get('/:id', (req, res) => {
   const c = convo.getConversation(req.params.id)
   if (!c) return res.status(404).json({ error: 'Conversation introuvable' })

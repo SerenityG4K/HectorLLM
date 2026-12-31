@@ -14,4 +14,6 @@ pub enum Action {
     Quote(String),
     /// Relire les messages d'une discussion (recherche approfondie terminée).
     Refresh(String),
+    /// Lire le texte du résumé qu'on vient de déplier.
+    ReadSummary,
 }

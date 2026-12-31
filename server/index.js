@@ -27,6 +27,7 @@ const server = app.listen(PORT, HOST, () => {
   try { require('./utils/schedules').start() } catch (err) { console.warn('[hector-server] tâches planifiées indisponibles :', err.message) }
   // Liste des applications pour les mentions « @ » (PowerShell, quelques secondes) : préparée
   // en arrière-plan, sans retarder le démarrage.
+  require('./utils/idleMemory').active()
   setTimeout(() => { try { require('./utils/mentions').warmApps() } catch { /* facultatif */ } }, 15000).unref()
 })
 

@@ -5,6 +5,8 @@
 // POST /api/chat  (corps JSON) répond en `text/event-stream` avec :
 //   event: attachments data: {"messageId": "...", "attachments": [...]}  (fichiers joints rattachés)
 //   event: title  data: {"title": "..."}  (premier message : avant la réponse, sinon après `done`)
+//   event: summary data: {"state": "running" | "done" | "failed", ...}  (début d'une longue
+//                  discussion résumé avant la réponse : utils/chatSummary.js)
 //   event: token  data: {"token": "..."}
 //   event: done   data: {}
 //   event: error  data: {"message": "..."}
@@ -28,9 +30,10 @@ const { normalizeProvider } = require('../utils/code/prompt')
 const { inferenceOptions } = require('../utils/inference')
 const { deriveTitle, titleBefore, titleAfter } = require('../utils/autoTitle')
 const runtime = require('../utils/runtimeState')
-const { getTools, TOOL_PROMPT, DISCOVERY_PROMPT } = require('../utils/tools')
+const { getTools, definition, TOOL_PROMPT, DISCOVERY_PROMPT } = require('../utils/tools')
 const { runChat } = require('../utils/tools/run')
 const uploads = require('../utils/chatUploads')
+const { ChatContext } = require('../utils/chatSummary')
 
 const router = Router()
 
@@ -342,14 +345,6 @@ async function chatTurn(body, sink, turn) {
   // Date et heure locales en dernier : seule la fin du préfixe change d'une minute à l'autre
   // (le reste reste en cache côté serveur du modèle).
   systemPrefix.push({ role: 'system', content: `Current local date and time: ${localNow()}.` })
-  // En régénération, on ne prend que le contexte ANTÉRIEUR au message ciblé.
-  // Un seul message système : les gabarits de conversation de nombreux modèles (Jinja de
-  // Qwen, Gemma…) refusent un message système qui n'est pas le premier (« System message
-  // must be at the beginning »).
-  const history = [
-    { role: 'system', content: systemPrefix.map((m) => m.content).join('\n\n') },
-    ...convo.getHistory(conversationId, regenerate ? { beforeMessageId: regenerateMessageId } : {}),
-  ]
 
   let provider
   try {
@@ -380,6 +375,18 @@ async function chatTurn(body, sink, turn) {
   const options = { ...inferenceOptions(appSettings) }
   if (reasoningConv?.reasoning && reasoningConv.reasoning !== 'default') options.reasoning = reasoningConv.reasoning
   if (reasoningConv?.preserveThinking && reasoningConv.preserveThinking !== 'turn') options.preserveThinking = reasoningConv.preserveThinking
+  // Messages envoyés au modèle, le début d'une longue discussion étant remplacé par son résumé.
+  // En régénération, on ne prend que le contexte ANTÉRIEUR au message ciblé.
+  // Un seul message système : les gabarits de conversation de nombreux modèles (Jinja de
+  // Qwen, Gemma…) refusent un message système qui n'est pas le premier (« System message
+  // must be at the beginning »).
+  const context = new ChatContext({
+    conversationId, provider, model, options, signal: controller.signal,
+    system: systemPrefix.map((m) => m.content).join('\n\n'),
+    tools: availableTools.filter((t) => t.core).map((t) => definition(t, promptProfile)),
+    beforeMessageId: regenerate ? regenerateMessageId : undefined,
+    onEvent: (data) => { if (!sink.destroyed) sink.send('summary', data) },
+  })
   let acc = ''
   let usage = null
   const toolEvents = []
@@ -420,9 +427,11 @@ async function chatTurn(body, sink, turn) {
     // Le titre d'abord, le premier message ensuite (utils/autoTitle.js).
     if (!titled) applyTitle(await titleBefore({ ...titleInput, signal: controller.signal }))
     controller.signal.throwIfAborted()
-    await runChat({
+    await context.fit()
+    const answer = () => runChat({
       provider,
-      messages: history,
+      messages: [...context.messages(), ...toolHistory],
+      sources: context.sources(toolHistory),
       tools: availableTools,
       context: { conversationId, deferredTools: true, readOnly: regenerate, scheduled: !!scheduledTask, promptProfile, settings: appSettings, getSettings: settings.loadSettings, userContent: resubmit ? editContent : userContent || '' },
       journal: toolHistory,
@@ -443,10 +452,17 @@ async function chatTurn(body, sink, turn) {
         if (!sink.destroyed) sink.send('tool', event)
       },
     })
+    try {
+      await answer()
+    } catch (err) {
+      // Demande trop longue pour le modèle malgré tout : un seul autre essai, après un résumé.
+      if (!(await context.recover(err, toolHistory))) throw err
+      await answer()
+    }
     persistAssistant(acc)
     // Met à jour le compteur de tokens de la conversation (contexte occupé).
     if (usage && usage.totalTokens != null) {
-      convo.setTokenCount(conversationId, usage.totalTokens)
+      convo.setTokenCount(conversationId, usage.totalTokens, targetMessageId)
     }
     convo.touchConversation(conversationId)
     finished = true

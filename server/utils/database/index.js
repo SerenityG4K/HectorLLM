@@ -133,6 +133,24 @@ function migrate(database) {
   ensureColumn(database, 'conversations', 'reasoning', "reasoning TEXT NOT NULL DEFAULT 'default'")
   ensureColumn(database, 'conversations', 'preserve_thinking', "preserve_thinking TEXT NOT NULL DEFAULT 'turn'")
 
+  // Dernier message compté dans `token_count` ; NULL quand ce compte ne correspond plus à la
+  // discussion (message compté modifié ou supprimé, résumé fait depuis).
+  ensureColumn(database, 'conversations', 'token_count_through', 'token_count_through TEXT')
+  // Résumés du début d'une longue discussion (utils/chatSummary.js), du plus court au plus
+  // avancé : le modèle reçoit le dernier à la place des messages jusqu'à `through_message_id`
+  // compris. Modifier un message résumé retire les résumés qui le couvrent, pas ceux d'avant.
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS conversation_summaries (
+      through_message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+      conversation_id    TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+      text               TEXT NOT NULL,
+      messages           INTEGER NOT NULL,
+      created_at         INTEGER NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_conversation_summaries ON conversation_summaries(conversation_id);
+  `)
+
   // 4) Index sur project_id (remplace l'ancien index workspace).
   database.exec('DROP INDEX IF EXISTS idx_conversations_ws')
   database.exec(
@@ -256,8 +274,28 @@ function getDb() {
   db = new Database(path.join(dir, 'hector.sqlite3'))
   db.pragma('journal_mode = WAL')
   db.pragma('foreign_keys = ON')
+  // Pages gardées par SQLite : 4 Mo au lieu des 16 de better-sqlite3 (Windows garde déjà le fichier).
+  db.pragma('cache_size = -4000')
   migrate(db)
   return db
+}
+
+// Taille du fichier projetée en mémoire pendant une lecture de toute la base.
+const MAPPED_BYTES = 1024 * 1024 * 1024
+let mappedReads = 0
+
+/**
+ * Exécute une lecture de toute la base (recherche) avec le fichier projeté en mémoire, un quart
+ * plus rapide sous Windows ; la projection est rendue aussitôt après.
+ */
+async function withMappedFile(work) {
+  const database = getDb()
+  if (++mappedReads === 1) database.pragma(`mmap_size = ${MAPPED_BYTES}`)
+  try {
+    return await work()
+  } finally {
+    if (--mappedReads === 0 && database.open) database.pragma('mmap_size = 0')
+  }
 }
 
 /** Injecte une base (ex. ':memory:') pour les tests. */
@@ -267,4 +305,4 @@ function _setDbForTest(database) {
   return db
 }
 
-module.exports = { getDb, migrate, _setDbForTest, dataDir }
+module.exports = { getDb, withMappedFile, migrate, _setDbForTest, dataDir }

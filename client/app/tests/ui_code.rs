@@ -358,6 +358,61 @@ fn the_meter_follows_a_reloaded_model() {
     assert_no_panic(&h);
 }
 
+/// Modèle chargé trop petit pour les instructions d'Hector Code : le bandeau le dit avant l'envoi,
+/// suit la fenêtre, se ferme, et n'empêche pas d'envoyer ; le refus du modèle dit la même chose.
+fn small_context(tag: &str, prefix: &str, theme: egui::Theme) {
+    let _gpu = gpu();
+    let (server, mut h, root, _cleanup) = open_in(tag, "demo+code", theme);
+    let load = |n: Option<i64>| {
+        server.api().post("/fixture/context", &serde_json::json!({ "loaded": n })).expect("réglage du serveur de test");
+    };
+    let back_with = |h: &mut Harness<'_, HectorApp>, n: Option<i64>| {
+        h.input_mut().focused = false;
+        h.step();
+        load(n);
+        h.input_mut().focused = true;
+        h.step();
+    };
+    let told = |h: &Harness<'_, HectorApp>, text: &str| h.query_all_by_label_contains(text).next().is_some();
+    load(Some(8192));
+    new_session(&mut h, "Ouvrir un dossier", &root, None);
+    settle(&mut h, "bandeau : rien ne tient", |h| told(h, "Ce modèle est chargé avec 8k de contexte. Hector Code en demande au moins 32k : rechargez-le dans LM Studio avec 64k ou plus."));
+    let banner = h.query_all_by_label_contains("chargé avec 8k").next().unwrap().rect();
+    let input = h.get_by_label(COMPOSER).rect();
+    assert!(banner.bottom() <= input.top() && input.top() - banner.bottom() < 120.0, "près de la saisie : {banner:?} / {input:?}");
+    capture(&mut h, &format!("{prefix}-1-impossible"));
+
+    // On peut envoyer quand même : le refus du modèle dit quoi faire.
+    send(&mut h, "Bonjour");
+    settle(&mut h, "refus expliqué", |h| told(h, "rechargez-le dans LM Studio avec 64k ou plus, puis renvoyez votre message."));
+    capture(&mut h, &format!("{prefix}-2-refus"));
+
+    back_with(&mut h, Some(32768));
+    settle(&mut h, "bandeau : presque plus de place", |h| told(h, "Ce modèle est chargé avec 32k de contexte, dont environ"));
+    capture(&mut h, &format!("{prefix}-3-juste"));
+    back_with(&mut h, None);
+    settle(&mut h, "modèle déchargé : rien à dire", |h| !told(h, "chargé avec 32k"));
+    back_with(&mut h, Some(16384));
+    settle(&mut h, "rechargé, encore trop petit", |h| told(h, "chargé avec 16k"));
+    h.get_by_label("Fermer").click();
+    settle(&mut h, "bandeau fermé", |h| !told(h, "chargé avec 16k"));
+    back_with(&mut h, Some(65536));
+    settle(&mut h, "rechargé avec 64k", |h| told(h, "/ 65\u{202F}536 tokens"));
+    assert!(!told(&h, "Pour avoir la place de travailler"));
+    capture(&mut h, &format!("{prefix}-4-assez"));
+    assert_no_panic(&h);
+}
+
+#[test]
+fn a_model_loaded_too_small_is_announced_before_sending() {
+    small_context("small_context", "code-50-contexte", egui::Theme::Light);
+}
+
+#[test]
+fn dark_theme_model_loaded_too_small() {
+    small_context("small_context_dark", "dark-code-50-contexte", egui::Theme::Dark);
+}
+
 /// Session créée ailleurs (orchestrateur MCP, tâche planifiée) : elle apparaît dans la liste
 /// sans aucune action dans la fenêtre.
 #[test]

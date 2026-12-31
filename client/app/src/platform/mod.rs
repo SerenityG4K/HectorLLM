@@ -129,6 +129,30 @@ pub fn reduced_motion() -> bool {
     false
 }
 
+/// Contenu d'un fichier que rien ne modifie (police de Windows), projeté en mémoire jusqu'à la
+/// fin du programme : Windows n'en charge que les pages lues et les partage entre programmes.
+#[cfg(windows)]
+pub fn map_file(path: &std::path::Path) -> Option<&'static [u8]> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Memory::{CreateFileMappingW, FILE_MAP_READ, MapViewOfFile, PAGE_READONLY};
+    let file = std::fs::File::open(path).ok()?;
+    let len = usize::try_from(file.metadata().ok()?.len()).ok().filter(|n| *n > 0)?;
+    // SAFETY : `file` est ouvert pendant les deux appels et la vue couvre tout le fichier (taille
+    // 0 = entière). Elle n'est jamais défaite, donc valable jusqu'à la fin du programme ; elle est
+    // en lecture seule, et Windows refuse de raccourcir un fichier projeté.
+    unsafe {
+        let mapping = CreateFileMappingW(file.as_raw_handle() as _, std::ptr::null(), PAGE_READONLY, 0, 0, std::ptr::null());
+        if mapping.is_null() {
+            return None;
+        }
+        let view = MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0);
+        // La vue garde la projection ouverte à elle seule.
+        CloseHandle(mapping);
+        (!view.Value.is_null()).then(|| std::slice::from_raw_parts(view.Value as *const u8, len))
+    }
+}
+
 /// Attend la fin du processus `pid` (au plus `timeout`) ; vrai s'il est terminé ou
 /// introuvable. Sert au remplacement des fichiers d'une mise à jour, application fermée.
 pub fn wait_process_exit(pid: u32, timeout: std::time::Duration) -> bool {

@@ -29,6 +29,7 @@ const fs = require('node:fs')
 const path = require('node:path')
 const { randomUUID } = require('node:crypto')
 const context = require('./context')
+const contextNeed = require('./contextNeed')
 const { inferenceOptions } = require('../inference')
 const { parseTextToolCalls, hasTextToolCall, ToolCallStreamFilter } = require('./toolcalls')
 const registry = require('./tools')
@@ -72,9 +73,9 @@ const threads = require('./agentThreads')
 const DOOM_LOOP_ASK = 4
 // Filet du mode en direct : relecture en base pendant qu'une permission attend.
 const MODE_POLL_MS = 1000
-// Ollama ne compte pas les jetons servis par son cache : l'usage rapporté peut être bien
-// trop bas. L'estimation (pessimiste) pondérée sert de plancher.
-const USAGE_FLOOR = 0.75
+const { USAGE_FLOOR } = context
+// Conversation plus courte (jetons estimés) : la résumer ne libérerait presque rien.
+const MIN_TO_SUMMARIZE = 2000
 
 /** Avertissement : après un résumé, la partie fixe (prompt système, outils) remplit encore le contexte. */
 function fixedTooLargeMessage(fixed, contextLength) {
@@ -473,7 +474,7 @@ function clipModel(text) {
 const CONTEXT_OVERFLOW_RE = /context[ _-]?(length|window|size|overflow)|n_ctx|num_ctx|prompt (is )?too long|maximum context|too many tokens|exceeds? (the )?(available )?context|trying to keep the first/i
 
 function isContextOverflow(err) {
-  return CONTEXT_OVERFLOW_RE.test(String(err?.message || err || ''))
+  return err?.kind === 'context' || CONTEXT_OVERFLOW_RE.test(String(err?.message || err || ''))
 }
 
 function hasImages(history) {
@@ -836,7 +837,7 @@ class Turn {
     const msg = this.messages.find((m) => m.id === messageId)
     const blocks = stripLive(msg?.blocks || [])
     try {
-      this.sessions.updateMessage(this.sessionId, messageId, { content: blocksText(blocks), blocks, history: this.segments.get(messageId) || [] })
+      this.sessions.saveMessage(this.sessionId, messageId, { content: blocksText(blocks), blocks, history: this.segments.get(messageId) || [] })
     } catch (err) {
       console.warn('[hector-code] persistance du message en échec :', err.message)
     }
@@ -1464,6 +1465,32 @@ The request above came from an orchestrator over MCP, not from the user, and car
     return context.compactionThreshold(this.contextLength, this.code.compactThreshold)
   }
 
+  /** Fenêtre que demandent le prompt système et les outils de la session (contextNeed.needOf). */
+  need() {
+    return contextNeed.needOf(contextNeed.realTokens(this.provider, this.model, context.estimateTokens(this.systemPrompt) + this.defsTokens), this.providerInfo)
+  }
+
+  /**
+   * Le modèle est chargé avec une fenêtre où même un premier message ne tient pas. Résumer ou
+   * élaguer n'y changerait rien : la conversation reste entière pour le modèle une fois rechargé.
+   */
+  windowTooSmall() {
+    return this.contextKnown === true && this.contextLength < this.need().minimum
+  }
+
+  /**
+   * Dépassement dû à la partie fixe, et non à la conversation (`talk` jetons) : erreur du tour qui
+   * dit quoi faire dans le serveur du modèle. Null si résumer la conversation peut suffire.
+   */
+  contextRefusal(err, talk) {
+    const need = this.need()
+    const window = this.contextKnown === true ? this.contextLength : null
+    const cramped = talk < MIN_TO_SUMMARIZE && (!window || window < need.comfortable)
+    if (!cramped && !this.windowTooSmall()) return null
+    const message = contextNeed.refusal(need, { window, info: this.providerInfo, detail: err?.detail ?? err?.message })
+    return Object.assign(new Error(message, { cause: err }), { kind: 'context' })
+  }
+
   addCompactMessage(summary, auto) {
     const msg = this.sessions.addMessage({ id: randomUUID(), sessionId: this.sessionId, role: 'system', kind: 'compact', content: summary })
     this.emit({ type: 'compact', message: { id: msg.id, role: 'system', kind: 'compact', content: summary, createdAt: msg.createdAt }, auto })
@@ -1503,7 +1530,7 @@ The request above came from an orchestrator over MCP, not from the user, and car
         return m
       })
       if (changed) {
-        try { this.sessions.updateMessage(this.sessionId, row.id, { history }) } catch (err) { console.warn('[hector-code] élagage non enregistré :', err.message) }
+        try { this.sessions.saveMessage(this.sessionId, row.id, { history }) } catch (err) { console.warn('[hector-code] élagage non enregistré :', err.message) }
       }
     }
   }
@@ -1527,7 +1554,8 @@ The request above came from an orchestrator over MCP, not from the user, and car
       const reported = last > 0 ? last + incoming - freed : 0
       return Math.max(reported, Math.round(pure * USAGE_FLOOR))
     }
-    if (used() <= threshold) return
+    if (used() <= threshold || this.windowTooSmall()) return
+    if (Math.max(context.estimateTokens(previous), (Number(this.session?.tokenCount) || 0) - fixed) < MIN_TO_SUMMARIZE) return
     // 1) Élagage collant des vieilles sorties d'outils.
     const plan = context.planPrune(previous, { contextLength: this.contextLength })
     if (plan.ids.size) {
@@ -1578,13 +1606,21 @@ The request above came from an orchestrator over MCP, not from the user, and car
       const completionTokens = context.estimateTokens(reply.content)
       u = { promptTokens, completionTokens, totalTokens: promptTokens + completionTokens }
       estimated = true
+    } else if (!agent.budgetHit) { // budget épuisé : les outils ne sont pas envoyés
+      contextNeed.learn(this.provider, this.model, context.estimateTokens(agent.history) + agent.defsTokens, Number(u.promptTokens))
     }
+    this.noteTools(agent.defsTokens)
     const promptTokens = Number(u.promptTokens) || 0
     const completionTokens = Number(u.completionTokens) || 0
     const totalTokens = Number(u.totalTokens) || promptTokens + completionTokens
     // Modèle de la mesure : la taille de contexte n'est valable que pour lui (n° 49).
     this.emit({ type: 'usage', promptTokens, completionTokens, totalTokens, contextLength: this.contextLength, ...(this.model ? { model: this.model } : {}), ...(estimated ? { estimated: true } : {}) })
     try { this.sessions.updateSession(this.sessionId, { tokenCount: totalTokens }) } catch { /* noop */ }
+  }
+
+  /** Outils réellement envoyés, serveurs MCP et outils chargés compris : l'interface sait alors ce que la session demande. */
+  noteTools(tokens) {
+    contextNeed.noteTools(this.sessionId, { settings: this.settings, profile: this.promptProfile, tokens })
   }
 
   // --- Sous-agents --------------------------------------------------------------------
@@ -2054,6 +2090,7 @@ The request above came from an orchestrator over MCP, not from the user, and car
     }
     this.toolset = registry.buildToolset({ ...this.toolsetOpts, loaded: Array.isArray(this.state.loadedTools) ? this.state.loadedTools : [] })
     this.defsTokens = context.estimateTokens(JSON.stringify(this.toolset.definitions))
+    this.noteTools(this.defsTokens)
     this.rules = this.collectRules()
     // Paramètres d'inférence : ceux de l'utilisateur seulement ({} par défaut, le serveur
     // du modèle décide) ; la température d'Hector Code n'est qu'une surcharge explicite.
@@ -2119,7 +2156,7 @@ The request above came from an orchestrator over MCP, not from the user, and car
     try {
       // Hooks de début de session / de soumission : contexte additionnel ou blocage.
       const reminders = []
-      const isFirst = !sessions.listMessages(this.sessionId).some((m) => m.role === 'user' && m.kind !== 'memory')
+      const isFirst = !sessions.hasUserMessage(this.sessionId)
       if (isFirst) {
         const start = await this.runHooks('SessionStart', { source: 'startup' })
         if (start.additionalContext?.trim()) reminders.push(`<system-reminder>\nSessionStart hook additional context:\n${start.additionalContext.trim()}\n</system-reminder>`)
@@ -2405,6 +2442,12 @@ class Agent {
     return Math.max(reported, Math.round(pure * USAGE_FLOOR))
   }
 
+  /** Jetons de la conversation, sans le prompt système ni les outils (estimés, ou d'après le modèle s'il en compte plus). */
+  conversationTokens() {
+    const fixed = context.estimateTokens(this.history[0]) + this.defsTokens
+    return Math.max(context.estimateTokens(this.history.slice(1)), (this.baseline?.tokens || 0) - fixed)
+  }
+
   setBaseline(usage) {
     const total = usage ? Number(usage.totalTokens) || (Number(usage.promptTokens) || 0) + (Number(usage.completionTokens) || 0) : 0
     this.baseline = total > 0 ? { tokens: total, length: this.history.length } : null
@@ -2434,6 +2477,12 @@ class Agent {
     if (t.code.autoCompact === false || t.contextPending() || this.compactFailed || this.sinceCompact === 0 || this.history.length <= 2) return
     const threshold = t.threshold()
     if (this.estimateUsed() <= threshold) return
+    if (t.windowTooSmall()) {
+      this.compactFailed = true
+      t.notice('warn', `${contextNeed.tooSmall(t.need(), { window: t.contextLength, info: t.providerInfo })}.`)
+      return
+    }
+    if (this.conversationTokens() < MIN_TO_SUMMARIZE) return
     if (this.pruneOld() > 0 && this.estimateUsed() <= threshold) return
     const done = await this.compactNow()
     // Toujours au-delà du seuil juste après le résumé (prompt système et outils trop gros
@@ -2690,14 +2739,18 @@ class Agent {
           if (!this.isSubagent) t.notice('warn', 'Appel d’outil coupé par la limite de sortie du modèle (non exécuté) : Hector est relancé avec la consigne de faire des appels plus petits.')
           continue
         }
-        if (!this.overflowRetried && isContextOverflow(err) && this.history.length > 2) {
-          this.overflowRetried = true
+        if (isContextOverflow(err)) {
           await t.readContextLength({ fresh: true })
-          if (this.isSubagent) {
-            if (this.pruneOld({ protect: Math.floor(t.threshold() * 0.1), minimum: 0 }) > 0) continue
-          } else {
-            this.pruneOld()
-            if (await this.compactNow()) continue
+          const refusal = this.isSubagent ? null : t.contextRefusal(err, this.conversationTokens())
+          if (refusal) throw refusal
+          if (!this.overflowRetried && this.history.length > 2) {
+            this.overflowRetried = true
+            if (this.isSubagent) {
+              if (this.pruneOld({ protect: Math.floor(t.threshold() * 0.1), minimum: 0 }) > 0) continue
+            } else {
+              this.pruneOld()
+              if (await this.compactNow()) continue
+            }
           }
         }
         throw err

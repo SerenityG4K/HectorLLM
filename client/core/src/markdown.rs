@@ -12,7 +12,7 @@ use std::sync::{Arc, OnceLock};
 
 use egui::text::{LayoutJob, TextFormat};
 use egui::{
-    Align, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Frame, Galley, Label, Layout, Margin, RichText, ScrollArea,
+    Align, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Frame, Galley, Label, Layout, Margin, Rect, RichText, ScrollArea,
     Sense, Stroke, Ui, Vec2, pos2, vec2,
 };
 use parking_lot::Mutex;
@@ -583,9 +583,13 @@ fn code_block(ui: &mut Ui, lang: &str, code: &str, style: &MdStyle) {
                     widgets::copy_button(ui, code, "Copier le code");
                 });
             });
-            let job = highlight::highlight(code, lang, &font);
+            // Hors de l'écran (première mesure d'une longue discussion) : la place suffit, les
+            // couleurs attendent que le bloc soit visible.
+            let lines = code.lines().count().max(1) as f32;
+            let place = Rect::from_min_size(ui.cursor().min, vec2(width, lines * style.code_size * 1.6));
+            let job = if ui.is_rect_visible(place) { (*highlight::highlight(code, lang, &font)).clone() } else { highlight::uncolored(code, &font) };
             ScrollArea::horizontal().id_salt(("code", code.len(), lang)).auto_shrink([false, true]).show(ui, |ui| {
-                let galley = ui.fonts_mut(|f| f.layout_job((*job).clone()));
+                let galley = ui.fonts_mut(|f| f.layout_job(job));
                 ui.add(Label::new(galley).selectable(true).extend());
             });
         });

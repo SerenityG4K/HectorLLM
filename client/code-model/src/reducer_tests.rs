@@ -427,6 +427,19 @@ fn merge_transient_keeps_local_messages_in_place() {
 }
 
 #[test]
+fn context_need_follows_each_reading() {
+    let mut s = CodeState::new(Some("s1".into()));
+    let mut read = |need: serde_json::Value| {
+        s.apply_snapshot(&snapshot(json!({"session": session_json("s1"), "messages": [], "busy": false, "contextNeed": need})), SnapshotOptions::default());
+        s.context_need.clone()
+    };
+    let need = json!({"fixed": 27458, "minimum": 32768, "comfortable": 53248, "advice": "rechargez-le"});
+    assert_eq!(read(need), Some(ContextNeed { fixed: 27458, minimum: 32768, comfortable: 53248, advice: "rechargez-le".into() }));
+    assert_eq!(read(json!(null)), None, "Claude Code, fenêtre supposée");
+    assert_eq!(read(json!({"fixed": 1})), None, "forme inconnue");
+}
+
+#[test]
 fn stale_or_soft_snapshots_do_not_overwrite_live_events() {
     let mut s = CodeState::new(Some("s1".into()));
     s.apply_snapshot(&snapshot(json!({"session": session_json("s1"), "messages": [], "busy": false, "contextLength": 8192})), SnapshotOptions::default());

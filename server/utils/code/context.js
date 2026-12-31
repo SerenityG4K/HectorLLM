@@ -16,6 +16,9 @@
 // Estimation volontairement pessimiste (code + JSON ≈ 3 caractères par token) :
 // mieux vaut compacter un peu tôt que déborder de la fenêtre du modèle.
 const CHARS_PER_TOKEN = 3
+// Part réelle de cette estimation, au moins : elle sert de plancher au compte du serveur (Ollama
+// ne compte pas les jetons servis par son cache) et le remplace quand il n'en donne pas.
+const USAGE_FLOOR = 0.75
 const MESSAGE_OVERHEAD = 4
 const IMAGE_TOKENS = 800
 const DEFAULT_CONTEXT = 32768
@@ -678,4 +681,5 @@ module.exports = {
   COMPACT_PROMPT,
   SUMMARY_SYSTEM,
   CHARS_PER_TOKEN,
+  USAGE_FLOOR,
 }

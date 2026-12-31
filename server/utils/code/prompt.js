@@ -1494,6 +1494,7 @@ module.exports = {
   buildSystemPrompt,
   buildAgentSystemPrompt,
   gitSnapshot,
+  hasDotGit,
   loadMemoryFiles,
   memoryPaths,
   planModeReminder,

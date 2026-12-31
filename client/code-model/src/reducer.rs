@@ -48,6 +48,8 @@ pub struct CodeState {
     pub usage: Option<Usage>,
     /// Taille de la fenêtre de contexte du modèle.
     pub context_length: Option<i64>,
+    /// Fenêtre que demande la session (dernière lecture REST).
+    pub context_need: Option<ContextNeed>,
     /// Shells en arrière-plan.
     pub shells: Vec<ShellInfo>,
     pub turn_id: Option<String>,
@@ -152,6 +154,7 @@ pub struct SessionSnapshot {
     /// None si le champ manque (la liste connue est gardée).
     pub shells: Option<Vec<ShellInfo>>,
     pub context_length: Option<i64>,
+    pub context_need: Option<ContextNeed>,
     /// Tâches en arrière-plan (None si le champ manque).
     pub tasks: Option<Vec<BackgroundTask>>,
     /// `session.state.worktree` : None si `state` manque, `Some(None)` sans worktree.
@@ -178,6 +181,7 @@ impl SessionSnapshot {
             seq: m.get("seq").and_then(seq_of),
             shells: ShellInfo::list(m.get("shells")),
             context_length: int_field(m, "contextLength"),
+            context_need: m.get("contextNeed").and_then(ContextNeed::from_value),
             tasks: BackgroundTask::list(m.get("tasks")),
             worktree,
             crons,
@@ -917,6 +921,7 @@ impl CodeState {
         if let Some(c) = snapshot.context_length.filter(|c| *c != 0) {
             self.context_length = Some(c);
         }
+        self.context_need = snapshot.context_need.clone();
         if let Some(shells) = &snapshot.shells {
             self.shells = shells.clone();
         }

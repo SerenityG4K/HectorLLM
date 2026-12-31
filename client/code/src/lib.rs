@@ -15,6 +15,7 @@ mod agents_dialog;
 mod bar;
 mod complete;
 mod composer;
+mod context_notice;
 mod dialogs;
 mod export;
 mod git;
@@ -57,6 +58,7 @@ pub use mini::MiniSession;
 use agents_dialog::{AgentsDialog, AgentsOut};
 use bar::{BarReasoning, BarView};
 use composer::{Composer, ComposerOut, ComposerView};
+use context_notice::ContextNotice;
 use dialogs::{BypassConfirm, ChangesDialog, ChangesOut, MemoryDialog, MemoryOut, RewindDialog, RewindOut};
 use git::{GitOut, GitPanel, GitView};
 use header::{HeaderAction, HeaderView};
@@ -188,6 +190,10 @@ pub struct CodeMode {
     git_seen: GitSeen,
     /// Fenêtre de contexte du modèle de la session, relue quand elle a pu changer.
     context: ContextWatch,
+    /// Bandeau d'une fenêtre trop petite.
+    context_notice: ContextNotice,
+    /// Réglages dont tient compte ce que demande la session (0 : pas encore lus).
+    settings_rev: u64,
     ctx: egui::Context,
 }
 
@@ -248,6 +254,8 @@ impl CodeMode {
             git: GitStore::new(shared.api.clone(), &shared.ctx),
             git_seen: GitSeen::default(),
             context: ContextWatch::default(),
+            context_notice: ContextNotice::default(),
+            settings_rev: 0,
             ctx: shared.ctx.clone(),
         }
     }
@@ -331,6 +339,7 @@ impl CodeMode {
         shared.update.set_unsent(true, !self.composer.text.trim().is_empty());
         let user_name = shared.user_name();
         let sessions = self.store.sessions();
+        let session_count = sessions.len();
         let agent = self.store.agent();
         let side = egui::Panel::left("code-sidebar")
             .exact_size(SIDEBAR_WIDTH)
@@ -393,7 +402,7 @@ impl CodeMode {
                     egui::Panel::top("code-welcome-banner").resizable(false).show_separator_line(false).frame(Frame::NONE).show(ui, |ui| self.banners(ui, true));
                 }
                 egui::CentralPanel::no_frame().show(ui, |ui| {
-                    welcome_acts = welcome::show(ui, self.store.recent_dirs(), has_model, sessions.len());
+                    welcome_acts = welcome::show(ui, self.store.recent_dirs(), has_model, session_count);
                 });
                 return;
             }
@@ -433,6 +442,10 @@ impl CodeMode {
                         ui.spacing_mut().item_spacing.y = 8.0;
                         response = self.pending_card(ui, &agent);
                         hector_code_transcript::todo_panel_for(ui, &self.store.state().todos, &mut shared.prefs, &agent);
+                        // Une demande en attente passe avant : le modèle travaille.
+                        if let Some(bar) = bar_view.as_ref().filter(|_| self.store.pending().is_none()) {
+                            self.context_notice.show(ui, bar, self.store.context_need());
+                        }
                         let history = self.store.history();
                         let view = ComposerView {
                             session_key: active.as_deref(),
@@ -1006,8 +1019,16 @@ impl CodeMode {
         }
     }
 
-    /// Fenêtre de contexte du modèle de la session (compteur de jetons).
+    /// Fenêtre de contexte du modèle de la session (compteur de jetons, bandeau).
     fn sync_context(&mut self, shared: &Shared) {
+        let rev = shared.settings.revision;
+        if rev != self.settings_rev && !shared.settings.is_saving() {
+            // Version des prompts, outils, instructions… : la session ne demande plus la même chose.
+            if self.settings_rev != 0 && self.store.session().is_some() {
+                self.store.reload();
+            }
+            self.settings_rev = rev;
+        }
         let source = self.store.active_id().map(str::to_owned).zip(self.effective(shared)).map(|(id, eff)| {
             let key = format!("{id}|{}|{}", eff.provider_id.unwrap_or_default(), eff.model.unwrap_or_default());
             (id, key)

@@ -146,10 +146,18 @@ const SESSION_FIELDS = {
   externalResumeAt: ['external_resume_at', nullableText],
 }
 
-/** Toutes les sessions (sans messages) : épinglées d'abord, puis les plus récentes. */
+// Colonnes d'une liste : tout sauf le prompt système figé (45 Ko par session), qui ne sert qu'au moteur.
+let sessionColumns = null
+
+/**
+ * Toutes les sessions (sans messages, ni prompt système : `getSession` le donne) : épinglées
+ * d'abord, puis les plus récentes.
+ */
 function listSessions() {
-  return getDb()
-    .prepare('SELECT * FROM code_sessions ORDER BY pinned DESC, updated_at DESC, rowid DESC')
+  const db = getDb()
+  sessionColumns ||= db.prepare('PRAGMA table_info(code_sessions)').all().map((c) => c.name).filter((c) => c !== 'system_prompt').join(', ')
+  return db
+    .prepare(`SELECT ${sessionColumns} FROM code_sessions ORDER BY pinned DESC, updated_at DESC, rowid DESC`)
     .all()
     .map(rowToSession)
 }
@@ -303,6 +311,37 @@ function listMessages(sessionId) {
     .map(rowToMessage)
 }
 
+/**
+ * Messages tels que l'interface les affiche : sans `history`, le journal envoyé au modèle, plus
+ * lourd que tout le reste et jamais montré.
+ */
+function listShownMessages(sessionId) {
+  return getDb()
+    .prepare(`SELECT id, role, kind, content, display, blocks, attachments, error, external_id, author, created_at, seq
+                FROM code_messages WHERE session_id = ? ORDER BY seq ASC`)
+    .all(sessionId)
+    .map((row) => {
+      const { history: _journal, ...message } = rowToMessage(row)
+      return message
+    })
+}
+
+/** Nombre de messages de la session. */
+function countMessages(sessionId) {
+  return getDb().prepare('SELECT COUNT(*) AS n FROM code_messages WHERE session_id = ?').get(sessionId).n
+}
+
+/** La session a-t-elle déjà une demande de l'un de ces genres (tous sauf `memory` par défaut) ? */
+function hasUserMessage(sessionId, kinds = null) {
+  const only = kinds ? `kind IN (${kinds.map(() => '?').join(', ')})` : "kind <> 'memory'"
+  return !!getDb().prepare(`SELECT 1 FROM code_messages WHERE session_id = ? AND role = 'user' AND ${only} LIMIT 1`).get(sessionId, ...(kinds || []))
+}
+
+/** Dernière demande (utilisateur ou orchestrateur) : début du tour courant, ou null. */
+function lastUserMessageId(sessionId) {
+  return getDb().prepare("SELECT id FROM code_messages WHERE session_id = ? AND role = 'user' AND kind <> 'memory' ORDER BY seq DESC LIMIT 1").get(sessionId)?.id ?? null
+}
+
 function getMessage(sessionId, id) {
   const row = getDb()
     .prepare('SELECT * FROM code_messages WHERE session_id = ? AND id = ?')
@@ -376,13 +415,17 @@ const MESSAGE_FIELDS = {
 
 /** Met à jour un message en place (champs connus de `patch`) ; renvoie le message ou null. */
 function updateMessage(sessionId, id, patch) {
-  const { sets, values } = assignments(MESSAGE_FIELDS, patch)
-  if (sets.length) {
-    getDb()
-      .prepare(`UPDATE code_messages SET ${sets.join(', ')} WHERE session_id = ? AND id = ?`)
-      .run(...values, sessionId, id)
-  }
+  saveMessage(sessionId, id, patch)
   return getMessage(sessionId, id)
+}
+
+/** Comme updateMessage, sans relire le message (enregistré chaque seconde pendant un tour). */
+function saveMessage(sessionId, id, patch) {
+  const { sets, values } = assignments(MESSAGE_FIELDS, patch)
+  if (!sets.length) return
+  getDb()
+    .prepare(`UPDATE code_messages SET ${sets.join(', ')} WHERE session_id = ? AND id = ?`)
+    .run(...values, sessionId, id)
 }
 
 /**
@@ -958,9 +1001,14 @@ module.exports = {
   clearMessages,
   resetSystemPrompts,
   listMessages,
+  listShownMessages,
+  countMessages,
+  hasUserMessage,
+  lastUserMessageId,
   getMessage,
   addMessage,
   updateMessage,
+  saveMessage,
   deleteMessagesFrom,
   buildModelHistory,
   listUserRequests,

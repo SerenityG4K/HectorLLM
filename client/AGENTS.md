@@ -14,8 +14,8 @@ plutôt que d'en inventer.
 
 | Crate | Rôle |
 |---|---|
-| `core` (`hector-core`) | API (`api.rs`, client HTTP maison annulable `http.rs`, SSE `sse.rs`), tâches de fond (`task.rs`), état partagé (`shared.rs`), préférences locales (`prefs.rs`, remplace `localStorage`), thème Parchment clair et sombre (`theme.rs`), mouvement (`motion.rs`), Hector Buddy, la mascotte (`buddy.rs`, `buddy/`), polices (`fonts.rs`), icônes Lucide (`icons.rs`), widgets (`widgets.rs`), Markdown (`markdown.rs`), coloration (`highlight.rs`), fournisseurs (`providers.rs`), ponts système (`native.rs`), saisie vocale (`speech.rs`), mises à jour (`update.rs`, `update_card.rs`), formats français (`util.rs`) |
-| `chat` | Mode Chat (barre latérale, fil, saisie, widgets, mémoire automatique). Chaque discussion répond pour son compte : le magasin tient un flux par discussion (`live`, plusieurs à la fois) et une file par discussion (`queue`). Fichiers joints : `files.rs` envoie les octets au serveur (`POST /api/chat/uploads`, jamais un chemin : le serveur peut être sur une autre machine), `chips.rs` dessine leurs puces (saisie, bulle) ; voir `../project.md` §19 |
+| `core` (`hector-core`) | API (`api.rs`, client HTTP maison annulable `http.rs`, SSE `sse.rs`), tâches de fond (`task.rs`), état partagé (`shared.rs`), préférences locales (`prefs.rs`, remplace `localStorage`), thème Parchment clair et sombre (`theme.rs`), mouvement (`motion.rs`), Hector Buddy, la mascotte (`buddy.rs`, `buddy/`), polices (`fonts.rs`), icônes Lucide (`icons.rs`), widgets (`widgets.rs`), Markdown (`markdown.rs`), coloration (`highlight.rs`), fournisseurs (`providers.rs`), menu des modèles commun au Chat et à Hector Code (`model_menu.rs` : chaque mode lui donne ses `Source` et exécute les `MenuOut`), ponts système (`native.rs`), saisie vocale (`speech.rs`), mises à jour (`update.rs`, `update_card.rs`), formats français (`util.rs`) |
+| `chat` | Mode Chat (barre latérale, fil, saisie, widgets, mémoire automatique). Chaque discussion répond pour son compte : le magasin tient un flux par discussion (`live`, plusieurs à la fois) et une file par discussion (`queue`). Fichiers joints : `files.rs` envoie les octets au serveur (`POST /api/chat/uploads`, jamais un chemin : le serveur peut être sur une autre machine), `chips.rs` dessine leurs puces (saisie, bulle) ; voir `../project.md` §19. Modèle : bouton de `bar.rs`, menu de `core` ; le choix devient le modèle actif, et un message en file part avec lui (`ChatStore::active_model`). Recherche : `search.rs` (Ctrl+F), puis `ListState::go_to` amène le message à l'écran. Résumé d'une longue discussion : événement `summary` (`stream.rs`), gardé par `ChatStore`, séparateur dans `messages.rs` ; son texte n'est lu qu'au dépliage |
 | `settings` | Fenêtre des réglages (fournisseurs, confidentialité · mémoire, outils, connecteurs, voix, Code, apparence) et assistant de premier démarrage. Fenêtre Mémoire (`memory.rs`) : document, journal, agent mémoire ; « Importer une mémoire… » met à la place de l'agent l'import d'une autre mémoire (`memory_import.rs` : guide `GET /api/memory/import`, flux `POST /api/memory/import`, fichiers lus sur la machine du client, leur texte envoyé) |
 | `code-model` | Hector Code sans dessin : API `/api/code`, abonnement SSE avec reprise, réducteur des événements, formats |
 | `code-transcript` | Rendu de la transcription (messages, blocs d'outils, diffs) et des demandes (permission, question, plan). Un renderer par famille dans `tools/` ; chaque outil serveur (`server/utils/code/tools/*.js`) fixe la forme de son `display`, que le renderer lit de façon tolérante (anciens noms `Task`, `BashOutput`, `KillShell` compris). `transcript_mini` : le même fil dans la petite vue du contrôle de l'ordinateur (`Env::compact` : lecture seule ; un nouveau bouton d'action doit s'y cacher). Un nouveau fichier de `tools/` se déclare dans `tools/mod.rs` et se branche dans `renderer` (`tool.rs`), sinon l'outil garde le rendu générique |
@@ -49,6 +49,10 @@ Modules transverses de `core` :
   au changement de modèle, au retour dans la fenêtre, au début et à la fin d'une réponse, et
   jamais en continu. Inconnue (modèle déchargé) : aucune limite n'est affichée, plutôt qu'une
   ancienne ou une supposée.
+- `code/src/context_notice.rs` : bandeau au-dessus de la saisie d'Hector Code quand le modèle est
+  chargé avec une fenêtre trop petite pour ses instructions. Ce que demande la session et le
+  conseil viennent du serveur (`contextNeed`), la fenêtre de `context_watch.rs`. Il prévient sans
+  empêcher l'envoi, et ne dit rien d'une fenêtre inconnue.
 - `quote.rs` : « Répondre à une partie d'un message », dans les deux modes. Un greffon
   posé par `install` relève l'extrait qu'egui annonce une fois la sélection réglée
   (`OutputCommand::TextSelectionSettled`) et la position du pointeur ; `in_rect` dit si
@@ -542,15 +546,30 @@ Hector Code ; `Shared::speech` (`speech::Store`) garde l'état de `/api/speech`.
 
 - Les longues listes ne dessinent que ce qui est près de la zone visible : le fil d'une
   discussion (`chat/src/messages.rs`) et la transcription d'Hector Code
-  (`code-transcript/src/transcript.rs`).
+  (`code-transcript/src/transcript.rs`), tous deux par `core/src/heights.rs` (`Heights`).
   - Un message loin de l'écran (plus d'une hauteur de vue au-dessus ou au-dessous) garde
     sa place d'après sa dernière hauteur, et n'est pas dessiné.
   - Sa hauteur est gardée avec une empreinte de ce qui la fixe : contenu, état, largeur,
     thème.
   - Il reste enregistré dans `Arrivals` : revenu à l'écran, il n'entre pas comme un
     nouveau message.
+  - **Ouverture d'un long fil** : seuls les derniers messages sont mesurés tout de suite ; les
+    autres ont une hauteur estimée (`guess_text`), puis sont mesurés par tranches de 4 ms par
+    image, sans que rien ne bouge à l'écran. Même chose quand la fenêtre change de largeur.
+    Sans cela, 240 messages bloquaient l'écran près d'une demi-seconde.
   - Sans ce saut, une discussion de 240 messages coûtait 28 ms par image ; avec lui, moins
     de 1 ms.
+- Les lignes des deux barres latérales loin de la vue gardent leur place sans être dessinées
+  (`may_cull`), sauf celle qui a le focus ou qu'on renomme.
+- **Mémoire** :
+  - La coloration du code (`core/src/highlight.rs`) garde au plus 3 Mo de résultats. Ses
+    grammaires se chargent sur un fil à part, au premier bloc d'un langage (le bloc paraît
+    d'abord sans couleurs), et sont oubliées après 90 s sans coloration. Un bloc qui s'écrit
+    reprend à sa dernière ligne complète.
+  - Les polices de Windows sont lues par projection en mémoire (`fonts::install_reader`,
+    `platform::map_file`) : elles ne comptent pas dans la mémoire de l'application.
+  - Une fenêtre OpenGL vide coûte déjà plus de 100 Mo au pilote NVIDIA, et wgpu trois fois
+    plus : gardez OpenGL (`eframe` + `glow`).
 - Quand l'arbre d'accessibilité est construit (lecteur d'écran, client d'UI Automation,
   tests), rien n'est sauté (`widgets::may_cull`). On parcourt alors toute la liste sans
   faire défiler, et les tests trouvent un élément loin de l'écran par son libellé.
@@ -699,6 +718,11 @@ Hector Code ; `Shared::speech` (`speech::Store`) garde l'état de `/api/speech`.
   application (`Harness::build_ui`) et glisse le pointeur image par image ; c'est là que
   se teste `hector_core::quote`, le socle du bouton et du menu du clic droit « Joindre
   comme contexte » (polices de l'application installées : le menu les utilise).
+- Images du README : `tests/ui_screenshots.rs` (scénario `fresh+screenshots`,
+  `fixtures/seeds/screenshots.js` : données inventées, dossiers montrés sous `C:\Projets`)
+  écrit `docs/images/*.png`. Il est ignoré par défaut : `cargo test -p hectorllm --test
+  ui_screenshots -- --ignored` après un changement visible du Chat, d'Hector Code ou du
+  panneau Git, puis regardez les images avant de les publier.
 - Panneau Git : `tests/ui_git.rs` (scénario `demo+code+git`, `fixtures/seeds/git.js`) agit sur
   de vrais dépôts jetables et leur dépôt distant local, sans la configuration git de la machine.
 - Saisie vocale : `tests/ui_voice.rs` (scénario `demo+speech`, `fixtures/seeds/speech.js` : faux

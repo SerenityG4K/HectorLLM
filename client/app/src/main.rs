@@ -81,6 +81,9 @@ fn main() -> ExitCode {
         [flag, result, ..] if flag == hector_core::update::RESULT_ARG => Some(result.clone()),
         _ => None,
     };
+    // Polices de Windows lues sans être copiées.
+    #[cfg(windows)]
+    hector_core::fonts::install_reader(hectorllm::platform::map_file);
     // Fenêtres du bureau pour les mentions « @ » (liste et capture).
     #[cfg(windows)]
     hector_core::desktop::install(Box::new(hectorllm::platform::WinDesktop));

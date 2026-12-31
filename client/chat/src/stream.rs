@@ -1,6 +1,6 @@
 //! Flux de réponse `POST /api/chat` (SSE), comme `streamChat` de `lib/api.js` :
-//! événements `attachments` (fichiers joints rangés dans la discussion), `token`, `tool`,
-//! `title`, `done`, `error`. L'arrêt ferme la
+//! événements `attachments` (fichiers joints rangés dans la discussion), `summary` (début de la
+//! discussion résumé avant la réponse), `token`, `tool`, `title`, `done`, `error`. L'arrêt ferme la
 //! connexion (jeton [`Cancel`]), ce que le serveur interprète comme une annulation
 //! (il garde le contenu partiel).
 
@@ -9,7 +9,7 @@ use hector_core::sse::SseEvent;
 use hector_core::{JsonExt, Outbox};
 use serde_json::Value;
 
-use crate::model::Attachment;
+use crate::model::{Attachment, Summary};
 
 /// Événement d'un flux de chat.
 #[derive(Clone, Debug, PartialEq)]
@@ -17,6 +17,7 @@ pub enum StreamEvent {
     /// Pièces jointes du message de l'utilisateur telles que le serveur les a enregistrées
     /// (fichiers rangés dans la discussion, pages d'un PDF scanné).
     Attachments { message_id: String, attachments: Vec<Attachment> },
+    Summary(SummaryState),
     Token(String),
     Tool(Value),
     Title(String),
@@ -24,6 +25,16 @@ pub enum StreamEvent {
     Error(String),
     /// La connexion s'est terminée (normalement ou non).
     Closed,
+}
+
+/// Où en est le résumé du début de la discussion.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SummaryState {
+    Running,
+    /// Résumé fait, et jetons de la discussion telle que le modèle la reçoit maintenant.
+    Done { summary: Summary, after: Option<i64> },
+    /// Sans gravité : la réponse se fait sans.
+    Failed,
 }
 
 /// Traduit un événement SSE ; `None` pour un événement inconnu ou illisible.
@@ -34,6 +45,14 @@ pub fn decode(ev: &SseEvent) -> Option<StreamEvent> {
             let message_id = v.opt_str("messageId")?.to_owned();
             let attachments = serde_json::from_value(v.get("attachments")?.clone()).ok()?;
             Some(StreamEvent::Attachments { message_id, attachments })
+        }),
+        "summary" => parse().and_then(|v| {
+            Some(StreamEvent::Summary(match v.str_of("state") {
+                "running" => SummaryState::Running,
+                "done" => SummaryState::Done { summary: Summary::from_value(&v)?, after: v.i64_of("after").filter(|n| *n > 0) },
+                "failed" => SummaryState::Failed,
+                _ => return None,
+            }))
         }),
         "token" => parse().and_then(|v| v.get("token").and_then(Value::as_str).map(|t| StreamEvent::Token(t.to_owned()))),
         "tool" => parse().filter(Value::is_object).map(StreamEvent::Tool),
@@ -95,6 +114,19 @@ mod tests {
         assert_eq!(attachments[0].pages, Some(3));
         assert!(attachments[0].is_file());
         assert_eq!(decode(&ev("attachments", r#"{"attachments":[]}"#)), None, "sans message visé");
+    }
+
+    #[test]
+    fn decodes_the_summary() {
+        let state = |data: &str| match decode(&ev("summary", data)) {
+            Some(StreamEvent::Summary(s)) => Some(s),
+            _ => None,
+        };
+        assert_eq!(state(r#"{"state":"running"}"#), Some(SummaryState::Running));
+        let summary = Summary { through: "m9".into(), messages: 9, text: String::new() };
+        assert_eq!(state(r#"{"state":"done","throughMessageId":"m9","messages":9,"before":30000,"after":4200}"#), Some(SummaryState::Done { summary, after: Some(4200) }));
+        assert_eq!(state(r#"{"state":"failed","message":"Modèle occupé"}"#), Some(SummaryState::Failed));
+        assert_eq!(state(r#"{"state":"done"}"#), None, "sans message visé");
     }
 
     #[test]

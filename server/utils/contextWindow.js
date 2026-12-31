@@ -3,9 +3,10 @@
 // Taille de la fenêtre de contexte d'un modèle, demandée au serveur qui le sert. Une seule
 // mémoire pour le moteur d'Hector Code, les routes et les deux compteurs de jetons.
 //
-// Un serveur local (LM Studio, llama.cpp) fixe la fenêtre au chargement : l'utilisateur peut
-// recharger le même modèle avec une autre à tout moment. Gardée cinq ou dix minutes, l'ancienne
-// restait affichée (8k au lieu de 128k, 29 déc. 2026) et déclenchait des résumés bien trop tôt.
+// Un serveur local (LM Studio, llama.cpp, Ollama) fixe la fenêtre au chargement : l'utilisateur
+// peut recharger le même modèle avec une autre à tout moment. Gardée cinq ou dix minutes,
+// l'ancienne restait affichée (8k au lieu de 128k, 29 déc. 2026) et déclenchait des résumés
+// bien trop tôt.
 // Chaque fournisseur dit donc combien de temps sa réponse vaut (`contextTtl`), et s'il charge
 // ses modèles lui-même (`loadsModels` : fenêtre inconnue tant que le modèle n'est pas chargé).
 

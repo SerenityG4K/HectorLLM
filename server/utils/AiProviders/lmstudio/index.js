@@ -57,27 +57,6 @@ class LMStudioProvider extends OpenAICompatibleProvider {
     return 'repeat_penalty'
   }
 
-  networkError(err, url) {
-    return new Error(`Connexion impossible à ${url}. Le serveur est-il démarré ? (${err.message})`)
-  }
-
-  async httpError(res) {
-    let detail = ''
-    try {
-      detail = await res.text()
-    } catch {
-      /* noop */
-    }
-    if (res.status === 401 || res.status === 403) {
-      return new Error(`LM Studio a refusé la requête (HTTP ${res.status}) : le serveur exige un jeton d’API. Renseignez-le dans Réglages › Fournisseurs. — ${detail.slice(0, 300)}`)
-    }
-    return new Error(`HTTP ${res.status} ${res.statusText} — ${detail.slice(0, 500)}`)
-  }
-
-  streamError(error) {
-    return new Error(error.message || String(error))
-  }
-
   effortFor(level) {
     return lmstudioEffort(level)
   }

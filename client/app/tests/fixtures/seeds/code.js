@@ -139,6 +139,10 @@ module.exports = (ctx) => {
     }
     // Seulement les tours d'Hector Code (outils fournis, en flux).
     if (!body.stream || !Array.isArray(body.tools) || !body.tools.length) return next()
+    // Fenêtre où les instructions d'Hector Code ne tiennent pas : refus de LM Studio.
+    if (loaded && loaded < 28345) {
+      return res.status(400).json({ error: `Trying to keep the first 28345 tokens when context the overflows. However, the model is loaded with context length of only ${loaded} tokens, which is not enough.` })
+    }
     // Une capture d'écran suit le résultat de son outil dans un message « user » à part.
     const messages = (Array.isArray(body.messages) ? body.messages : []).filter((m) => !(m.role === 'user' && /^Image returned by/.test(lastUserText([m]))))
     const script = SCRIPTS.find((s) => s.re.test(lastUserText(messages)))

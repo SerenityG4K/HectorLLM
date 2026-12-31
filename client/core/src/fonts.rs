@@ -1,18 +1,33 @@
 //! Polices. L'ancienne interface utilisait la police du système (Segoe UI sous
 //! Windows) et Cascadia/Consolas pour le code : on charge les mêmes fichiers depuis
 //! `%WINDIR%\Fonts`, sans les embarquer. Les écritures non latines (CJK, thaï…)
-//! sont chargées à la demande, la première fois qu'un texte en contient.
+//! sont chargées à la demande, la première fois qu'un texte en contient. L'application projette
+//! ces fichiers en mémoire ([`install_reader`]) au lieu de les copier : Windows les partage entre
+//! les programmes, et les emojis à eux seuls pèsent 13 Mo.
 
-use std::sync::Arc;
+use std::path::Path;
+use std::sync::{Arc, OnceLock};
 
 use egui::epaint::text::{FontData, FontInsert, FontPriority, FontTweak, InsertFontFamily};
 use egui::{FontDefinitions, FontFamily};
 
 use crate::theme::{bold, semibold};
 
-fn windows_font(file: &str) -> Option<Vec<u8>> {
+type Reader = fn(&Path) -> Option<&'static [u8]>;
+static READER: OnceLock<Reader> = OnceLock::new();
+
+/// Façon de lire un fichier de police sans le copier.
+pub fn install_reader(reader: Reader) {
+    let _ = READER.set(reader);
+}
+
+fn windows_font(file: &str) -> Option<FontData> {
     let root = std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into());
-    std::fs::read(std::path::Path::new(&root).join("Fonts").join(file)).ok()
+    let path = Path::new(&root).join("Fonts").join(file);
+    match READER.get().and_then(|read| read(&path)) {
+        Some(bytes) => Some(FontData::from_static(bytes)),
+        None => std::fs::read(path).ok().map(FontData::from_owned),
+    }
 }
 
 /// Remontée des polices d'interface, en fraction du corps. Segoe UI place ses capitales
@@ -26,8 +41,8 @@ pub fn definitions() -> FontDefinitions {
     let mut defs = FontDefinitions::default();
     let mut load = |key: &str, files: &[&str], lift: f32| -> bool {
         for f in files {
-            if let Some(bytes) = windows_font(f) {
-                let data = FontData::from_owned(bytes).tweak(FontTweak { y_offset_factor: lift, ..Default::default() });
+            if let Some(data) = windows_font(f) {
+                let data = data.tweak(FontTweak { y_offset_factor: lift, ..Default::default() });
                 defs.font_data.insert(key.to_owned(), Arc::new(data));
                 return true;
             }
@@ -91,12 +106,12 @@ impl LazyFonts {
             for (bit, name, file, covers) in SCRIPTS {
                 if self.loaded & bit == 0 && covers(c) {
                     self.loaded |= bit;
-                    if let Some(bytes) = windows_font(file) {
+                    if let Some(data) = windows_font(file) {
                         let families = [FontFamily::Proportional, semibold(), bold(), FontFamily::Monospace]
                             .into_iter()
                             .map(|family| InsertFontFamily { family, priority: FontPriority::Lowest })
                             .collect();
-                        ctx.add_font(FontInsert::new(name, FontData::from_owned(bytes), families));
+                        ctx.add_font(FontInsert::new(name, data, families));
                         added = true;
                     }
                 }

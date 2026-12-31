@@ -92,6 +92,22 @@ fn measure(h: &mut Harness<'_, HectorApp>, what: &str, budget_ms: f64) {
     }
 }
 
+/// Ouvre une ligne de la barre latérale. Hors de vue, elle n'est pas dessinée : on la cherche
+/// avec toute la liste, puis on l'amène à l'écran.
+fn open(h: &mut Harness<'_, HectorApp>, what: &str, title: &str) {
+    hector_core::widgets::cull_despite_accessibility(false);
+    settle(h, what, |h| has_text(h, title));
+    h.query_all_by_label_contains(title).next().unwrap().scroll_to_me();
+    for _ in 0..4 {
+        h.step();
+    }
+    hector_core::widgets::cull_despite_accessibility(true);
+    for _ in 0..4 {
+        h.step();
+    }
+    h.query_all_by_label_contains(title).next().unwrap().click();
+}
+
 #[test]
 fn a_loaded_screen_stays_smooth_and_rests() {
     let _gpu = gpu();
@@ -103,12 +119,7 @@ fn a_loaded_screen_stays_smooth_and_rests() {
     settle(&mut h, "mode Chat", |h| label_exists(h, "Nouvelle discussion"));
 
     // --- Référence : discussion courte -------------------------------------------------
-    settle(&mut h, "discussions listées", |h| has_text(h, "Question rapide") && has_text(h, "Longue discussion chargée"));
-    h.query_all_by_label_contains("Question rapide").next().unwrap().scroll_to_me();
-    for _ in 0..4 {
-        h.step();
-    }
-    h.query_all_by_label_contains("Question rapide").next().unwrap().click();
+    open(&mut h, "discussions listées", "Question rapide");
     settle(&mut h, "discussion courte", |h| has_text(h, "15 h"));
     measure(&mut h, "Chat (2 messages)", 20.0);
 
@@ -134,12 +145,7 @@ fn a_loaded_screen_stays_smooth_and_rests() {
     at_rest(&mut h, "Chat (averse coupée)");
 
     // --- Longue discussion -------------------------------------------------------------
-    settle(&mut h, "discussion listée", |h| has_text(h, "Longue discussion chargée"));
-    h.query_all_by_label_contains("Longue discussion chargée").next().unwrap().scroll_to_me();
-    for _ in 0..4 {
-        h.step();
-    }
-    h.query_all_by_label_contains("Longue discussion chargée").next().unwrap().click();
+    open(&mut h, "discussion listée", "Longue discussion chargée");
     let t = Instant::now();
     settle(&mut h, "discussion chargée", |h| has_text(h, "Question numéro 120"));
     println!("[perf] ouverture de la discussion : {:?}", t.elapsed());
@@ -167,12 +173,7 @@ fn a_loaded_screen_stays_smooth_and_rests() {
 
     // --- Session Hector Code chargée ---------------------------------------------------
     h.get_by_label("Code").click();
-    settle(&mut h, "mode Code", |h| has_text(h, "Session chargée"));
-    h.query_all_by_label_contains("Session chargée").next().unwrap().scroll_to_me();
-    for _ in 0..4 {
-        h.step();
-    }
-    h.query_all_by_label_contains("Session chargée").next().unwrap().click();
+    open(&mut h, "mode Code", "Session chargée");
     let t = Instant::now();
     settle(&mut h, "session chargée", |h| has_text(h, "L’étape 60 est faite"));
     println!("[perf] ouverture de la session : {:?}", t.elapsed());

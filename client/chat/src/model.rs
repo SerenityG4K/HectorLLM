@@ -211,11 +211,30 @@ impl Message {
     }
 }
 
+/// Résumé du début d'une longue discussion, fait par le serveur : le modèle le reçoit à la
+/// place des messages jusqu'à `through`, que la discussion garde.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Summary {
+    /// Dernier message résumé.
+    pub through: String,
+    pub messages: i64,
+    /// Vide tant qu'il n'a pas été lu : l'événement du flux ne le donne pas.
+    pub text: String,
+}
+
+impl Summary {
+    pub fn from_value(v: &Value) -> Option<Summary> {
+        let through = v.get("throughMessageId")?.as_str().filter(|s| !s.is_empty())?.to_owned();
+        Some(Summary { through, messages: v.get("messages").and_then(Value::as_i64).unwrap_or(0), text: v.get("text").and_then(Value::as_str).unwrap_or_default().trim().to_owned() })
+    }
+}
+
 /// Discussion complète (`GET /api/conversations/:id`, réponse d'un fork).
 #[derive(Clone, Debug, Default)]
 pub struct FullConversation {
     pub meta: Conversation,
     pub messages: Vec<Message>,
+    pub summary: Option<Summary>,
 }
 
 impl FullConversation {
@@ -225,7 +244,7 @@ impl FullConversation {
             return None;
         }
         let messages = v.get("messages").and_then(Value::as_array).map(|a| a.iter().filter_map(Message::from_value).collect()).unwrap_or_default();
-        Some(FullConversation { meta, messages })
+        Some(FullConversation { meta, messages, summary: v.get("summary").and_then(Summary::from_value) })
     }
 }
 
@@ -323,6 +342,16 @@ mod tests {
         assert_eq!(full.messages[0].attachments[0].mime, "image/jpeg");
         assert_eq!(full.messages[1].error.as_deref(), Some("boum"));
         assert_eq!(full.messages[1].tool_events.len(), 1);
+        assert_eq!(full.summary, None, "champ absent : pas de résumé");
+    }
+
+    #[test]
+    fn a_conversation_may_carry_its_summary() {
+        let of = |summary: Value| FullConversation::from_value(&json!({"id": "a", "messages": [], "summary": summary})).unwrap().summary;
+        let s = of(json!({"throughMessageId": "m4", "text": " Début. ", "messages": 4, "createdAt": 9}));
+        assert_eq!(s, Some(Summary { through: "m4".into(), messages: 4, text: "Début.".into() }));
+        assert_eq!(of(Value::Null), None);
+        assert_eq!(of(json!({"text": "sans message"})), None);
     }
 
     #[test]

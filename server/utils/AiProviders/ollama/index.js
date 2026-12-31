@@ -3,13 +3,28 @@
 // Provider Ollama — API native (https://github.com/ollama/ollama/blob/main/docs/api.md).
 //   GET  {baseUrl}/api/tags   -> modèles installés
 //   POST {baseUrl}/api/chat   -> chat en streaming (NDJSON)
+//   GET  {baseUrl}/api/ps     -> modèles chargés, avec leur fenêtre (context_length)
+//   POST {baseUrl}/api/show   -> fiche d'un modèle (réglages du Modelfile, maximum, taille)
+//
+// Fenêtre de contexte : Ollama la choisit au chargement (4k sous 24 Go de mémoire vidéo), bien
+// en dessous du maximum du modèle, et coupe en silence le début d'une conversation plus longue.
+// Seule celle de /api/ps est donc sûre. Hector n'envoie pas `num_ctx` : elle se règle dans
+// Ollama (réglage de l'appli, OLLAMA_CONTEXT_LENGTH, Modelfile).
 
 const { LLMProvider } = require('../base')
 const { fetchOrThrow, iterateLines, streamCutError } = require('../stream')
-const { ProviderError } = require('../errors')
+const { ProviderError, streamedError } = require('../errors')
 const { replayedReasoning, keepsReasoning, stripThink } = require('../messages')
 const { ollamaThink, normalizeLevel } = require('../../reasoning')
 const { sizeFrom } = require('../../modelSize')
+
+/** Nom complet et comparable : « llama3 » = « llama3:latest » = « registry.ollama.ai/library/llama3:latest ». */
+function fullName(model) {
+  const name = String(model || '').trim().toLowerCase().replace(/^registry\.ollama\.ai\//, '').replace(/^library\//, '')
+  return /:[^/]*$/.test(name) ? name : `${name}:latest`
+}
+
+const positive = (n) => (Number.isInteger(n) && n > 0 ? n : null)
 
 class OllamaProvider extends LLMProvider {
   static get type() {
@@ -24,9 +39,23 @@ class OllamaProvider extends LLMProvider {
     return 'http://127.0.0.1:11434'
   }
 
+  async get(path) {
+    const res = await fetchOrThrow(this.baseUrl + path, { method: 'GET' }, this.who)
+    return res.json()
+  }
+
+  /** Fiche d'un modèle installé (POST /api/show ; ne le charge pas). */
+  async show(model) {
+    const res = await fetchOrThrow(`${this.baseUrl}/api/show`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model }),
+    }, { ...this.who, model })
+    return res.json()
+  }
+
   async listModels() {
-    const res = await fetchOrThrow(`${this.baseUrl}/api/tags`, { method: 'GET' })
-    const data = await res.json()
+    const data = await this.get('/api/tags')
     return (data.models || []).map((m) => ({ id: m.name, label: m.name }))
   }
 
@@ -79,7 +108,7 @@ class OllamaProvider extends LLMProvider {
         },
       }),
       signal,
-    })
+    }, this.who)
 
     const calls = []
     let completed = false
@@ -93,7 +122,7 @@ class OllamaProvider extends LLMProvider {
       } catch {
         continue
       }
-      if (obj.error) throw new Error(obj.error)
+      if (obj.error) throw streamedError(obj.error, this.who)
       if (obj.message?.thinking) {
         if (!inReasoning) { onToken('<think>'); inReasoning = true }
         onToken(obj.message.thinking)
@@ -128,18 +157,34 @@ class OllamaProvider extends LLMProvider {
     return { toolCalls: calls }
   }
 
-  // /api/show renvoie model_info avec une clé "<arch>.context_length".
+  // Fenêtre choisie au chargement : le même modèle peut être rechargé avec une autre.
+  get contextTtl() {
+    return 5000
+  }
+
+  get loadsModels() {
+    return true
+  }
+
+  /**
+   * Fenêtre du modèle chargé (/api/ps). Pas chargé, ou Ollama trop ancien pour la dire : le
+   * `num_ctx` de son Modelfile, sinon inconnue ; jamais le maximum du modèle, sauf pour un modèle
+   * hébergé par Ollama (jamais chargé ici, et servi avec son maximum).
+   */
   async getContextLength(model) {
     try {
-      const res = await fetchOrThrow(`${this.baseUrl}/api/show`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ model: model || this.model }),
-      })
-      const data = await res.json()
-      const info = data.model_info || {}
-      const key = Object.keys(info).find((k) => k.endsWith('.context_length'))
-      return key ? info[key] : null
+      const target = model || this.model
+      const { models } = await this.get('/api/ps')
+      const name = fullName(target)
+      const loaded = (Array.isArray(models) ? models : []).find((m) => m && [m.name, m.model].some((n) => n && fullName(n) === name))
+      if (positive(loaded?.context_length)) return loaded.context_length
+
+      const data = await this.show(target)
+      const max = positive(Object.entries(data?.model_info || {}).find(([k]) => k.endsWith('.context_length'))?.[1])
+      if (data?.remote_host || data?.remote_model) return max
+      const set = positive(Number(/^\s*num_ctx\s+"?(\d+)"?\s*$/m.exec(data?.parameters || '')?.[1]))
+      // Au-delà du maximum du modèle, Ollama ramène la fenêtre à ce maximum.
+      return set && max ? Math.min(set, max) : set
     } catch {
       return null
     }
@@ -149,12 +194,7 @@ class OllamaProvider extends LLMProvider {
   async getModelSize(model) {
     try {
       const target = model || this.model
-      const res = await fetchOrThrow(`${this.baseUrl}/api/show`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ model: target }),
-      })
-      const data = await res.json()
+      const data = await this.show(target)
       return sizeFrom({
         exact: data?.model_info?.['general.parameter_count'],
         texts: [data?.details?.parameter_size, target],

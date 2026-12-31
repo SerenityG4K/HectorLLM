@@ -7,6 +7,7 @@
 //! Chaque action réseau part sur un fil de travail ; [`CodeStore::poll`], appelé à
 //! chaque image, intègre les résultats et les événements du flux (regroupés par image).
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -585,8 +586,8 @@ impl CodeStore {
     }
 
     /// Sessions (épinglées d'abord), la session active à jour (occupée, demande en
-    /// attente, titre, mode vivants).
-    pub fn sessions(&self) -> Vec<SessionInfo> {
+    /// attente, titre, mode vivants) : la seule recopiée, la liste étant relue à chaque image.
+    pub fn sessions(&self) -> Vec<Cow<'_, SessionInfo>> {
         let busy = self.busy();
         let waiting = self.pending().map(|p| p.kind);
         let live = self.state.session.as_ref().filter(|_| self.state.session_id == self.active_id);
@@ -594,7 +595,7 @@ impl CodeStore {
             .iter()
             .map(|s| {
                 if Some(&s.id) != self.active_id.as_ref() {
-                    return s.clone();
+                    return Cow::Borrowed(s);
                 }
                 let mut s = s.clone();
                 s.busy = busy;
@@ -607,7 +608,7 @@ impl CodeStore {
                     }
                     s.mode = l.mode;
                 }
-                s
+                Cow::Owned(s)
             })
             .collect()
     }
@@ -687,6 +688,11 @@ impl CodeStore {
 
     pub fn context_length(&self) -> Option<i64> {
         self.state.context_length
+    }
+
+    /// Fenêtre que demande la session ouverte, pour prévenir quand celle du modèle est trop petite.
+    pub fn context_need(&self) -> Option<&ContextNeed> {
+        self.state.context_need.as_ref()
     }
 
     /// Fenêtre de contexte relue pour la session ouverte (`None` : inconnue pour l'instant).

@@ -4,6 +4,8 @@
 // Le main process d'Electron (Node 18+) fournit `fetch` et les Web Streams
 // globalement — aucune dépendance HTTP externe.
 
+const { networkError, httpError } = require('./errors')
+
 // --- Délai sans données des requêtes au modèle ------------------------------------------------
 // Le fetch de Node (undici) abandonne une requête qui ne reçoit rien pendant 300 s, en
 // attendant les en-têtes comme entre deux morceaux du corps (« terminated »). Un long prompt
@@ -95,25 +97,20 @@ function droppedError(cause) {
   return err
 }
 
-async function fetchOrThrow(url, init) {
+/**
+ * Requête au serveur du modèle ; un échec lève une erreur traduite (errors.js).
+ * @param {{ label?: string, model?: string|null, type?: string, baseUrl?: string }} [who]  serveur interrogé
+ */
+async function fetchOrThrow(url, init, who = {}) {
   let res
   try {
     res = await fetch(url, await modelFetchInit(init))
   } catch (err) {
-    if (isIdleTimeout(err)) throw idleTimeoutError(null, err)
-    throw new Error(
-      `Connexion impossible à ${url}. Le serveur est-il démarré ? (${err.message})`
-    )
+    if (init?.signal?.aborted) throw init.signal.reason ?? err
+    if (isIdleTimeout(err)) throw idleTimeoutError(who.label, err)
+    throw networkError({ ...who, url, cause: err })
   }
-  if (!res.ok) {
-    let detail = ''
-    try {
-      detail = await res.text()
-    } catch {
-      /* noop */
-    }
-    throw new Error(`HTTP ${res.status} ${res.statusText} — ${detail.slice(0, 500)}`)
-  }
+  if (!res.ok) throw await httpError(res, who)
   return res
 }
 

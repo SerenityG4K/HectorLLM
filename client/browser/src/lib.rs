@@ -655,10 +655,11 @@ impl Browser {
 
     /// Bonjour du serveur : sessions existantes. Les profils des autres (sessions supprimées
     /// pendant que la fenêtre était fermée) sont notés, et effacés tout de suite si le
-    /// navigateur n'a pas encore démarré (sinon au prochain démarrage).
-    fn reconcile_profiles(&mut self, sessions: &[String]) {
+    /// navigateur n'a pas encore démarré (sinon au prochain démarrage). Rien n'est effacé pour une
+    /// autre base que celle de ces profils.
+    fn reconcile_profiles(&mut self, sessions: &[String], base: &str) {
         let Some(dir) = self.data_dir.clone() else { return };
-        if self.engine == Engine::Simulated {
+        if self.engine == Engine::Simulated || !profiles::belongs_to(&dir, base) {
             return;
         }
         for name in profiles::stale(&dir, sessions) {
@@ -716,7 +717,7 @@ impl Browser {
 
     fn apply(&mut self, e: HostEvent) {
         match e {
-            HostEvent::Hello { per_session, sessions } => {
+            HostEvent::Hello { per_session, sessions, base } => {
                 if per_session != self.per_session {
                     // Les onglets d'avant suivent : partagés (clé None) face à un ancien serveur.
                     self.per_session = per_session;
@@ -732,8 +733,8 @@ impl Browser {
                     }
                     self.ctx.request_repaint();
                 }
-                if let (true, Some(list)) = (per_session, sessions) {
-                    self.reconcile_profiles(&list);
+                if let (true, Some(list), Some(base)) = (per_session, sessions, base) {
+                    self.reconcile_profiles(&list, &base);
                 }
             }
             HostEvent::Open { tab_id, url, foreground, session } => {

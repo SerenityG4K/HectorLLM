@@ -458,6 +458,7 @@ class Run {
       expire.unref?.()
     }
     this.markDone({ status, error })
+    require('../idleMemory').active()
     notifyIdle(this.sessionId, status)
   }
 }

@@ -6,13 +6,13 @@
 //! Mouvement : à l'ouverture d'une session, ses derniers messages montent en cascade ;
 //! ensuite chaque nouveau message (demande, réponse, notice) arrive en fondu.
 
-use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use egui::{Align, CornerRadius, CursorIcon, FontId, Id, Layout, Rect, Role, ScrollArea, Sense, Ui, UiBuilder, WidgetInfo, pos2, vec2};
 use hector_code_model::format::{find_block, last_user_time, plural};
 use hector_code_model::{Block, CodeState, Message, MessageKind, Role as MsgRole, ToolStatus};
+use hector_core::heights::{Heights, Place, guess_text};
 use hector_core::motion::{self, Arrivals};
 use hector_core::theme::*;
 use hector_core::icons;
@@ -51,9 +51,9 @@ pub struct TranscriptView {
     running_since: Option<i64>,
     pub(crate) images: ImageCache,
     pub(crate) clocks: Clocks,
-    /// Hauteur rendue de chaque message (empreinte du contenu et de la largeur, hauteur) :
-    /// un message loin de la zone visible n'est pas redessiné, sa place est réservée.
-    heights: HashMap<String, (u64, f32)>,
+    /// Hauteur de chaque message : loin de la zone visible, il n'est pas dessiné, sa place est
+    /// réservée.
+    heights: Heights,
     /// Arrivées des messages (cascade à l'ouverture, entrée des nouveaux).
     arrivals: Arrivals,
 }
@@ -72,7 +72,7 @@ impl Default for TranscriptView {
             running_since: None,
             images: ImageCache::default(),
             clocks: Clocks::default(),
-            heights: HashMap::new(),
+            heights: Heights::default(),
             arrivals: Arrivals::default(),
         }
     }
@@ -174,10 +174,10 @@ fn message_sig(m: &Message, width: f32) -> u64 {
     h.finish()
 }
 
-/// Un message de hauteur connue est-il assez loin de la zone visible pour être sauté ?
-pub(crate) fn far_from_view(top: f32, height: f32, clip: Rect) -> bool {
-    let margin = clip.height().max(200.0);
-    top + height < clip.top() - margin || top > clip.bottom() + margin
+/// Hauteur probable d'un message, en attendant de le mesurer (outils repliés).
+fn guess(m: &Message, width: f32) -> f32 {
+    let blocks: f32 = m.blocks.iter().map(|b| if let Block::Text(t) = b { guess_text(t, width, 24.0) + 12.0 } else { 42.0 }).sum();
+    if blocks > 0.0 { blocks } else { 40.0 + guess_text(&m.content, width * 0.8, 23.0) }
 }
 
 /// Empreinte légère de la liste (changement de contenu hors tour).
@@ -264,12 +264,8 @@ pub(crate) fn show(ui: &mut Ui, view: &mut TranscriptView, ctx: &TranscriptCtx<'
     let (side, above, below) = if compact { (12.0, 10.0, 12.0) } else { (28.0, 22.0, 28.0) };
 
     ui.painter().rect_filled(ui.available_rect_before_wrap(), CornerRadius::ZERO, BG);
-    let out = ScrollArea::vertical()
-        .id_salt(base)
-        .auto_shrink([false, false])
-        .stick_to_bottom(running)
-        .animated(false)
-        .show(ui, |ui| {
+    let area = ScrollArea::vertical().id_salt(base).auto_shrink([false, false]).stick_to_bottom(running).animated(false);
+    let out = view.heights.area(ui, area).show(ui, |ui| {
             let full = ui.available_width();
             let col_w = (full.min(MAX_WIDTH) - 2.0 * side).max(120.0);
             let left = (full - col_w) / 2.0;
@@ -289,8 +285,21 @@ pub(crate) fn show(ui: &mut Ui, view: &mut TranscriptView, ctx: &TranscriptCtx<'
                     // messages loin de la zone visible ne sont pas redessinés : leur place est
                     // réservée d'après leur dernière hauteur. Le message vivant l'est toujours.
                     let cull = hector_core::widgets::may_cull(ui);
-                    let clip = ui.clip_rect();
                     let width = ui.available_width();
+                    view.heights.begin(ui, cull, force, list[start..].iter().map(|m| m.id.as_str()));
+                    let draw = |ui: &mut Ui, env: &mut Env<'_>, i: usize, is_live: bool| {
+                        let m = &list[i];
+                        ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
+                        match m.role {
+                            MsgRole::User => user_message(ui, env, m, is_live, running),
+                            MsgRole::Assistant => assistant_message(ui, env, m, is_live),
+                            MsgRole::System => {
+                                let auto = m.kind == MessageKind::Compact && !is_manual_compact(i.checked_sub(1).map(|p| &list[p]));
+                                system_message(ui, env, m, auto);
+                            }
+                            MsgRole::Other(_) => {}
+                        }
+                    };
                     for (i, m) in list.iter().enumerate().skip(start) {
                         if !renders(m) {
                             continue;
@@ -299,13 +308,10 @@ pub(crate) fn show(ui: &mut Ui, view: &mut TranscriptView, ctx: &TranscriptCtx<'
                         let sig = message_sig(m, width);
                         // Enregistré même sauté : revenu à l'écran, il n'entre pas comme un nouveau.
                         let arrival = view.arrivals.get(&m.id, time, is_live);
-                        if cull && !is_live {
-                            if let Some(&(s, h)) = view.heights.get(&m.id) {
-                                if s == sig && far_from_view(ui.cursor().min.y, h, clip) {
-                                    ui.allocate_space(vec2(width, h));
-                                    continue;
-                                }
-                            }
+                        let top = ui.cursor().min.y;
+                        if let Place::Reserve(h) = view.heights.place(i, &m.id, sig, top, is_live, || guess(m, width)) {
+                            ui.allocate_space(vec2(width, h));
+                            continue;
                         }
                         // Entrée : cascade au premier affichage, fondu pour un nouveau message.
                         let (opacity, rise) = if arrival.initial && total - 1 - i >= 6 {
@@ -323,19 +329,16 @@ pub(crate) fn show(ui: &mut Ui, view: &mut TranscriptView, ctx: &TranscriptCtx<'
                         };
                         let r = ui.push_id(("ct-msg", &m.id, i), |ui| {
                             ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
-                            let ((), painted) = motion::record(ui, opacity, |ui| match m.role {
-                                MsgRole::User => user_message(ui, &mut env, m, is_live, running),
-                                MsgRole::Assistant => assistant_message(ui, &mut env, m, is_live),
-                                MsgRole::System => {
-                                    let auto = m.kind == MessageKind::Compact && !is_manual_compact(i.checked_sub(1).map(|p| &list[p]));
-                                    system_message(ui, &mut env, m, auto);
-                                }
-                                MsgRole::Other(_) => {}
-                            });
+                            let ((), painted) = motion::record(ui, opacity, |ui| draw(ui, &mut env, i, is_live));
                             painted.transform(ui.ctx(), motion::offset(vec2(0.0, rise)));
                         });
-                        view.heights.insert(m.id.clone(), (sig, r.response.rect.height()));
+                        view.heights.drawn(&m.id, sig, top, r.response.rect.height(), || guess(m, width));
                     }
+                    // Messages dont la place n'est que devinée : quelques-uns à chaque image.
+                    view.heights.measure(ui, width, |ui, i| {
+                        ui.push_id(("ct-msg", &list[i].id, i), |ui| draw(ui, &mut env, i, false));
+                        (list[i].id.clone(), message_sig(&list[i], width))
+                    });
                 });
                 let label = "Transcription de la session";
                 log.response.widget_info(|| WidgetInfo::labeled(Role::Log, true, label));
@@ -349,6 +352,8 @@ pub(crate) fn show(ui: &mut Ui, view: &mut TranscriptView, ctx: &TranscriptCtx<'
                 ui.scroll_to_cursor(Some(Align::BOTTOM));
             }
         });
+
+    view.heights.end(ui, &out);
 
     // Distance au bas.
     let max = (out.content_size.y - out.inner_rect.height()).max(0.0);
@@ -434,16 +439,6 @@ mod tests {
         assert_eq!(waiting_kind(Some(&a)), Some(Waiting::Permission));
         let a = m(json!({"id":"a","role":"assistant","blocks":[{"type":"tool","id":"t","name":"Write","status":"running"}]}));
         assert_eq!(waiting_kind(Some(&a)), None);
-    }
-
-    #[test]
-    fn culling_keeps_a_margin_around_the_view() {
-        let clip = Rect::from_min_max(pos2(0.0, 1000.0), pos2(800.0, 1600.0));
-        assert!(!far_from_view(1200.0, 100.0, clip), "visible");
-        assert!(!far_from_view(500.0, 100.0, clip), "dans la marge au-dessus");
-        assert!(far_from_view(100.0, 200.0, clip), "loin au-dessus");
-        assert!(!far_from_view(2100.0, 50.0, clip), "dans la marge au-dessous");
-        assert!(far_from_view(2300.0, 50.0, clip), "loin au-dessous");
     }
 
     #[test]

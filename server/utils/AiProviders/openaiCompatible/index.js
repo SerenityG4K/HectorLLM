@@ -10,7 +10,7 @@
 
 const { LLMProvider } = require('../base')
 const { iterateLines, sleep, modelFetchInit, isIdleTimeout, idleTimeoutError, streamCutError } = require('../stream')
-const { ProviderError, providerError, networkError, httpError, retryDelay, isLocalHost } = require('../errors')
+const { ProviderError, networkError, httpError, streamedError, retryDelay, isLocalHost } = require('../errors')
 const { CALL_ID_RE, providerDataOf, replayedReasoning, keepsReasoning, stripThink, idMapper } = require('../messages')
 const { compatEffort, normalizeLevel } = require('../../reasoning')
 const { sizeFrom } = require('../../modelSize')
@@ -51,18 +51,16 @@ class OpenAICompatibleProvider extends LLMProvider {
   }
 
   networkError(err, url) {
-    return networkError({ label: this.label, url, cause: err })
+    return networkError({ ...this.who, url, cause: err })
   }
 
   async httpError(res) {
-    return httpError(res, { label: this.label, model: this.model })
+    return httpError(res, this.who)
   }
 
   /** Erreur signalée dans le flux ({ error: { message, type, code } }). */
   streamError(error) {
-    const detail = typeof error === 'string' ? error : error?.message || JSON.stringify(error)
-    const code = [error?.code, error?.type].filter((v) => typeof v === 'string').join(' ')
-    return providerError({ label: this.label, model: this.model, status: Number.isInteger(error?.status) ? error.status : null, detail, code })
+    return streamedError(error, this.who)
   }
 
   async request(path, { method = 'GET', body, signal } = {}) {
@@ -270,18 +268,28 @@ class OpenAICompatibleProvider extends LLMProvider {
     let inReasoning = false
     let reasoning = ''
     let field = null
+    let failed = false // « event: error » reçu : les données qui suivent sont l'erreur
     for await (const line of iterateLines(res, signal)) {
       const trimmed = line.trim()
-      if (!trimmed || !trimmed.startsWith('data:')) continue
+      if (!trimmed) continue
+      if (!trimmed.startsWith('data:')) {
+        if (/^event:\s*error$/.test(trimmed)) failed = true
+        // Hors du format : `error: {…}` (anciens llama-server), ou l'erreur JSON seule.
+        const bare = /^(?:error:\s*)?(\{.*\})$/.exec(trimmed)
+        const error = bare && errorOf(bare[1])
+        if (error) throw this.streamError(error)
+        continue
+      }
       const payload = trimmed.slice('data:'.length).trim()
       if (payload === '[DONE]') { completed = true; break }
       let obj
       try {
         obj = JSON.parse(payload)
       } catch {
+        if (failed) throw this.streamError(payload)
         continue
       }
-      if (obj.error) throw this.streamError(obj.error)
+      if (obj.error || failed || obj.object === 'error') throw this.streamError(obj.error || obj)
       if (obj.usage) usage = obj.usage
       if (obj.choices?.[0]?.finish_reason) {
         finishReason = obj.choices[0].finish_reason
@@ -338,6 +346,16 @@ class OpenAICompatibleProvider extends LLMProvider {
     const providerData = this.providerDataFrom({ reasoning, field })
     if (providerData) result.providerData = providerData
     return result
+  }
+}
+
+/** Erreur contenue dans une ligne JSON du corps, ou null. */
+function errorOf(json) {
+  try {
+    const data = JSON.parse(json)
+    return data.error || (data.message ? data : null)
+  } catch {
+    return null
   }
 }
 

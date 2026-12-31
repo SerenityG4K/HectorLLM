@@ -1719,12 +1719,9 @@ fn offscreen_messages_are_skipped_without_accessibility() {
     st.messages = msgs;
     let count = st.messages.len();
 
-    let ctx = egui::Context::default();
-    hector_core::install(&ctx);
     let agent = HECTOR_AGENT;
-    let mut view = TranscriptView::default();
     // Une image : textes peints et nombre de widgets enregistrés pendant la passe.
-    let frame = |view: &mut TranscriptView| {
+    let frame = |ctx: &egui::Context, view: &mut TranscriptView| {
         let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1000.0, 900.0))), ..Default::default() };
         let mut widgets = 0;
         let mut out = ctx.run_ui(input, |ui| {
@@ -1735,17 +1732,33 @@ fn offscreen_messages_are_skipped_without_accessibility() {
         out.textures_delta.clear();
         (widgets, painted_texts(&out.shapes))
     };
-    // 1re image : hauteurs inconnues, toute la fenêtre est mise en page (vue en haut).
-    let (first, text) = frame(&mut view);
-    assert!(text.contains("Demande 16 :"), "haut de la fenêtre (messages 80 et suivants)");
-    for _ in 0..4 {
-        frame(&mut view);
-    }
-    let t = Instant::now();
-    let (later, text) = frame(&mut view);
-    let spent = t.elapsed();
-    assert!(text.contains("Les tests passent"), "la vue est en bas et le dernier message dessiné");
+    let install = || {
+        let ctx = egui::Context::default();
+        hector_core::install(&ctx);
+        ctx
+    };
+    // Repère : avec un lecteur d'écran, toute la fenêtre (messages 80 et suivants) est dessinée.
+    let read = install();
+    read.enable_accesskit();
+    let (full, _) = frame(&read, &mut TranscriptView::default());
+
+    // À l'ouverture, seul le bas est mesuré, et c'est lui qu'on voit dès la première image.
+    let ctx = install();
+    let mut view = TranscriptView::default();
+    let (first, text) = frame(&ctx, &mut view);
+    assert!(text.contains("Les tests passent"), "la 1re image montre le bas de la session");
     assert!(!text.contains("Demande 16 :"));
-    assert!(later * 4 < first, "{later} widgets contre {first}");
-    eprintln!("{count} messages : {first} widgets à la 1re image, {later} ensuite ({spent:?} par image)");
+    assert!(first * 4 < full, "{first} widgets à la 1re image contre {full}");
+    // Les autres messages sont mesurés ensuite : la vue reste en bas.
+    let mut later = 0;
+    let t = Instant::now();
+    for _ in 0..40 {
+        let (n, text) = frame(&ctx, &mut view);
+        assert!(text.contains("Les tests passent"), "la vue est en bas et le dernier message dessiné");
+        assert!(!text.contains("Demande 16 :"));
+        later = n;
+    }
+    let spent = t.elapsed() / 40;
+    assert!(later * 4 < full, "{later} widgets contre {full}");
+    eprintln!("{count} messages : {full} widgets en tout, {first} à la 1re image, {later} ensuite ({spent:?} par image)");
 }

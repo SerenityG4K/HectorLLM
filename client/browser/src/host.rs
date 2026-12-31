@@ -23,8 +23,9 @@ pub const COALESCE: Duration = Duration::from_millis(150);
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HostEvent {
     /// `per_session` : le serveur sépare les navigateurs par session (sinon : onglets partagés,
-    /// ancien serveur) ; `sessions` : sessions existantes (profils des autres effacés).
-    Hello { per_session: bool, sessions: Option<Vec<String>> },
+    /// ancien serveur) ; `sessions` : sessions existantes (profils des autres effacés) ; `base` :
+    /// identité de la base qui les contient.
+    Hello { per_session: bool, sessions: Option<Vec<String>>, base: Option<String> },
     /// Créer un onglet (une vue) : `url` vide = onglet vierge ; `session` : sa session (None :
     /// aucune) ; `foreground` : il devient l'onglet actif de sa session.
     Open { tab_id: String, url: String, foreground: bool, session: Option<String> },
@@ -53,6 +54,7 @@ pub fn parse_event(v: &Value) -> Option<HostEvent> {
         "hello" => Some(HostEvent::Hello {
             per_session: v.get("perSession").and_then(Value::as_bool) == Some(true),
             sessions: v.get("sessions").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).filter(|x| valid_session_id(x)).map(str::to_owned).collect()),
+            base: s("base").filter(|b| valid_session_id(b)).map(str::to_owned),
         }),
         "open" => Some(HostEvent::Open { tab_id: tab()?, url: s("url").unwrap_or_default().to_owned(), foreground: v.get("foreground").and_then(Value::as_bool) != Some(false), session: session() }),
         "close" => Some(HostEvent::Close { tab_id: tab()? }),
@@ -253,10 +255,10 @@ mod tests {
     #[test]
     fn events_of_the_contract() {
         // Ancien serveur : bonjour sans rien, onglets partagés.
-        assert_eq!(parse_event(&json!({"type":"hello"})), Some(HostEvent::Hello { per_session: false, sessions: None }));
+        assert_eq!(parse_event(&json!({"type":"hello"})), Some(HostEvent::Hello { per_session: false, sessions: None, base: None }));
         assert_eq!(
-            parse_event(&json!({"type":"hello","perSession":true,"sessions":["s1","s2",3]})),
-            Some(HostEvent::Hello { per_session: true, sessions: Some(vec!["s1".into(), "s2".into()]) })
+            parse_event(&json!({"type":"hello","perSession":true,"base":"7","sessions":["s1","s2",3]})),
+            Some(HostEvent::Hello { per_session: true, sessions: Some(vec!["s1".into(), "s2".into()]), base: Some("7".into()) })
         );
         assert_eq!(
             parse_event(&json!({"type":"open","tabId":"t1a2b3","url":"https://ex.org","foreground":true,"sessionId":"s1"})),

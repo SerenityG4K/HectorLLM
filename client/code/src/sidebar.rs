@@ -6,13 +6,14 @@
 //! travaille, orange quand une action de l'utilisateur l'attend, bleue quand elle a fini
 //! pendant qu'il était ailleurs (jusqu'à ce qu'il l'ouvre).
 
+use std::borrow::{Borrow, Cow};
 use std::collections::HashSet;
 
 use egui::{Align2, CornerRadius, CursorIcon, Frame, Id, Key, Margin, Rect, Role, ScrollArea, Sense, Stroke, TextEdit, Ui, WidgetInfo, pos2, vec2};
 use hector_code_model::{PendingKind, SessionInfo, path_key};
 use hector_core::motion::{self, Glide};
 use hector_core::theme::*;
-use hector_core::widgets::{Btn, focus_ring, selection_shape};
+use hector_core::widgets::{Btn, focus_ring, may_cull, selection_shape};
 use hector_core::{Shared, icons, update_card};
 use serde_json::{Value, json};
 
@@ -73,10 +74,10 @@ pub struct Group<'a> {
 
 /// Regroupe les sessions par dossier (filtre sur le titre ou le chemin) : dossiers
 /// contenant une session épinglée d'abord, puis activité la plus récente.
-pub fn group_sessions<'a>(sessions: &'a [SessionInfo], filter: &str) -> Vec<Group<'a>> {
+pub fn group_sessions<'a, S: Borrow<SessionInfo>>(sessions: &'a [S], filter: &str) -> Vec<Group<'a>> {
     let q = filter.trim().to_lowercase();
     let mut groups: Vec<Group<'a>> = Vec::new();
-    for s in sessions {
+    for s in sessions.iter().map(S::borrow) {
         let haystack = if s.scratch { "sans dossier" } else { s.root.as_str() };
         if !q.is_empty() && !s.title.to_lowercase().contains(&q) && !haystack.to_lowercase().contains(&q) {
             continue;
@@ -101,8 +102,8 @@ pub fn group_sessions<'a>(sessions: &'a [SessionInfo], filter: &str) -> Vec<Grou
 
 /// Sessions d'un dossier (clé `path_key`), recherche ignorée : supprimer un dossier
 /// supprime toutes ses sessions, même celles qu'un filtre cache.
-pub fn folder_sessions<'a>(sessions: &'a [SessionInfo], key: &str) -> Vec<&'a SessionInfo> {
-    sessions.iter().filter(|s| group_key(s) == key).collect()
+pub fn folder_sessions<'a, S: Borrow<SessionInfo>>(sessions: &'a [S], key: &str) -> Vec<&'a SessionInfo> {
+    sessions.iter().map(S::borrow).filter(|s| group_key(s) == key).collect()
 }
 
 /// Nom affiché d'un groupe.
@@ -199,7 +200,7 @@ pub struct SidebarState {
 
 /// Ce que la barre doit dessiner.
 pub struct SidebarView<'a> {
-    pub sessions: &'a [SessionInfo],
+    pub sessions: &'a [Cow<'a, SessionInfo>],
     /// Sessions qui ont fini pendant que l'utilisateur était ailleurs (pastille bleue).
     pub finished: &'a HashSet<String>,
     pub active: Option<&'a str>,
@@ -300,7 +301,7 @@ impl SidebarState {
             paint::empty_hint(ui, "Aucune session ne correspond.");
             return;
         }
-        let active_key = view.active.and_then(|a| view.sessions.iter().find(|s| s.id == a)).map(group_key);
+        let active_key = view.active.and_then(|a| view.sessions.iter().find(|s| s.id == a)).map(|s| group_key(s));
         let filtering = !self.filter.trim().is_empty();
         // La session ouverte est marquée d'une pastille qui glisse d'une ligne à l'autre.
         let mut glide = Glide::begin(ui, Id::unique("code-sidebar-active"));
@@ -378,6 +379,11 @@ impl SidebarState {
         // s'éclairent en fondu au survol.
         if active {
             glide.set_target(rect);
+        }
+        // Loin de la zone visible, la ligne garde sa place mais n'est pas dessinée (comme dans le
+        // Chat) ; un peu de marge, pour le passage au clavier d'une ligne à l'autre.
+        if may_cull(ui) && !ui.is_rect_visible(rect.expand(4.0 * ROW_H)) && !resp.has_focus() && !renaming {
+            return;
         }
         let h = motion::hover(ui.ctx(), resp.id, hover && !active);
         if h > 0.0 && ui.is_rect_visible(rect) {

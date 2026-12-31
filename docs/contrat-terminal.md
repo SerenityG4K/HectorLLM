@@ -48,6 +48,10 @@ commentaires du code en français. Même esprit que `contrat-navigateur.md`.
   (agent `conpty_console_list_agent` de node-pty) : la fermeture doit tuer l'arbre de
   processus sans ce bruit dans le journal du serveur (essayer `useConptyDll: true`, ou
   `taskkill /PID <pid> /T /F` avant `kill()`, ou les deux — à trancher par essai).
+- **Un shell tué à la fois sous Windows** (31 déc. 2026, `inTurn`) : node-pty 1.1 garde ses
+  consoles dans une liste sans verrou, que le fil de chaque shell modifie en se terminant.
+  Deux shells tués ensemble font planter Node (0xC0000005), donc tout le serveur. Chaque
+  fermeture attend le code de sortie de la précédente.
 
 ## 2. Protocole (client ↔ serveur)
 

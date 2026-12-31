@@ -12,21 +12,26 @@
 //! Mouvement : à l'ouverture d'une discussion, ses derniers messages montent en cascade ;
 //! ensuite, la bulle envoyée éclot depuis la saisie et la réponse monte en fondu. La
 //! réponse en cours s'écrit à un rythme lissé (les jetons arrivent par rafales).
+//!
+//! Longue discussion : le serveur en résume le début pour le modèle ; un séparateur dépliable
+//! suit le dernier message résumé. Recherche : [`ListState::go_to`] amène à l'écran le message
+//! trouvé et l'éclaire un instant.
 
-use egui::{Align, CornerRadius, Frame, Id, Key, KeyboardShortcut, Layout, Margin, Modifiers, Rect, RichText, Sense, Stroke, TextEdit, Ui, vec2};
+use egui::{Align, Color32, CornerRadius, Frame, Id, Key, KeyboardShortcut, Layout, Margin, Modifiers, Rect, RichText, Sense, Stroke, TextEdit, Ui, vec2};
 use std::collections::HashMap;
 
+use hector_core::heights::{Heights, Place, guess_text, text_sig};
 use hector_core::markdown::{self, MdStyle};
 use hector_core::motion::{self, Arrivals};
 use hector_core::quote;
 use hector_core::theme::*;
-use hector_core::widgets::Btn;
-use hector_core::Api;
+use hector_core::widgets::{Btn, focus_ring, hover_wash};
+use hector_core::{Api, icons};
 use hector_core::api::enc;
 
 use crate::action::Action;
 use crate::format;
-use crate::model::Message;
+use crate::model::{Message, Summary};
 use crate::paint::{self, Ghost};
 use crate::reasoning::{self, Clocks};
 use crate::think::split_reasoning;
@@ -46,6 +51,12 @@ pub struct ListView<'a> {
     pub closed: bool,
     /// Change à chaque ouverture de discussion (repart en bas du fil).
     pub view_key: u64,
+    /// Résumé du début, que le modèle reçoit à la place des messages qu'il couvre.
+    pub summary: Option<&'a Summary>,
+    /// Son texte est en cours de lecture.
+    pub reading_summary: bool,
+    /// Le serveur l'écrit en ce moment, avant de répondre.
+    pub summarizing: bool,
 }
 
 /// État local du fil : édition en cours, chronomètres des réflexions, arrivées des
@@ -56,20 +67,46 @@ pub struct ListState {
     pub clocks: Clocks,
     arrivals: Arrivals,
     typed: HashMap<String, Typed>,
-    /// Hauteur de chaque message à son dernier dessin, avec l'empreinte de ce qui la
-    /// fixe : un message loin de la zone visible n'est pas redessiné, sa place est
-    /// réservée (une longue discussion coûtait le dessin de tous ses messages à chaque
-    /// image).
-    heights: HashMap<String, (u64, f32)>,
+    /// Hauteur de chaque message : loin de la zone visible, il n'est pas dessiné, sa place est
+    /// réservée (une longue discussion coûtait le dessin de tous ses messages à chaque image).
+    heights: Heights,
+    /// Message à amener à l'écran.
+    target: Option<Target>,
+    /// Message éclairé un instant, depuis quand.
+    flash: Option<(String, f64)>,
+    /// Résumé déplié : sa discussion, et le dernier message résumé quand son texte a été demandé.
+    unfolded: Option<(String, Option<String>)>,
 }
+
+/// Message qu'une recherche a trouvé.
+struct Target {
+    conversation: String,
+    message: String,
+    /// Première image où la discussion était ouverte.
+    since: Option<f64>,
+    /// Images où il a été amené à l'écran.
+    placed: u8,
+}
+
+/// Attente d'un message absent de la discussion affichée (elle est relue).
+const TARGET_WAIT: f64 = 5.0;
+/// La place d'un message se précise pendant quelques images (textes et images au-dessus).
+const TARGET_FRAMES: u8 = 4;
+/// Durée de l'éclairage du message trouvé.
+const FLASH: f64 = 1.8;
 
 /// Empreinte de ce qui fixe la hauteur d'un message (contenu, état, largeur, thème).
 fn message_sig(m: &Message, width: f32, editing: bool) -> u64 {
     use std::hash::{DefaultHasher, Hash, Hasher};
     let mut h = DefaultHasher::new();
     (m.content.len(), m.pending, m.error.as_deref(), m.attachments.len(), m.tool_events.len(), editing, width.to_bits(), hector_core::theme::generation()).hash(&mut h);
-    m.content.hash(&mut h);
+    text_sig(&m.content).hash(&mut h);
     h.finish()
+}
+
+/// Hauteur probable d'un message, en attendant de le mesurer.
+fn guess(m: &Message, col: f32) -> f32 {
+    if m.is_user() { 48.0 + guess_text(&m.content, col * 0.7, 23.0) } else { 64.0 + guess_text(&m.content, col, 25.0) }
 }
 
 /// Écriture lissée d'une réponse : caractères montrés, dernière image.
@@ -89,16 +126,25 @@ const GAP: f32 = 22.0;
 
 impl ListState {
     pub fn show(&mut self, ui: &mut Ui, view: &ListView<'_>, api: &Api, host: &mut Host, actions: &mut Vec<Action>) {
+        let now = motion::now(ui.ctx());
+        if let Some(t) = &mut self.target {
+            let since = *t.since.get_or_insert(now);
+            if t.conversation != view.conversation_id || now - since > TARGET_WAIT {
+                self.target = None;
+            }
+        }
         if !view.has_conversation || view.messages.is_empty() {
             welcome(ui, view.user_name);
             return;
         }
         let ctx = ui.ctx().clone();
-        let now = motion::now(&ctx);
         let wall = hector_core::util::now_ms();
         self.arrivals.begin(view.view_key);
         self.typed.retain(|id, _| view.messages.iter().any(|m| m.pending && &m.id == id));
-        egui::ScrollArea::vertical().id_salt(("chat-thread", view.conversation_id, view.view_key)).stick_to_bottom(true).auto_shrink([false, false]).show(ui, |ui| {
+        // Hors de `self` le temps du dessin, qui a besoin des deux.
+        let mut heights = std::mem::take(&mut self.heights);
+        let area = egui::ScrollArea::vertical().id_salt(("chat-thread", view.conversation_id, view.view_key)).stick_to_bottom(true).auto_shrink([false, false]);
+        let out = heights.area(ui, area).show(ui, |ui| {
             let avail = ui.available_width();
             let col = (avail - 48.0).clamp(200.0, READING_WIDTH);
             ui.add_space(24.0);
@@ -110,10 +156,8 @@ impl ListState {
                     let n = view.messages.len();
                     // Messages loin de la zone visible : place réservée, rien n'est dessiné (sauf
                     // pour un lecteur d'écran, qui parcourt toute la discussion).
-                    let clip = ui.clip_rect();
                     let cull = hector_core::widgets::may_cull(ui);
-                    let margin = clip.height().max(200.0);
-                    self.heights.retain(|id, _| view.messages.iter().any(|m| &m.id == id));
+                    heights.begin(ui, cull, self.target.is_none(), view.messages.iter().map(|m| m.id.as_str()));
                     for (i, m) in view.messages.iter().enumerate() {
                         let top = ui.cursor().top();
                         let editing = self.editing.as_ref().is_some_and(|e| e.id == m.id);
@@ -121,14 +165,15 @@ impl ListState {
                         // Né sous les yeux de l'utilisateur : envoyé, ou réponse en cours.
                         let live = m.pending || wall - m.created_at < 5_000;
                         let arrival = self.arrivals.get(&m.id, now, live);
-                        if cull && !m.pending && !editing {
-                            if let Some(&(s, h)) = self.heights.get(&m.id) {
-                                if s == sig && (top + h < clip.top() - margin || top > clip.bottom() + margin) {
-                                    ui.allocate_space(vec2(col, h));
-                                    ui.add_space(GAP);
-                                    continue;
-                                }
+                        let summarized = view.summary.filter(|s| s.through == m.id);
+                        if let Place::Reserve(h) = heights.place(i, &m.id, sig, top, m.pending || editing, || guess(m, col)) {
+                            ui.allocate_space(vec2(col, h));
+                            self.bring(ui, m, Rect::from_min_size(egui::pos2(ui.min_rect().left(), top), vec2(col, h)), now);
+                            ui.add_space(GAP);
+                            if let Some(s) = summarized {
+                                self.summary(ui, s, view, actions);
                             }
+                            continue;
                         }
                         let rect_id = Id::unique(("msg-rect", &m.id));
                         let prev: Option<Rect> = ui.data(|d| d.get_temp(rect_id));
@@ -136,6 +181,7 @@ impl ListState {
                         // Extrait sélectionné à l'intérieur de ce message (zone de l'image précédente).
                         let quoted = prev.and_then(|r| quote::in_rect(ui.ctx(), r));
                         let entry = Entry::of(&ctx, arrival, m.is_user(), n - 1 - i);
+                        let back = ui.painter().add(egui::Shape::Noop);
                         let ((), painted) = motion::record(ui, entry.opacity, |ui| {
                             if m.is_user() {
                                 self.user(ui, m, view, hovered, quoted.as_deref(), api, actions, host);
@@ -147,17 +193,125 @@ impl ListState {
                         let rect = Rect::from_min_max(egui::pos2(ui.min_rect().left(), top), egui::pos2(ui.min_rect().left() + col, bottom));
                         painted.transform(&ctx, entry.transform(rect));
                         ui.data_mut(|d| d.insert_temp(rect_id, rect));
-                        self.heights.insert(m.id.clone(), (sig, bottom - top));
+                        heights.drawn(&m.id, sig, top, bottom - top, || guess(m, col));
+                        self.bring(ui, m, rect, now);
+                        if let Some(light) = self.flash_of(&ctx, &m.id, now) {
+                            ui.painter().set(back, egui::Shape::rect_filled(rect.expand2(vec2(12.0, 8.0)), CornerRadius::same(RADIUS), ACCENT.gamma_multiply(0.22 * light)));
+                        }
                         // Clic droit sur la sélection de ce message : « Joindre comme contexte ».
                         if let Some(excerpt) = quote::menu(ui, rect, !view.closed) {
                             actions.push(Action::Quote(excerpt));
                         }
                         ui.add_space(GAP);
+                        if let Some(s) = summarized {
+                            self.summary(ui, s, view, actions);
+                        }
                     }
+                    // Messages dont la place n'est que devinée : quelques-uns à chaque image.
+                    heights.measure(ui, col, |ui, i| {
+                        let m = &view.messages[i];
+                        if m.is_user() {
+                            self.user(ui, m, view, false, None, api, actions, host);
+                        } else {
+                            self.assistant(ui, m, view, false, None, api, host, actions);
+                        }
+                        (m.id.clone(), message_sig(m, col, false))
+                    });
                 });
             });
             ui.add_space(2.0);
         });
+        heights.end(ui, &out);
+        self.heights = heights;
+    }
+
+    /// Amène un message d'une discussion à l'écran dès qu'il y est, et l'éclaire un instant.
+    pub fn go_to(&mut self, conversation: &str, message: &str) {
+        self.flash = None;
+        self.target = Some(Target { conversation: conversation.to_owned(), message: message.to_owned(), since: None, placed: 0 });
+    }
+
+    /// Fait défiler jusqu'au message visé, dont la place est `rect`.
+    fn bring(&mut self, ui: &Ui, m: &Message, rect: Rect, now: f64) {
+        let Some(t) = self.target.as_mut().filter(|t| t.message == m.id) else { return };
+        // Au milieu de l'écran ; plus haut que lui, à partir de son début.
+        let align = if rect.height() < ui.clip_rect().height() * 0.8 { Align::Center } else { Align::Min };
+        ui.scroll_to_rect_animation(rect.expand2(vec2(0.0, 12.0)), Some(align), egui::style::ScrollAnimation::none());
+        t.placed += 1;
+        if t.placed >= TARGET_FRAMES {
+            self.target = None;
+        }
+        self.flash = Some((m.id.clone(), now));
+        ui.ctx().request_repaint();
+    }
+
+    /// Éclairage d'un message (1 → 0) ; None : aucun.
+    fn flash_of(&mut self, ctx: &egui::Context, id: &str, now: f64) -> Option<f32> {
+        let since = self.flash.as_ref().filter(|(m, _)| m == id)?.1;
+        let left = FLASH - (now - since);
+        if left <= 0.0 {
+            self.flash = None;
+            return None;
+        }
+        // Plein, puis fondu sur la dernière moitié.
+        let light = (left / (FLASH * 0.5)).min(1.0) as f32;
+        if light < 1.0 && motion::enabled() {
+            ctx.request_repaint();
+        } else {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(if motion::enabled() { left - FLASH * 0.5 } else { left }.max(0.01)));
+        }
+        Some(if motion::enabled() { light } else { 1.0 })
+    }
+
+    /// Séparateur après le dernier message résumé ; il se déplie pour lire le résumé.
+    fn summary(&mut self, ui: &mut Ui, s: &Summary, view: &ListView<'_>, actions: &mut Vec<Action>) {
+        const CHEVRON: f32 = 12.0;
+        let col = ui.available_width();
+        let label = match s.messages {
+            n if n > 1 => format!("Le modèle reçoit un résumé des {} messages au-dessus", hector_core::util::format_int(n)),
+            1 => "Le modèle reçoit un résumé du message au-dessus".to_owned(),
+            _ => "Le modèle reçoit un résumé des messages au-dessus".to_owned(),
+        };
+        let open = self.unfolded.as_ref().is_some_and(|(c, _)| c == view.conversation_id);
+        let id = Id::unique(("chat-summary", view.conversation_id));
+        let (line, _) = ui.allocate_exact_size(vec2(col, 26.0), Sense::hover());
+        let text = paint::one_line(ui, &label, body(12.5), Color32::PLACEHOLDER, col - 2.0 * 24.0 - CHEVRON - 26.0);
+        let button = Rect::from_center_size(line.center(), vec2(text.size().x + CHEVRON + 6.0 + 20.0, 26.0));
+        let resp = ui.interact(button, id, Sense::click());
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, open, &label));
+        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(if open { "Replier le résumé" } else { "Lire le résumé" });
+        let color = motion::mix(MUTED, TEXT, hover_wash(ui, &resp, button, RADIUS_SM, resp.hovered()));
+        for x in [line.left()..=button.left() - 6.0, button.right() + 6.0..=line.right()] {
+            ui.painter().hline(x, line.center().y, Stroke::new(1.0, BORDER));
+        }
+        paint::galley_left_center(ui, button.left() + 10.0, line.center().y, text, color);
+        icons::chevron(ui, id, egui::pos2(button.right() - 10.0 - CHEVRON / 2.0, line.center().y), CHEVRON, open, true, color);
+        focus_ring(ui, &resp, RADIUS_SM);
+        if resp.clicked() {
+            self.unfolded = (!open).then(|| (view.conversation_id.to_owned(), None));
+        }
+        let mut asked = false;
+        if let Some((_, of)) = self.unfolded.as_mut().filter(|_| open) {
+            // Le flux annonce un résumé sans son texte : il est lu au dépliage.
+            if s.text.is_empty() && !view.reading_summary && of.as_deref() != Some(s.through.as_str()) {
+                *of = Some(s.through.clone());
+                actions.push(Action::ReadSummary);
+                asked = true;
+            }
+        }
+        motion::reveal(ui, id.with("body"), open, |ui| {
+            ui.add_space(8.0);
+            Frame::new().fill(*BG_ELEV).stroke(Stroke::new(1.0, BORDER)).corner_radius(RADIUS).inner_margin(Margin::symmetric(16, 13)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                if !s.text.is_empty() {
+                    markdown::show(ui, &s.text, &MdStyle::default());
+                } else {
+                    let text = if view.reading_summary || asked { "Lecture du résumé…" } else { "Le résumé n’a pas pu être lu." };
+                    ui.label(RichText::new(text).size(13.0).color(MUTED));
+                }
+            });
+        });
+        ui.add_space(GAP);
     }
 
     /// Texte montré d'un message : la réponse en cours se dévoile à un rythme régulier,
@@ -380,6 +534,8 @@ impl ListState {
                 if m.pending {
                     cursor(ui);
                 }
+            } else if m.pending && view.summarizing {
+                summarizing(ui);
             } else if m.pending && split.reasoning.is_empty() && !thinking {
                 paint::typing_dots(ui);
             }
@@ -507,6 +663,16 @@ fn time_label(ui: &mut Ui, ms: i64) {
     ui.label(RichText::new(t).size(11.0).color(MUTED)).on_hover_text(format::full_date_time(ms));
 }
 
+/// Le serveur résume le début de la discussion : la réponse commence juste après.
+fn summarizing(ui: &mut Ui) {
+    const TEXT_SHOWN: &str = "Résumé du début de la discussion…";
+    let galley = motion::shimmer(ui, TEXT_SHOWN, body(13.5), TEXT_DIM, ACCENT_HOVER, 2.2);
+    let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x, 27.0), Sense::hover());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, TEXT_SHOWN));
+    paint::galley_left_center(ui, rect.left(), rect.center().y, galley, TEXT_DIM);
+    motion::ambient(ui.ctx());
+}
+
 /// Curseur pendant l'écriture : une barre d'accent qui respire, entourée d'un halo.
 fn cursor(ui: &mut Ui) {
     ui.add_space(4.0);
@@ -534,7 +700,7 @@ fn welcome(ui: &mut Ui, user_name: &str) {
             ui.allocate_ui_with_layout(vec2(460.0f32.min(ui.available_width()), 0.0), Layout::top_down(Align::Center), |ui| {
                 ui.add(
                     egui::Label::new(
-                        RichText::new("Écrivez un message pour commencer. Le modèle qui répond s’affiche sous la zone de saisie ; il se change dans les Réglages.")
+                        RichText::new("Écrivez un message pour commencer. Le modèle qui répond s’affiche sous la zone de saisie ; cliquez dessus pour en changer.")
                             .size(BODY_SIZE)
                             .color(TEXT_DIM)
                             .line_height(Some(23.0)),

@@ -53,18 +53,42 @@ pub fn ring_color(fraction: f32) -> Color32 {
     }
 }
 
-/// Largeur du compteur (anneau et texte).
-pub fn width(ui: &Ui, tokens: i64, context: Option<i64>) -> f32 {
-    let t = texts(tokens, context);
-    let w = |s: &str, font| ui.fonts_mut(|f| f.layout_no_wrap(s.to_owned(), font, Color32::PLACEHOLDER).size().x);
-    22.0 + 8.0 + w(&t.strong, strong(12.0)) + w(&t.dim, body(12.0))
+/// Forme du compteur selon la place : texte complet, pourcentage seul, anneau seul
+/// (le texte complet reste dans l'infobulle et le libellé accessible).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fit {
+    Full,
+    Short,
+    Ring,
 }
 
-pub fn show(ui: &mut Ui, tokens: i64, context: Option<i64>) {
+/// Texte fort et texte atténué montrés pour cette forme.
+fn shown(t: &MeterText, fit: Fit) -> (String, String) {
+    match fit {
+        Fit::Full => (t.strong.clone(), t.dim.clone()),
+        Fit::Short if t.known => (format!("{} %", format_dec(t.fraction as f64 * 100.0, 1)), String::new()),
+        Fit::Short => (t.strong.clone(), String::new()),
+        Fit::Ring => (String::new(), String::new()),
+    }
+}
+
+/// Largeur du compteur sous cette forme.
+pub fn width_fit(ui: &Ui, tokens: i64, context: Option<i64>, fit: Fit) -> f32 {
+    let (a, b) = shown(&texts(tokens, context), fit);
+    if a.is_empty() && b.is_empty() {
+        return 22.0;
+    }
+    let w = |s: &str, font| ui.fonts_mut(|f| f.layout_no_wrap(s.to_owned(), font, Color32::PLACEHOLDER).size().x);
+    22.0 + 8.0 + w(&a, strong(12.0)) + w(&b, body(12.0))
+}
+
+/// Dessine le compteur sous cette forme.
+pub fn show_fit(ui: &mut Ui, tokens: i64, context: Option<i64>, fit: Fit) {
     let t = texts(tokens, context);
-    let strong_g = ui.fonts_mut(|f| f.layout_no_wrap(t.strong.clone(), strong(12.0), *TEXT));
-    let dim_g = ui.fonts_mut(|f| f.layout_no_wrap(t.dim.clone(), body(12.0), *MUTED));
-    let size = vec2(22.0 + 8.0 + strong_g.size().x + dim_g.size().x, 22.0);
+    let (a, b) = shown(&t, fit);
+    let strong_g = ui.fonts_mut(|f| f.layout_no_wrap(a, strong(12.0), *TEXT));
+    let dim_g = ui.fonts_mut(|f| f.layout_no_wrap(b, body(12.0), *MUTED));
+    let size = vec2(width_fit(ui, tokens, context, fit), 22.0);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
     let label = format!("{}{}", t.strong, t.dim);
     resp.widget_info(|| WidgetInfo::labeled(Role::Meter, true, &label));
@@ -104,6 +128,15 @@ mod tests {
         assert_eq!(t.dim, " tokens");
         assert!(t.tooltip.ends_with("(taille de contexte inconnue)"));
         assert_eq!(texts(10, Some(5)).fraction, 1.0);
+    }
+
+    #[test]
+    fn shorter_forms_when_space_runs_out() {
+        let t = texts(230, Some(32768));
+        assert_eq!(shown(&t, Fit::Full), ("230".to_owned(), " / 32\u{202F}768 tokens · 0,7 %".to_owned()));
+        assert_eq!(shown(&t, Fit::Short), ("0,7 %".to_owned(), String::new()));
+        assert_eq!(shown(&t, Fit::Ring), (String::new(), String::new()));
+        assert_eq!(shown(&texts(42, None), Fit::Short), ("42".to_owned(), String::new()), "contexte inconnu : le nombre de jetons");
     }
 
     #[test]

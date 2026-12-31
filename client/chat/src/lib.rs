@@ -1,10 +1,10 @@
 //! Mode Chat (reprise d'`App.jsx` côté chat) : barre latérale (projets,
-//! discussions, tâches planifiées), en-tête du modèle actif, fil de messages,
-//! saisie avec le menu rapide des outils, bandeaux d'erreur et de discussion
-//! clôturée ; choix automatique du premier modèle, taille de contexte du modèle
-//! actif, raisonnement de la discussion (niveau, conservation ; dernier choix repris
-//! par les nouvelles discussions), mémoire automatique et notifications des tâches
-//! planifiées.
+//! discussions et leur recherche, tâches planifiées), fil de messages, saisie avec le
+//! modèle actif et son menu (`hector_core::model_menu`) et le menu rapide des outils,
+//! bandeaux d'erreur et de discussion clôturée ; choix automatique du premier modèle,
+//! taille de contexte du modèle actif, raisonnement de la discussion (niveau, conservation ;
+//! dernier choix repris par les nouvelles discussions), mémoire automatique et notifications
+//! des tâches planifiées.
 
 mod action;
 mod bar;
@@ -23,6 +23,7 @@ mod paint;
 mod project_modal;
 mod reasoning;
 mod schedules;
+mod search;
 mod sidebar;
 mod store;
 mod stream;
@@ -36,9 +37,11 @@ use std::time::Instant;
 
 use egui::{Frame, Margin, RichText, Ui};
 use hector_browser::Browser;
+use hector_code_model::{ModelCatalog, ModelsStatus};
 use hector_core::buddy;
 use hector_core::context_watch::ContextWatch;
 use hector_core::mentions::{self, Mention, Prepared};
+use hector_core::model_menu::{self, MenuOut, MenuView, ModelMenu, ReasoningView};
 use hector_core::reasoning::{Cache as ReasoningCache, Pick, Scope, Setting};
 use hector_core::theme::*;
 use hector_core::widgets::{self as w, Tone};
@@ -85,6 +88,12 @@ pub struct ChatMode {
     /// Fenêtre de contexte du modèle actif (compteur de jetons).
     context: ContextWatch,
     context_len: Option<i64>,
+    /// Menu des modèles, ouvert contre son bouton sous la saisie.
+    model_menu: Option<ModelMenu>,
+    model_anchor: egui::Rect,
+    /// Fournisseurs et modèles qu'il propose, lus à son ouverture.
+    catalog: ModelCatalog,
+    catalog_rev: u64,
     /// Discussion affichée à l'image précédente (pour repartir en bas du fil).
     last_active: Option<String>,
     view_key: u64,
@@ -128,6 +137,10 @@ impl ChatMode {
             model_task: None,
             context: ContextWatch::default(),
             context_len: None,
+            model_menu: None,
+            model_anchor: egui::Rect::NOTHING,
+            catalog: ModelCatalog::new(shared.api.clone(), &shared.ctx),
+            catalog_rev: shared.providers.revision,
             last_active: None,
             view_key: 0,
             fonts_fingerprint: 0,
@@ -167,6 +180,7 @@ impl ChatMode {
         self.load_fonts(shared);
 
         let (provider, model) = shared.active_model();
+        self.store.active_model = provider.clone().zip(model.clone());
         let user_name = shared.user_name();
         let mut actions: Vec<Action> = Vec::new();
         self.sync_reasoning(shared, provider.as_deref(), model.as_deref());
@@ -190,6 +204,7 @@ impl ChatMode {
                     user_name: &user_name,
                     streaming: &busy,
                     runs: &self.notices,
+                    covered: self.model_menu.is_some(),
                 };
                 self.sidebar.show(ui, shared, &view)
             })
@@ -228,7 +243,8 @@ impl ChatMode {
             preserve_label: self.reasoning.preserve_label(provider.as_deref(), model.as_deref(), &r_current.preserve),
             has_conversation: active.is_some(),
         };
-        let mut bar_out = hector_core::reasoning::ButtonOut::default();
+        let menu_open = self.model_menu.is_some();
+        let mut bar_out = bar::Out::default();
         egui::CentralPanel::no_frame().frame(Frame::new().fill(*BG)).show(ui, |ui| {
             buddy::snow::fall(ui);
             // En-tête : seulement pour une discussion rattachée à un projet (badge).
@@ -253,7 +269,7 @@ impl ChatMode {
                         }
                     });
                 };
-                let footer = |ui: &mut Ui| bar_out = bar::show(ui, &info, &r_bar, tokens, context_len);
+                let footer = |ui: &mut Ui| bar_out = bar::show(ui, &info, menu_open, &r_bar, tokens, context_len);
                 let queue = self.store.queued(&active_conv);
                 let scene = buddy_scene(&self.store, streaming, !can_send || closed, self.stopped);
                 composer_out = self.composer.show(ui, !can_send || closed, streaming, queue, tools, footer, &mut self.host.images, &api, &voice, &scene);
@@ -276,11 +292,27 @@ impl ChatMode {
                     can_send,
                     closed,
                     view_key: self.view_key,
+                    summary: self.store.summary(&conv_id),
+                    reading_summary: self.store.reading_summary(&conv_id),
+                    summarizing: self.store.is_summarizing(&conv_id),
                 };
                 let api = self.store.api().clone();
                 self.list.show(ui, &view, &api, &mut self.host, &mut actions);
             });
         });
+
+        // --- Menu des modèles ---
+        if bar_out.model_rect.is_positive() {
+            self.model_anchor = bar_out.model_rect;
+        }
+        if bar_out.toggle_menu {
+            self.model_menu = if menu_open { None } else { Some(ModelMenu::new("")) };
+            if !menu_open {
+                self.catalog.load_all(false);
+            }
+        }
+        let reasoning = ReasoningView { options: r_options.as_ref(), current: &r_current };
+        let picked = self.model_menu(shared, streaming, model.is_some().then_some(reasoning));
 
         // --- Fenêtre « Projet » ---
         if let Some(modal) = self.project_modal.as_mut() {
@@ -313,11 +345,11 @@ impl ChatMode {
         if toggle_browser && let Some(b) = browser.as_deref_mut() {
             b.toggle();
         }
-        if bar_out.opened {
+        if bar_out.reasoning.opened || (bar_out.toggle_menu && !menu_open) {
             // Niveaux relus si la première lecture avait échoué (liste de secours).
             self.reasoning.request(&shared.ctx, &shared.api, provider.as_deref(), model.as_deref(), true);
         }
-        if let Some(pick) = bar_out.pick {
+        if let Some(pick) = bar_out.reasoning.pick.or(picked) {
             self.pick_reasoning(pick, &r_current, active.as_ref().map(|c| c.id.clone()), shared);
         }
         for a in side {
@@ -345,6 +377,17 @@ impl ChatMode {
                     self.store.open(&conversation);
                 }
                 SideAction::DismissRun(run) => self.notices.retain(|r| r.id != run),
+                SideAction::OpenFound { conversation, message } => {
+                    // Relue si elle a changé ailleurs depuis son dernier affichage.
+                    let known = message.as_ref().is_none_or(|m| self.store.has_message(&conversation, m));
+                    self.store.select(&conversation);
+                    if !known {
+                        self.store.refresh(&conversation);
+                    }
+                    if let Some(m) = message {
+                        self.list.go_to(&conversation, &m);
+                    }
+                }
             }
         }
         if composer_out.voice_settings {
@@ -383,8 +426,58 @@ impl ChatMode {
                 Action::DeleteMessage(id) => self.store.delete_message(&id),
                 Action::Quote(excerpt) => self.composer.quote(&excerpt),
                 Action::Refresh(conv) => self.store.refresh(&conv),
+                Action::ReadSummary => self.store.read_summary(&active_conv),
             }
         }
+    }
+
+    /// Menu des modèles. Le modèle choisi devient le modèle actif : il répond dès le prochain
+    /// message, dans la discussion ouverte comme dans les suivantes. Renvoie le raisonnement
+    /// choisi sous la liste.
+    fn model_menu(&mut self, shared: &mut Shared, streaming: bool, reasoning: Option<ReasoningView<'_>>) -> Option<Pick> {
+        self.catalog.poll();
+        self.catalog.take_completed();
+        if self.catalog_rev != shared.providers.revision {
+            self.catalog_rev = shared.providers.revision;
+            // Jamais ouvert : rien à relire.
+            if self.catalog.providers_loaded() {
+                self.catalog.invalidate();
+            }
+            if self.model_menu.is_some() {
+                self.catalog.load_all(false);
+            }
+        }
+        let menu = self.model_menu.as_mut()?;
+        let (provider, model) = shared.active_model();
+        let sources = sources(&self.catalog);
+        let view = MenuView {
+            title: "Choisir le modèle de la discussion",
+            sources: &sources,
+            loaded: self.catalog.providers_loaded(),
+            error: self.catalog.providers_error(),
+            current: model_menu::Current { provider_id: provider.as_deref(), model: model.as_deref(), is_default: false },
+            filter: true,
+            reasoning,
+            cloud_tip: "Fournisseur cloud : vos messages quittent la machine.",
+            foot: if streaming { "Le nouveau modèle répondra à partir du prochain message." } else { "Vaut pour cette discussion et les suivantes." },
+        };
+        match menu.show(&shared.ctx.clone(), self.model_anchor, &view)? {
+            MenuOut::Close => self.model_menu = None,
+            MenuOut::Select { provider_id, model } => {
+                self.model_menu = None;
+                shared.save_settings(json!({ "activeProviderId": provider_id, "activeModel": model }));
+            }
+            MenuOut::Refresh => {
+                self.catalog.load_all(true);
+            }
+            MenuOut::Retry(id) => self.catalog.load_models(&id, true),
+            MenuOut::OpenSettings => {
+                self.model_menu = None;
+                shared.request(Request::OpenSettings(SettingsTab::Providers));
+            }
+            MenuOut::Reasoning(pick) => return Some(pick),
+        }
+        None
     }
 
     /// Niveaux du modèle actif, lus à la demande (relus si les fournisseurs changent) ;
@@ -578,6 +671,31 @@ impl ChatMode {
             shared.fonts.ensure(&ctx, &c.title);
         }
     }
+}
+
+/// Fournisseurs activés et leurs modèles, tels que le menu les montre.
+fn sources(catalog: &ModelCatalog) -> Vec<model_menu::Source<'_>> {
+    catalog
+        .providers()
+        .iter()
+        .filter(|p| p.enabled)
+        .map(|p| {
+            let entry = catalog.models(&p.id);
+            model_menu::Source {
+                id: &p.id,
+                label: if p.label.is_empty() { &p.id } else { &p.label },
+                kind: &p.kind,
+                remote: p.is_remote(),
+                status: match entry.map(|e| e.status) {
+                    Some(ModelsStatus::Ready) => model_menu::Status::Ready,
+                    Some(ModelsStatus::Error) => model_menu::Status::Error,
+                    Some(ModelsStatus::Loading) | None => model_menu::Status::Loading,
+                },
+                error: entry.and_then(|e| e.error.as_deref()),
+                models: entry.map(|e| e.items.iter().map(|m| model_menu::Model { id: &m.id, label: &m.label, context: m.context_length }).collect()).unwrap_or_default(),
+            }
+        })
+        .collect()
 }
 
 /// Ce que montre Hector Buddy dans la discussion ouverte. `off` : rien à qui écrire (aucun

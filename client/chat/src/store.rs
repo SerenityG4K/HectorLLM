@@ -14,8 +14,8 @@ use hector_core::util::{now_ms, uid};
 use hector_core::{Inbox, JsonExt};
 use serde_json::{Value, json};
 
-use crate::model::{Attachment, Conversation, FullConversation, Message, Project, Role, derive_title, parse_conversations, parse_projects, sort_conversations};
-use crate::stream::{self, StreamEvent};
+use crate::model::{Attachment, Conversation, FullConversation, Message, Project, Role, Summary, derive_title, parse_conversations, parse_projects, sort_conversations};
+use crate::stream::{self, StreamEvent, SummaryState};
 
 /// Titre provisoire d'une discussion d'après son premier message : son texte, sinon le nom du
 /// premier fichier joint, sinon « Image » (le serveur le remplace ensuite).
@@ -57,6 +57,8 @@ pub enum Msg {
     Deleted { id: String, result: Result<(), String> },
     Forked(Result<FullConversation, String>),
     MessageDeleted { conv: String, msg: String, result: Result<(), String> },
+    /// Résumé relu seul : les messages affichés restent ceux du magasin.
+    SummaryRead { id: String, result: Result<Option<Summary>, String> },
     /// Raisonnement d'une discussion enregistré (ou refusé : valeur précédente rétablie).
     ReasoningSaved { id: String, pick: Pick, prev: Option<String>, result: Result<(), String> },
     Failed(String),
@@ -73,6 +75,10 @@ struct Live {
     conv: String,
     msg: String,
     cancel: Cancel,
+    /// Le serveur résume le début de la discussion avant de répondre.
+    summarizing: bool,
+    /// Ce tour récrit un message résumé : le résumé est à relire à la fin.
+    reread_summary: bool,
 }
 
 pub struct ChatStore {
@@ -91,6 +97,12 @@ pub struct ChatStore {
     /// Raisonnement des discussions créées : dernier choix de l'utilisateur (préférence,
     /// tenue à jour par la vue).
     pub new_reasoning: Setting,
+    /// Fournisseur et modèle actifs (tenus à jour par la vue) : un message en file part avec
+    /// eux, même s'il a été écrit avant le changement de modèle.
+    pub active_model: Option<(String, String)>,
+    /// Début résumé des longues discussions.
+    summaries: HashMap<String, Summary>,
+    reading_summary: HashSet<String>,
     /// Flux en cours, toutes discussions confondues : elles répondent en parallèle.
     live: Vec<Live>,
     /// Messages en attente de la fin du tour de leur discussion.
@@ -128,6 +140,9 @@ impl ChatStore {
             projects_ready: false,
             edit_project: None,
             new_reasoning: Setting::default(),
+            active_model: None,
+            summaries: HashMap::new(),
+            reading_summary: HashSet::new(),
             live: Vec::new(),
             queue: HashMap::new(),
             seq: 0,
@@ -198,6 +213,26 @@ impl ChatStore {
         self.active_id.as_deref().and_then(|id| self.messages.get(id)).map(Vec::as_slice).unwrap_or(&[])
     }
 
+    /// Ce message est-il parmi ceux déjà lus de la discussion ?
+    pub fn has_message(&self, conv: &str, msg: &str) -> bool {
+        self.messages.get(conv).is_some_and(|list| list.iter().any(|m| m.id == msg))
+    }
+
+    /// Résumé du début d'une discussion.
+    pub fn summary(&self, conv: &str) -> Option<&Summary> {
+        self.summaries.get(conv)
+    }
+
+    /// Le texte du résumé est-il en cours de lecture ?
+    pub fn reading_summary(&self, conv: &str) -> bool {
+        self.reading_summary.contains(conv)
+    }
+
+    /// Le serveur résume-t-il le début de cette discussion ?
+    pub fn is_summarizing(&self, conv: &str) -> bool {
+        self.live.iter().any(|l| l.conv == conv && l.summarizing)
+    }
+
     pub fn conversation(&self, id: &str) -> Option<&Conversation> {
         self.conversations.iter().find(|c| c.id == id)
     }
@@ -227,10 +262,30 @@ impl ChatStore {
             return;
         }
         let id = id.to_owned();
-        self.run(move |api| {
-            let result = api.get(&format!("/api/conversations/{}", enc(&id))).map_err(err).and_then(|v| FullConversation::from_value(&v).ok_or_else(|| "Réponse du serveur illisible.".to_owned()));
-            Msg::Loaded { id, result }
-        });
+        self.run(move |api| Msg::Loaded { result: read_conversation(api, &id), id });
+    }
+
+    /// Relit le résumé d'une discussion (son texte, ou ce qu'il en reste après un changement).
+    pub fn read_summary(&mut self, id: &str) {
+        if !self.reading_summary.insert(id.to_owned()) {
+            return;
+        }
+        let id = id.to_owned();
+        self.run(move |api| Msg::SummaryRead { result: read_conversation(api, &id).map(|c| c.summary), id });
+    }
+
+    fn set_summary(&mut self, conv: &str, summary: Option<Summary>) {
+        match summary {
+            Some(s) => self.summaries.insert(conv.to_owned(), s),
+            None => self.summaries.remove(conv),
+        };
+    }
+
+    /// Le résumé couvre-t-il ce message ?
+    fn is_summarized(&self, conv: &str, msg: &str) -> bool {
+        let (Some(s), Some(list)) = (self.summaries.get(conv), self.messages.get(conv)) else { return false };
+        let rank = |id: &str| list.iter().position(|m| m.id == id);
+        rank(msg).zip(rank(&s.through)).is_some_and(|(m, last)| m <= last)
     }
 
     // --- Discussions ------------------------------------------------------------
@@ -316,6 +371,7 @@ impl ChatStore {
         self.conversations.retain(|c| !removed.contains(&c.id));
         for id in &removed {
             self.messages.remove(id);
+            self.summaries.remove(id);
             self.stop_conversation(id);
             self.queue.remove(id);
         }
@@ -432,7 +488,7 @@ impl ChatStore {
         }
         self.error = None;
         self.stop_conversation(conv);
-        self.send_into(conv, out, true);
+        self.send_into(conv, self.with_active_model(out), true);
     }
 
     /// Fin du dernier tour d'une discussion : le premier message en attente part.
@@ -449,7 +505,15 @@ impl ChatStore {
         if list.is_empty() {
             self.queue.remove(conv);
         }
-        self.send_into(conv, out, false);
+        self.send_into(conv, self.with_active_model(out), false);
+    }
+
+    /// Message en file, qui part maintenant : c'est le modèle actif qui répond.
+    fn with_active_model(&self, mut out: Outgoing) -> Outgoing {
+        if let Some((provider, model)) = self.active_model.clone() {
+            (out.provider, out.model) = (provider, model);
+        }
+        out
     }
 
     /// `interrupt` : le serveur coupe la réponse en cours de la discussion et attend qu'elle
@@ -502,7 +566,7 @@ impl ChatStore {
         self.seq += 1;
         let seq = self.seq;
         let cancel = Cancel::new();
-        self.live.push(Live { seq, conv: conv.to_owned(), msg: msg.to_owned(), cancel: cancel.clone() });
+        self.live.push(Live { seq, conv: conv.to_owned(), msg: msg.to_owned(), cancel: cancel.clone(), summarizing: false, reread_summary: false });
         let (c, m) = (conv.to_owned(), msg.to_owned());
         stream::spawn(&self.api, body, cancel, &self.inbox.sender(), move |ev| Msg::Stream { seq, conv: c.clone(), msg: m.clone(), ev });
     }
@@ -530,6 +594,10 @@ impl ChatStore {
         if stopped.is_empty() {
             return;
         }
+        // Discussion supprimée : plus rien à relire.
+        if stopped.iter().any(|l| l.reread_summary) && self.messages.contains_key(conv) {
+            self.read_summary(conv);
+        }
         for l in &stopped {
             l.cancel.cancel();
             let msg = l.msg.clone();
@@ -549,6 +617,7 @@ impl ChatStore {
             return;
         };
         self.error = None;
+        let summarized = self.is_summarized(&conv, msg);
         self.patch_msg(&conv, msg, |m| {
             m.content.clear();
             m.tool_events.clear();
@@ -563,6 +632,18 @@ impl ChatStore {
             "regenerateMessageId": msg,
         });
         self.stream_into(&conv, msg, body);
+        if summarized {
+            self.forget_summary(&conv);
+        }
+    }
+
+    /// Le résumé couvre un texte que ce tour remplace : il ne vaut plus. Le serveur peut en
+    /// garder un plus ancien, relu une fois la réponse finie.
+    fn forget_summary(&mut self, conv: &str) {
+        self.summaries.remove(conv);
+        for l in self.live.iter_mut().filter(|l| l.conv == conv) {
+            l.reread_summary = true;
+        }
     }
 
     /// Modifie un message de l'utilisateur, coupe la suite et relance la réponse.
@@ -577,6 +658,7 @@ impl ChatStore {
         };
         self.error = None;
         let assistant_id = uid();
+        let summarized = self.is_summarized(&conv, msg);
         let Some(list) = self.messages.get_mut(&conv) else { return };
         let Some(idx) = list.iter().position(|m| m.id == msg) else { return };
         list.truncate(idx + 1);
@@ -593,6 +675,9 @@ impl ChatStore {
             "assistantMessageId": assistant_id,
         });
         self.stream_into(&conv, &assistant_id, body);
+        if summarized {
+            self.forget_summary(&conv);
+        }
     }
 
     pub fn delete_message(&mut self, msg: &str) {
@@ -674,6 +759,7 @@ impl ChatStore {
                         // Une réponse en cours d'écriture fait foi sur ce qui vient du serveur.
                         if !self.is_streaming(&id) {
                             self.messages.insert(id.clone(), full.messages);
+                            self.set_summary(&id, full.summary);
                         }
                         if let Some(c) = self.conv_mut(&id) {
                             c.closed_at = full.meta.closed_at;
@@ -706,6 +792,7 @@ impl ChatStore {
                     self.queue.remove(&id);
                     self.conversations.retain(|c| c.id != id);
                     self.messages.remove(&id);
+                    self.summaries.remove(&id);
                     if self.active_id.as_deref() == Some(id.as_str()) {
                         self.select_first();
                     }
@@ -719,6 +806,7 @@ impl ChatStore {
                     self.conversations.insert(0, full.meta);
                     sort_conversations(&mut self.conversations);
                     self.messages.insert(id.clone(), full.messages);
+                    self.set_summary(&id, full.summary);
                     self.active_id = Some(id);
                     self.error = None;
                 }
@@ -726,12 +814,22 @@ impl ChatStore {
             },
             Msg::MessageDeleted { conv, msg, result } => match result {
                 Ok(()) => {
+                    // Message résumé : le serveur dit ce que devient le résumé.
+                    if self.is_summarized(&conv, &msg) {
+                        self.read_summary(&conv);
+                    }
                     if let Some(list) = self.messages.get_mut(&conv) {
                         list.retain(|m| m.id != msg);
                     }
                 }
                 Err(e) => self.error = Some(e),
             },
+            // Lecture oubliée : un résumé plus récent est arrivé entre-temps.
+            Msg::SummaryRead { id, result } if self.reading_summary.remove(&id) => match result {
+                Ok(summary) => self.set_summary(&id, summary),
+                Err(e) => self.error = Some(e),
+            },
+            Msg::SummaryRead { .. } => {}
             Msg::ReasoningSaved { id, pick, prev, result } => {
                 if let Err(e) = result {
                     // Rétabli, sauf si un autre choix est intervenu entre-temps.
@@ -782,6 +880,21 @@ impl ChatStore {
     fn on_stream(&mut self, seq: u64, conv: &str, msg: &str, ev: StreamEvent) {
         let current = self.live.iter().any(|l| l.seq == seq);
         match ev {
+            StreamEvent::Summary(state) if current => {
+                if let Some(l) = self.live.iter_mut().find(|l| l.seq == seq) {
+                    l.summarizing = state == SummaryState::Running;
+                }
+                if let SummaryState::Done { summary, after } = state {
+                    if let Some(l) = self.live.iter_mut().find(|l| l.seq == seq) {
+                        l.reread_summary = false;
+                    }
+                    self.set_summary(conv, Some(summary));
+                    self.reading_summary.remove(conv);
+                    if let Some(c) = self.conv_mut(conv).filter(|_| after.is_some()) {
+                        c.token_count = after;
+                    }
+                }
+            }
             // Fichiers rangés dans la discussion : la bulle peut les proposer au téléchargement.
             StreamEvent::Attachments { message_id, attachments } => self.patch_msg(conv, &message_id, |m| m.attachments = attachments),
             StreamEvent::Token(t) if current => self.patch_msg(conv, msg, |m| m.content.push_str(&t)),
@@ -799,7 +912,7 @@ impl ChatStore {
                 }
             }
             StreamEvent::Done { token_count, closed_at } if current => {
-                self.live.retain(|l| l.seq != seq);
+                self.end_live(seq);
                 self.patch_msg(conv, msg, |m| m.pending = false);
                 self.bump(conv);
                 if let Some(c) = self.conv_mut(conv) {
@@ -819,10 +932,18 @@ impl ChatStore {
         }
     }
 
+    fn end_live(&mut self, seq: u64) {
+        let Some(i) = self.live.iter().position(|l| l.seq == seq) else { return };
+        let ended = self.live.remove(i);
+        if ended.reread_summary {
+            self.read_summary(&ended.conv);
+        }
+    }
+
     /// Tour en échec : la file reste en place (une panne de réseau ferait échouer les
     /// suivants à la chaîne) ; l'utilisateur la vide ou la pousse lui-même.
     fn fail_stream(&mut self, seq: u64, conv: &str, msg: &str, e: String) {
-        self.live.retain(|l| l.seq != seq);
+        self.end_live(seq);
         self.patch_msg(conv, msg, |m| {
             m.pending = false;
             m.error = Some(e.clone());
@@ -834,9 +955,14 @@ impl ChatStore {
     #[cfg(test)]
     fn fake_live(&mut self, conv: &str, msg: &str) -> u64 {
         self.seq += 1;
-        self.live.push(Live { seq: self.seq, conv: conv.into(), msg: msg.into(), cancel: Cancel::new() });
+        self.live.push(Live { seq: self.seq, conv: conv.into(), msg: msg.into(), cancel: Cancel::new(), summarizing: false, reread_summary: false });
         self.seq
     }
+}
+
+fn read_conversation(api: &Api, id: &str) -> Result<FullConversation, String> {
+    let v = api.get(&format!("/api/conversations/{}", enc(id))).map_err(err)?;
+    FullConversation::from_value(&v).ok_or_else(|| "Réponse du serveur illisible.".to_owned())
 }
 
 fn parse_created(v: Value) -> Result<Conversation, String> {
@@ -1022,6 +1148,78 @@ mod tests {
     }
 
     #[test]
+    fn a_queued_message_goes_to_the_model_chosen_meanwhile() {
+        let mut s = seeded();
+        s.select("a");
+        s.active_model = Some(("lm".into(), "ancien".into()));
+        s.send("Premier", Vec::new(), Vec::new(), Some("lm"), Some("ancien"));
+        s.send("En file", Vec::new(), Vec::new(), Some("lm"), Some("ancien"));
+        // Modèle changé pendant la réponse : elle continue, la suivante est du nouveau.
+        s.active_model = Some(("ol".into(), "nouveau".into()));
+        let (seq, msg) = (s.live[0].seq, s.live[0].msg.clone());
+        assert_eq!(s.conversation("a").unwrap().model.as_deref(), Some("ancien"));
+        s.apply(Msg::Stream { seq, conv: "a".into(), msg, ev: StreamEvent::Done { token_count: None, closed_at: None } });
+        let c = s.conversation("a").unwrap();
+        assert_eq!((c.provider_id.as_deref(), c.model.as_deref()), (Some("ol"), Some("nouveau")));
+        s.stop();
+    }
+
+    #[test]
+    fn a_summary_is_followed_from_the_stream() {
+        let mut s = seeded();
+        let seq = s.fake_live("b", "r1");
+        let ev = |ev| Msg::Stream { seq, conv: "b".into(), msg: "r1".into(), ev };
+        s.apply(ev(StreamEvent::Summary(SummaryState::Running)));
+        assert!(s.is_summarizing("b") && !s.is_summarizing("a"));
+        let summary = Summary { through: "u1".into(), messages: 1, text: String::new() };
+        s.apply(ev(StreamEvent::Summary(SummaryState::Done { summary: summary.clone(), after: Some(900) })));
+        assert!(!s.is_summarizing("b"));
+        assert_eq!(s.summary("b"), Some(&summary));
+        assert_eq!(s.conversation("b").unwrap().token_count, Some(900), "le compteur suit");
+        // Texte lu au dépliage, réponse en cours comprise : elle n'est pas remplacée.
+        s.apply(ev(StreamEvent::Token("Bon".into())));
+        let read = |text: &str| Msg::SummaryRead { id: "b".into(), result: Ok(Some(Summary { text: text.into(), ..summary.clone() })) };
+        s.apply(read("Lecture dépassée."));
+        assert_eq!(s.summary("b").unwrap().text, "", "personne ne l'attend plus");
+        s.read_summary("b");
+        s.apply(read("Début."));
+        assert_eq!(s.summary("b").unwrap().text, "Début.");
+        assert_eq!(s.messages["b"][1].content, "Bon");
+        // Échec du résumé suivant : l'ancien reste, rien ne s'affiche.
+        s.apply(ev(StreamEvent::Summary(SummaryState::Running)));
+        s.apply(ev(StreamEvent::Summary(SummaryState::Failed)));
+        assert!(!s.is_summarizing("b") && s.summary("b").is_some() && s.error.is_none());
+        s.stop();
+    }
+
+    #[test]
+    fn editing_a_summarized_message_drops_the_summary() {
+        let mut s = store();
+        s.apply(Msg::Conversations(Ok(vec![conv("c", None, 1)])));
+        s.messages.insert("c".into(), ["u1", "r1", "u2", "r2", "u3", "r3"].iter().enumerate().map(|(i, id)| msg(id, if i % 2 == 0 { Role::User } else { Role::Assistant }, id)).collect());
+        s.set_summary("c", Some(Summary { through: "r1".into(), messages: 2, text: "Début.".into() }));
+        s.edit("u3", "Trois corrigé", Some("lm"), Some("m"));
+        assert!(s.summary("c").is_some(), "message après le résumé");
+        s.stop();
+        s.edit("u1", "Un corrigé", Some("lm"), Some("m"));
+        assert!(s.summary("c").is_none());
+        // Le serveur en garde peut-être un plus ancien : relu à la fin du tour, ou à son arrêt.
+        let (seq, msg) = (s.live[0].seq, s.live[0].msg.clone());
+        s.apply(Msg::Stream { seq, conv: "c".into(), msg, ev: StreamEvent::Done { token_count: None, closed_at: None } });
+        assert!(s.reading_summary("c"));
+        let older = Summary { through: "u1".into(), messages: 1, text: "Plus ancien.".into() };
+        s.apply(Msg::SummaryRead { id: "c".into(), result: Ok(Some(older)) });
+        let reply = s.messages["c"][1].id.clone();
+        s.regenerate(&reply, Some("lm"), Some("m"));
+        assert!(s.summary("c").is_some(), "réponse après le résumé");
+        s.stop();
+        assert!(!s.reading_summary("c"));
+        s.edit("u1", "Un encore", Some("lm"), Some("m"));
+        s.stop();
+        assert!(s.summary("c").is_none() && s.reading_summary("c"));
+    }
+
+    #[test]
     fn two_conversations_answer_at_the_same_time() {
         let mut s = seeded();
         s.select("a");
@@ -1119,7 +1317,7 @@ mod tests {
         s.apply(Msg::Deleted { id: "b".into(), result: Ok(()) });
         assert!(s.conversation("b").is_none());
         assert_eq!(s.active_id.as_deref(), Some("a"));
-        s.apply(Msg::Forked(Ok(FullConversation { meta: conv("f", None, 99), messages: vec![msg("f_m0", Role::User, "Salut")] })));
+        s.apply(Msg::Forked(Ok(FullConversation { meta: conv("f", None, 99), messages: vec![msg("f_m0", Role::User, "Salut")], summary: None })));
         assert_eq!(s.active_id.as_deref(), Some("f"));
         assert_eq!(s.conversations[0].id, "f");
         assert_eq!(s.active_messages().len(), 1);

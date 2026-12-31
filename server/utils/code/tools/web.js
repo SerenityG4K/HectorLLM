@@ -12,8 +12,9 @@ const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
 const crypto = require('node:crypto')
-const cheerio = require('cheerio')
-const TurndownService = require('turndown')
+const { lazy } = require('../../lazy')
+const cheerio = lazy(() => require('cheerio'))
+const turndownClass = lazy(() => require('turndown'))
 
 const FETCH_LIMIT = 20000
 const HEAD_CHARS = 2000
@@ -119,7 +120,7 @@ function cellText(service, cell, rich) {
 }
 
 function createTurndown() {
-  const service = new TurndownService({
+  const service = new (turndownClass())({
     headingStyle: 'atx', codeBlockStyle: 'fenced', bulletListMarker: '-', emDelimiter: '_', hr: '---',
   })
   service.remove(['script', 'style', 'noscript', 'template', 'iframe', 'object', 'embed', 'canvas', 'svg', 'button', 'input', 'select', 'textarea'])
@@ -185,7 +186,7 @@ let turndown = null
  * @returns {{ title: string, markdown: string }}
  */
 function htmlToMarkdown(html, { url } = {}) {
-  const $ = cheerio.load(String(html || ''))
+  const $ = cheerio().load(String(html || ''))
   const title = ($('title').first().text() || $('meta[property="og:title"]').attr('content') || $('h1').first().text() || '')
     .replace(/\s+/g, ' ').trim()
   $('script, style, noscript, template, iframe, object, embed, canvas, svg, dialog, link, meta, button, input, select, textarea').remove()

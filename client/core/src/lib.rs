@@ -8,6 +8,7 @@ pub mod context_watch;
 pub mod desktop;
 pub mod fonts;
 pub mod gateway;
+pub mod heights;
 pub mod highlight;
 mod http;
 pub mod icons;
@@ -16,6 +17,7 @@ pub mod markdown;
 pub mod media;
 pub mod mention_picker;
 pub mod mentions;
+pub mod model_menu;
 pub mod motion;
 pub mod native;
 pub mod prefs;
@@ -43,7 +45,7 @@ pub fn install(ctx: &egui::Context) {
     egui_extras::install_image_loaders(ctx);
     ctx.set_fonts(fonts::definitions());
     theme::apply(ctx);
-    highlight::warm_up();
+    highlight::install(ctx);
     quote::install(ctx);
     motion::install(ctx);
 }

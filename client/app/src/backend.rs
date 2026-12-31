@@ -104,7 +104,11 @@ fn free_port() -> Option<u16> {
 
 fn spawn(launch: &Launch, port: u16) -> Result<Backend, StartError> {
     let mut cmd = Command::new(&launch.node);
-    cmd.arg(&launch.entry)
+    // Petit espace pour les objets éphémères : à chaque réponse, Node en réserverait sinon trois
+    // fois 16 Mo, puis les garderait (pic divisé par deux, sans ralentir les réponses).
+    // `--expose-gc` : le serveur rend la mémoire quand il se repose (utils/idleMemory.js).
+    cmd.args(["--max-semi-space-size=4", "--expose-gc"])
+        .arg(&launch.entry)
         .current_dir(launch.entry.parent().unwrap_or(Path::new(".")))
         .env("PORT", port.to_string())
         .env("HECTOR_PORT", port.to_string())

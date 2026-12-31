@@ -5,7 +5,8 @@ const https = require('node:https')
 const zlib = require('node:zlib')
 const dns = require('node:dns/promises')
 const ipaddr = require('ipaddr.js')
-const cheerio = require('cheerio')
+const { lazy } = require('../lazy')
+const cheerio = lazy(() => require('cheerio'))
 const { searchWeb } = require('./engines')
 const { resolveProvider, missingConfiguration, searchThroughProvider } = require('./searchProviders')
 
@@ -146,7 +147,7 @@ function extractPage({ text, type, url }, { full = false } = {}) {
   let content = text
   const links = []
   if (isHtml(type)) {
-    const $ = cheerio.load(text)
+    const $ = cheerio().load(text)
     title = $('title').first().text().trim() || url
     $('script, style, noscript, nav, footer, header, aside, form, iframe, svg, [hidden], [aria-hidden="true"]').remove()
     $('a[href]').slice(0, 200).each((_i, element) => {
@@ -258,7 +259,7 @@ async function searxngSearch(query, configured, signal) {
   }).slice(0, 10).map((r) => ({
     title: String(r.title || r.url).slice(0, 300),
     url: parseUrl(r.url).href,
-    snippet: cheerio.load(String(r.content || '')).text().slice(0, 900),
+    snippet: cheerio().load(String(r.content || '')).text().slice(0, 900),
   }))
   return { query, results }
 }

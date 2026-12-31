@@ -3,7 +3,10 @@
 // Traduction des erreurs des fournisseurs en messages français actionnables.
 // Le détail d'origine (tronqué) est toujours conservé en fin de message : il sert au
 // diagnostic et aux détections en aval (ex. débordement de contexte côté moteur,
-// dont l'expression régulière reconnaît « context window »).
+// dont l'expression régulière reconnaît « context window »). Un serveur lancé par l'utilisateur
+// (type et adresse donnés) a ses propres messages : voir localErrors.js.
+
+const { localServer, classifyLocal, describeLocal, describeUnreachable, shortDetail, isLocalHost } = require('./localErrors')
 
 class ProviderError extends Error {
   constructor(message, { kind = 'request', status = null, detail = '', retryAfterMs = null, cause } = {}) {
@@ -17,7 +20,7 @@ class ProviderError extends Error {
   }
 }
 
-const CONTEXT_RE = /context[ _-]?(length|window)|prompt (is )?too long|maximum context|too many tokens|exceeds? (the )?(maximum|available) (number of )?(input )?(tokens|context)|input token count|context_length_exceeded|reduce the length of the messages/i
+const CONTEXT_RE = /context[ _-]?(length|window|size)|n_ctx|keep the first \d+ tokens|prompt (is )?too long|maximum context|too many tokens|exceeds? (the )?(maximum|available) (number of )?(input )?(tokens|context)|input token count|context_length_exceeded|reduce the length of the messages/i
 const QUOTA_RE = /insufficient_quota|exceeded your current quota|quota (has been )?exceeded|exceeded .*quota|billing|credit balance|out of credits|payment required/i
 const AUTH_RE = /api[ _-]?key (not valid|invalid|is invalid)|invalid[ _-]?(x-)?api[ _-]?key|incorrect api key|API_KEY_INVALID|authentication_error|invalid authentication/i
 const OVERLOAD_RE = /overloaded|UNAVAILABLE|temporarily unavailable|over capacity/i
@@ -54,16 +57,26 @@ function describe(kind, { label, model, status }) {
   }
 }
 
-/** Erreur HTTP traduite (le détail d'origine est ajouté en fin de message). */
-function providerError({ label, model, status = null, detail = '', code = '', kind, retryAfterMs = null, cause }) {
-  const k = kind || classify({ status, detail, code })
+const UNNAMED = 'le serveur du modèle'
+
+/**
+ * Erreur HTTP traduite (le détail d'origine est ajouté en fin de message). `type` et `baseUrl`
+ * font reconnaître un serveur de l'utilisateur ; `promptTokens`, `contextTokens` : tailles
+ * données par le serveur quand le contexte déborde.
+ */
+function providerError({ label = UNNAMED, model, type, baseUrl, status = null, detail = '', code = '', kind, retryAfterMs = null, promptTokens, contextTokens, cause }) {
+  const server = localServer({ type, baseUrl })
+  const generic = kind || classify({ status, detail, code })
+  const k = server && !kind ? classifyLocal(generic, { status, detail, code }) : generic
   const clean = String(detail || '').replace(/\s+/g, ' ').trim().slice(0, 400)
-  const message = describe(k, { label, model, status }) + (clean ? ` Détail : ${clean}` : '')
+  const text = (server && describeLocal(k, { server, label, model, status, code, detail, promptTokens, contextTokens })) || describe(k, { label, model, status })
+  const shown = server ? shortDetail(clean) : clean
+  const message = text + (shown ? ` Détail : ${shown}` : '')
   return new ProviderError(message, { kind: k, status, detail: clean, retryAfterMs, cause })
 }
 
 /** Échec réseau (DNS, connexion refusée, TLS, proxy…). */
-function networkError({ label, url, cause }) {
+function networkError({ label = UNNAMED, type, url, cause }) {
   let host = ''
   let hostname = ''
   try {
@@ -71,7 +84,17 @@ function networkError({ label, url, cause }) {
     host = u.host
     hostname = u.hostname
   } catch { /* noop */ }
-  const reason = cause?.cause?.code || cause?.code || cause?.cause?.message || cause?.message || String(cause || '')
+  const timedOut = cause?.name === 'TimeoutError'
+  // Le code d'une DOMException est un nombre sans intérêt ici.
+  const code = [cause?.cause?.code, cause?.code].find((c) => typeof c === 'string' && c)
+  const reason = code || cause?.cause?.message || cause?.message || String(cause || '')
+  const server = localServer({ type, baseUrl: url })
+  if (server) {
+    return new ProviderError(
+      `Impossible de joindre ${label}${host ? ` (${host})` : ''} : ${describeUnreachable({ server, hostname, timedOut })}${timedOut ? '' : ` (${reason})`}`,
+      { kind: 'network', cause },
+    )
+  }
   // Serveur sur cette machine : Internet, proxy et pare-feu n'y sont pour rien.
   const advice = isLocalHost(hostname)
     ? 'le serveur ne répond pas sur ce port : est-il lancé ?'
@@ -82,32 +105,54 @@ function networkError({ label, url, cause }) {
   )
 }
 
-/** Vrai pour une adresse de cette machine (localhost, 127.x.x.x, ::1, 0.0.0.0). */
-function isLocalHost(hostname) {
-  const h = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '')
-  return h === 'localhost' || h.endsWith('.localhost') || h === '::1' || h === '0.0.0.0' || /^127(\.\d{1,3}){3}$/.test(h) || h === '::ffff:127.0.0.1'
-}
-
 function missingKeyError(label, envKeys = []) {
   const env = envKeys.length ? ` ou définissez la variable d’environnement ${envKeys.join(' ou ')}` : ''
   return new ProviderError(`Aucune clé API pour ${label} : ajoutez-la dans Réglages › Fournisseurs${env}.`, { kind: 'auth' })
 }
 
-/** Message lisible et codes d'un corps d'erreur JSON (OpenAI, Anthropic, Gemini) ou texte brut. */
-function errorBodyDetail(text) {
-  let data
-  try { data = JSON.parse(text) } catch { return { detail: String(text || '').trim(), code: '', retryDelayMs: null } }
-  const root = Array.isArray(data) ? data[0] : data
-  const e = root?.error ?? root
-  if (typeof e === 'string') return { detail: e, code: '', retryDelayMs: null }
-  const details = Array.isArray(e?.details) ? e.details : []
-  const codes = [e?.code, e?.type, e?.status, ...details.map((d) => d?.reason)].filter((v) => typeof v === 'string' && v)
-  const delay = details.find((d) => typeof d?.retryDelay === 'string')?.retryDelay
-  return {
-    detail: String(e?.message || root?.message || text || '').trim(),
-    code: codes.join(' '),
-    retryDelayMs: delay && /^\d+(\.\d+)?s$/.test(delay) ? Math.round(parseFloat(delay) * 1000) : null,
+/** Erreur JSON recopiée dans un texte (« … failed: {"error":{…}} ») ; null s'il n'y en a pas. */
+function nestedError(text) {
+  const start = text.indexOf('{')
+  if (start === -1) return null
+  try {
+    const data = JSON.parse(text.slice(start, text.lastIndexOf('}') + 1))
+    return data.error || typeof data.message === 'string' ? data : null
+  } catch {
+    return null
   }
+}
+
+/**
+ * Message lisible, codes et tailles d'un corps d'erreur : JSON (OpenAI, Anthropic, Gemini,
+ * llama-server, Ollama, LM Studio, FastAPI) ou texte brut. Un serveur qui relaie son moteur met
+ * parfois l'erreur JSON de celui-ci dans la sienne : c'est le message le plus profond qui compte.
+ */
+function errorBodyDetail(text) {
+  const out = { detail: String(text || '').trim(), code: '', status: null, retryDelayMs: null, promptTokens: null, contextTokens: null }
+  let data
+  try { data = JSON.parse(text) } catch { data = nestedError(out.detail) }
+  if (typeof data === 'string') out.detail = data.trim()
+  const codes = []
+  for (let depth = 0; data && typeof data === 'object' && depth < 4; depth++) {
+    const root = Array.isArray(data) ? data[0] : data
+    const e = root?.error ?? root
+    const details = Array.isArray(e?.details) ? e.details : []
+    codes.push(...[e?.code, e?.type, e?.status, ...details.map((d) => d?.reason)].filter((v) => typeof v === 'string' && v))
+    out.status ??= [e?.status, e?.code].find((v) => Number.isInteger(v) && v >= 400 && v < 600) ?? null
+    if (Number.isInteger(e?.n_prompt_tokens)) out.promptTokens = e.n_prompt_tokens
+    if (Number.isInteger(e?.n_ctx)) out.contextTokens = e.n_ctx
+    const delay = details.find((d) => typeof d?.retryDelay === 'string')?.retryDelay
+    if (delay && /^\d+(\.\d+)?s$/.test(delay)) out.retryDelayMs = Math.round(parseFloat(delay) * 1000)
+    // FastAPI : `detail` est un texte, ou la liste des champs refusés.
+    const field = Array.isArray(root?.detail) ? root.detail[0] : null
+    const refused = field?.msg ? [field.loc?.at?.(-1), field.msg].filter(Boolean).join(' : ') : root?.detail
+    const message = [e, e?.message, root?.message, refused].find((v) => typeof v === 'string' && v.trim())
+    if (!message) break
+    out.detail = message.trim()
+    data = nestedError(out.detail)
+  }
+  out.code = codes.join(' ')
+  return out
 }
 
 /** Délai demandé par l'en-tête retry-after (secondes ou date HTTP), en ms. */
@@ -120,12 +165,20 @@ function retryAfterHeader(res) {
   return Number.isFinite(date) ? Math.max(0, date - Date.now()) : null
 }
 
-/** Erreur traduite depuis une réponse HTTP non OK. */
-async function httpError(res, { label, model }) {
+/** Erreur traduite depuis une réponse HTTP non OK (`who` : { label, model, type, baseUrl }). */
+async function httpError(res, who) {
   let text = ''
   try { text = await res.text() } catch { /* noop */ }
-  const { detail, code, retryDelayMs } = errorBodyDetail(text)
-  return providerError({ label, model, status: res.status, detail: detail || res.statusText, code, retryAfterMs: retryDelayMs ?? retryAfterHeader(res) })
+  const { retryDelayMs, status: _inBody, ...body } = errorBodyDetail(text)
+  // Le libellé anglais du code HTTP (« Bad Request ») n'aide pas : le code est déjà dans le message.
+  const detail = body.detail || (localServer(who) ? '' : res.statusText)
+  return providerError({ ...who, ...body, status: res.status, detail, retryAfterMs: retryDelayMs ?? retryAfterHeader(res) })
+}
+
+/** Erreur signalée dans le flux, statut HTTP 200 déjà envoyé : texte ou objet `error`. */
+function streamedError(error, who) {
+  const { retryDelayMs: _late, ...body } = errorBodyDetail(typeof error === 'string' ? error : JSON.stringify(error))
+  return providerError({ ...who, ...body })
 }
 
 /** Vaut-il la peine de réessayer (avant tout jeton émis) ? Délai conseillé en ms, ou null. */
@@ -141,4 +194,4 @@ function retryDelay(err, attempt) {
   return null
 }
 
-module.exports = { ProviderError, classify, providerError, networkError, missingKeyError, errorBodyDetail, httpError, retryDelay, isLocalHost, CONTEXT_RE }
+module.exports = { ProviderError, classify, providerError, networkError, missingKeyError, errorBodyDetail, httpError, streamedError, retryDelay, isLocalHost, CONTEXT_RE }

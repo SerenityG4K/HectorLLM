@@ -2105,6 +2105,7 @@ dependencies = [
  "base64 0.22.1",
  "egui",
  "hector-browser",
+ "hector-code-model",
  "hector-core",
  "image",
  "serde",

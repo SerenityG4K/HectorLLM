@@ -140,6 +140,8 @@ fn code_session_end_to_end() {
     assert_eq!(p.prefs.str(ACTIVE_KEY), Some(session.id.as_str()), "session active mémorisée");
     assert!(p.store.messages().is_empty());
     assert_eq!(p.store.context_length(), Some(65536), "taille annoncée par le faux fournisseur (seeds/code.js)");
+    let need = p.store.context_need().expect("ce que demande la session");
+    assert!(need.fixed < need.minimum && need.minimum < need.comfortable && need.advice.contains("LM Studio"), "{need:?}");
     p.until("dossier récent", |s| s.recent_dirs().iter().any(|d| path_key(d) == path_key(&root.display().to_string())));
 
     // --- Tour 1 : lecture de fichier (sans permission) -------------------------------

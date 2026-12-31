@@ -8,9 +8,10 @@
 // Chaque fournisseur décrit sa requête et sait lire sa réponse ; la validation des
 // réglages, la sortie réseau et le format rendu au modèle restent communs.
 
-const cheerio = require('cheerio')
+const { lazy } = require('../lazy')
+const cheerio = lazy(() => require('cheerio'))
 
-const text = (value) => cheerio.load(`<div>${value == null ? '' : value}</div>`).text().replace(/\s+/g, ' ').trim()
+const text = (value) => cheerio().load(`<div>${value == null ? '' : value}</div>`).text().replace(/\s+/g, ' ').trim()
 
 const PROVIDERS = {
   // Le méta-moteur intégré : traité à part par webSearch, listé ici pour l'UI.

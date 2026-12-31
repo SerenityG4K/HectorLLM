@@ -23,7 +23,7 @@
 //   - arrêts refusal / max_tokens / pause_turn ; repli serveur `fallbacks: 'default'`.
 
 const crypto = require('node:crypto')
-const { Anthropic, APIError, APIConnectionError, APIConnectionTimeoutError } = require('@anthropic-ai/sdk')
+const { lazy } = require('../../lazy')
 const { LLMProvider } = require('../base')
 const { ProviderError, providerError, networkError, missingKeyError } = require('../errors')
 const {
@@ -53,12 +53,16 @@ const REFUSAL_LABELS = {
 const catalogs = new Map()
 const rejected = new Map()
 
-class HectorAnthropic extends Anthropic {
-  // Aucune résolution automatique d'identifiants locaux (profils, jetons OAuth).
-  _shouldResolveDefaultCredentials() {
-    return false
+const sdk = lazy(() => {
+  const { Anthropic, APIError, APIConnectionError, APIConnectionTimeoutError } = require('@anthropic-ai/sdk')
+  class HectorAnthropic extends Anthropic {
+    // Aucune résolution automatique d'identifiants locaux (profils, jetons OAuth).
+    _shouldResolveDefaultCredentials() {
+      return false
+    }
   }
-}
+  return { HectorAnthropic, APIError, APIConnectionError, APIConnectionTimeoutError }
+})
 
 class AnthropicProvider extends LLMProvider {
   static get type() {
@@ -102,7 +106,7 @@ class AnthropicProvider extends LLMProvider {
         { kind: 'auth' },
       )
     }
-    return new HectorAnthropic({ apiKey, authToken: null, baseURL: this.apiBase(), maxRetries: this.maxRetries })
+    return new (sdk().HectorAnthropic)({ apiKey, authToken: null, baseURL: this.apiBase(), maxRetries: this.maxRetries })
   }
 
   rejectKey() {
@@ -557,7 +561,7 @@ class AnthropicProvider extends LLMProvider {
 
   /** Ajuste la requête après un 400 corrigible ; renvoie true s'il faut réessayer. */
   degrade(err, state) {
-    if (!(err instanceof APIError) || err.status !== 400) return false
+    if (!(err instanceof sdk().APIError) || err.status !== 400) return false
     const inner = err.error?.error && typeof err.error.error === 'object' ? err.error.error : err.error
     const text = String(inner?.message || err.message || '')
     const remember = (feature) => {
@@ -629,6 +633,7 @@ class AnthropicProvider extends LLMProvider {
   /** Erreur du SDK → message français actionnable (détail d'origine conservé). */
   translate(err) {
     if (err instanceof ProviderError) return err
+    const { APIError, APIConnectionError, APIConnectionTimeoutError } = sdk()
     if (err instanceof APIConnectionTimeoutError) {
       return new ProviderError(`${this.label} ne répond pas (délai dépassé) : réessayez dans un instant.`, { kind: 'network', cause: err })
     }

@@ -10,7 +10,8 @@
 //! - il garde la même adresse si le serveur est un jour séparé du client.
 //!
 //! Sécurité : écoute sur 127.0.0.1 seulement ; en-tête `Host` local exigé (rebond DNS) ;
-//! requêtes d'une page web (en-tête `Origin` non local) refusées.
+//! toute requête d'une page web refusée (en-tête `Origin`, que les agents n'envoient pas), même
+//! locale ou « null » (fichier HTML ouvert depuis le disque, cadre isolé d'un site).
 
 pub mod http;
 pub mod stdio;
@@ -205,16 +206,9 @@ fn local_host(host: &str, port: u16) -> bool {
     port_ok && matches!(name.as_str(), "127.0.0.1" | "localhost" | "[::1]")
 }
 
-/// Origine absente, « null » ou locale.
-fn local_origin(origin: Option<&str>) -> bool {
-    let Some(o) = origin.map(str::trim) else { return true };
-    if o.is_empty() || o == "null" {
-        return true;
-    }
-    let rest = o.split_once("://").map_or(o, |(_, r)| r);
-    let host = rest.split('/').next().unwrap_or("");
-    let name = if host.starts_with('[') { host.split(']').next().map(|h| format!("{h}]")).unwrap_or_default() } else { host.split(':').next().unwrap_or("").to_owned() };
-    matches!(name.to_ascii_lowercase().as_str(), "127.0.0.1" | "localhost" | "[::1]")
+/// Requête d'une page web : elle porte une origine, ou vient d'une autre page (image, cadre).
+fn from_a_page(req: &http::HttpRequest) -> bool {
+    req.header("origin").is_some() || req.header("sec-fetch-site").is_some_and(|s| !matches!(s.trim(), "none" | "same-origin"))
 }
 
 fn handle(stream: TcpStream, shared: &Shared) -> io::Result<()> {
@@ -233,7 +227,7 @@ fn handle(stream: TcpStream, shared: &Shared) -> io::Result<()> {
     if !req.header("host").is_some_and(|h| local_host(h, shared.port)) {
         return respond_json(&mut writer, 403, &[], &jsonrpc_error(Value::Null, -32000, "Hôte non autorisé : utilisez http://127.0.0.1."));
     }
-    if !local_origin(req.header("origin")) {
+    if from_a_page(&req) {
         return respond_json(&mut writer, 403, &[], &jsonrpc_error(Value::Null, -32000, "Origine non autorisée."));
     }
     let path = req.path.trim_end_matches('/');

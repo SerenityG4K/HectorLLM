@@ -1,7 +1,8 @@
 //! Mode Chat contre le vrai serveur (données jetables) : barre latérale,
 //! discussion riche, envoi en flux, arrêt, renommage/épingle, projets, actions
 //! sur les messages, activité des outils et widgets, citation d'un extrait, file
-//! d'attente et discussions qui répondent en parallèle.
+//! d'attente et discussions qui répondent en parallèle, choix du modèle, recherche,
+//! résumé d'une longue discussion.
 
 mod support;
 
@@ -326,6 +327,16 @@ fn tool_activity_and_meter() {
     assert_no_panic(&h);
 }
 
+/// L'utilisateur recharge le modèle dans LM Studio avec une fenêtre de `n` jetons (None : le
+/// décharge), puis revient dans Hector.
+fn reload_model(h: &mut Harness<'_, HectorApp>, server: &FixtureServer, n: Option<i64>) {
+    h.input_mut().focused = false;
+    h.step();
+    server.api().post("/fixture/context", &serde_json::json!({ "loaded": n })).expect("réglage du serveur de test");
+    h.input_mut().focused = true;
+    h.step();
+}
+
 /// Modèle rechargé dans LM Studio avec une autre fenêtre : le compteur la suit au retour dans
 /// Hector et à la fin d'une réponse ; modèle déchargé, aucune limite n'est annoncée.
 #[test]
@@ -338,17 +349,9 @@ fn the_meter_follows_a_reloaded_model() {
     let limit = |h: &Harness<'_, HectorApp>, text: &str| h.query_all_by_label_contains(text).next().is_some();
     settle(&mut h, "fenêtre du modèle chargé", |h| limit(h, "/ 32\u{202F}768 tokens"));
 
-    // L'utilisateur recharge le modèle dans LM Studio, puis revient.
-    let away = |h: &mut Harness<'_, HectorApp>, n: Option<i64>| {
-        h.input_mut().focused = false;
-        h.step();
-        loaded(n);
-        h.input_mut().focused = true;
-        h.step();
-    };
-    away(&mut h, Some(131_072));
+    reload_model(&mut h, &server, Some(131_072));
     settle(&mut h, "nouvelle fenêtre au retour", |h| limit(h, "/ 131\u{202F}072 tokens"));
-    away(&mut h, None);
+    reload_model(&mut h, &server, None);
     settle(&mut h, "modèle déchargé : aucune limite", |h| !limit(h, "/ 131\u{202F}072 tokens") && limit(h, "tokens"));
 
     // Chargé par LM Studio au premier message, avec une fenêtre de 64k.
@@ -577,6 +580,236 @@ fn two_conversations_answer_in_parallel() {
     settle(&mut h, "les deux discussions ont répondu", |h| {
         conversation(&server, "c-court").arr_of("messages").len() == 4 && conversation(&server, "c-rich").arr_of("messages").len() == 4 && !has_text(h, "Réponse en cours — ")
     });
+    assert_no_panic(&h);
+}
+
+/// Libellé du bouton du modèle, sous la saisie.
+fn model_button(h: &Harness<'_, HectorApp>) -> String {
+    h.query_all_by_label_contains("Modèle : ").next().and_then(|n| n.accesskit_node().label()).unwrap_or_default()
+}
+
+fn search_for(h: &mut Harness<'_, HectorApp>, text: &str) {
+    h.key_combination_modifiers(Modifiers::COMMAND, &[Key::F]);
+    h.step();
+    let field = h.get_by_label("Rechercher dans les discussions");
+    assert!(field.is_focused(), "Ctrl+F mène à la recherche");
+    field.type_text(text);
+    h.step();
+}
+
+/// Le modèle se change sous la saisie, avec le menu d'Hector Code : il répond au message
+/// suivant, dans la discussion ouverte comme dans les autres. Choisi pendant une réponse, il
+/// laisse celle-ci finir et prend les messages en file.
+#[test]
+fn the_model_is_chosen_under_the_composer() {
+    let _gpu = gpu();
+    let (server, mut h) = open("chat_model", "demo+chat");
+    assert_eq!(model_button(&h), "Modèle : LM Studio · modele-test");
+    let open_menu = |h: &mut Harness<'_, HectorApp>| {
+        h.query_all_by_label_contains("Modèle : ").next().unwrap().click();
+        settle(h, "modèles proposés", |h| label_exists(h, "autre-modele"));
+    };
+    open_menu(&mut h);
+    assert!(has_text(&h, "Vaut pour cette discussion et les suivantes."));
+    capture(&mut h, "chat-30-menu-modeles");
+    // Échap ferme sans rien changer ; Ctrl+F reste au menu tant qu'il est ouvert.
+    h.key_press(Key::Escape);
+    settle(&mut h, "menu fermé", |h| !label_exists(h, "autre-modele"));
+    assert_eq!(model_button(&h), "Modèle : LM Studio · modele-test");
+
+    // Recherche au clavier, Entrée.
+    open_menu(&mut h);
+    h.get_by_label("Filtrer les modèles").type_text("autre");
+    settle(&mut h, "liste filtrée", |h| h.query_all_by_role(egui::Role::ListBoxOption).count() == 1);
+    h.key_press(Key::Enter);
+    settle(&mut h, "modèle changé", |h| model_button(h) == "Modèle : LM Studio · autre-modele");
+    assert!(!label_exists(&h, "Filtrer les modèles"), "menu fermé");
+    settle(&mut h, "réglage enregistré", |_| server.api().get("/api/settings").expect("réglages").str_of("activeModel") == "autre-modele");
+    send(&mut h, "Bonjour");
+    settle(&mut h, "réponse", |h| label_exists(h, "Envoyer") && conversation(&server, "c-court").arr_of("messages").len() == 4);
+    assert_eq!(conversation(&server, "c-court").str_of("model"), "autre-modele");
+
+    // Discussion faite avec l'ancien : le bouton montre celui qui répondra.
+    h.get_by_label("Réponse riche en Markdown").click();
+    settle(&mut h, "autre discussion", |h| has_text(h, "Plan proposé"));
+    assert_eq!(model_button(&h), "Modèle : LM Studio · autre-modele");
+
+    // Pendant une réponse : la file part avec le nouveau modèle.
+    send(&mut h, "Donne une réponse lente");
+    settle(&mut h, "réponse en cours", |h| label_exists(h, "Stop"));
+    send(&mut h, "Et ensuite ?");
+    settle(&mut h, "message en file", |h| has_text(h, "En file :"));
+    open_menu(&mut h);
+    assert!(has_text(&h, "Le nouveau modèle répondra à partir du prochain message."));
+    h.get_by_role_and_label(egui::Role::ListBoxOption, "modele-test").click();
+    settle(&mut h, "modèle changé", |h| model_button(h) == "Modèle : LM Studio · modele-test");
+    assert!(label_exists(&h, "Stop"), "la réponse continue");
+    assert_eq!(conversation(&server, "c-rich").str_of("model"), "autre-modele");
+    settle(&mut h, "file partie", |h| label_exists(h, "Envoyer") && conversation(&server, "c-rich").arr_of("messages").len() == 6);
+    assert_eq!(conversation(&server, "c-rich").str_of("model"), "modele-test");
+    assert_no_panic(&h);
+}
+
+/// Recherche dans les discussions : résultats à la place de la liste, message trouvé amené à
+/// l'écran, clavier, états vide et en erreur.
+#[test]
+fn searching_opens_the_found_message() {
+    let _gpu = gpu();
+    let (server, mut h) = open("chat_search", "demo+chat");
+    search_for(&mut h, "b");
+    settle(&mut h, "texte trop court", |h| has_text(h, "Tapez au moins deux caractères."));
+    assert!(!label_exists(&h, "Météo et sources"), "les résultats prennent la place de la liste");
+
+    // Sans accent ni majuscule ; le message, loin au-dessus du bas du fil, vient à l'écran.
+    h.get_by_label("Rechercher dans les discussions").type_text("OUSSOLE");
+    settle(&mut h, "un résultat", |h| has_text(h, "Voyage en Norvège — "));
+    capture(&mut h, "chat-31-recherche");
+    h.key_press(Key::Enter);
+    let on_screen = |h: &Harness<'_, HectorApp>, text: &str| {
+        let bottom = h.get_by_label("Votre message").rect().top();
+        h.query_all_by_label_contains(text).any(|n| n.rect().left() > 260.0 && n.rect().top() >= 0.0 && n.rect().bottom() <= bottom)
+    };
+    settle(&mut h, "message trouvé à l'écran", |h| on_screen(h, "Une veste imperméable"));
+    capture_now(&mut h, "chat-32-message-trouve");
+    assert!(h.get_by_label("Rechercher dans les discussions").is_focused(), "on peut passer au résultat suivant");
+    for _ in 0..60 {
+        h.step();
+    }
+    assert!(on_screen(&h, "Une veste imperméable"), "le fil ne repart pas en bas");
+    capture(&mut h, "chat-33-message-trouve-apres");
+
+    // Plusieurs résultats : flèches et Entrée.
+    search_for(&mut h, "riche");
+    settle(&mut h, "résultats", |h| has_text(h, "Réponse riche en Markdown — ") && !has_text(h, "Voyage en Norvège — "));
+    let rows = |h: &Harness<'_, HectorApp>| h.query_all_by_label_contains("Réponse riche en Markdown — ").map(|n| n.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)).collect::<Vec<_>>();
+    assert_eq!(rows(&h), [true, false]);
+    h.key_press(Key::ArrowDown);
+    h.step();
+    h.step();
+    assert_eq!(rows(&h), [false, true]);
+    capture(&mut h, "chat-34-recherche-clavier");
+    h.key_press(Key::Enter);
+    settle(&mut h, "discussion ouverte", |h| on_screen(h, "Montre-moi une réponse riche en markdown."));
+
+    search_for(&mut h, "introuvable");
+    settle(&mut h, "aucun résultat", |h| has_text(h, "Aucun résultat pour « introuvable »."));
+    capture(&mut h, "chat-35-recherche-vide");
+
+    // Panne, puis nouvel essai.
+    let fail = |fail: bool| {
+        server.api().post("/fixture/search", &serde_json::json!({ "fail": fail })).expect("réglage du serveur de test");
+    };
+    fail(true);
+    search_for(&mut h, "norvege");
+    settle(&mut h, "erreur", |h| has_text(h, "Recherche impossible : ") && label_exists(h, "Réessayer"));
+    capture(&mut h, "chat-36-recherche-erreur");
+    fail(false);
+    h.get_by_label("Réessayer").click();
+    settle(&mut h, "résultat après l'erreur", |h| has_text(h, "Voyage en Norvège"));
+
+    // Échap referme : la liste revient.
+    h.get_by_label("Rechercher dans les discussions").focus();
+    h.step();
+    h.key_press(Key::Escape);
+    settle(&mut h, "liste revenue", |h| label_exists(h, "Météo et sources"));
+    assert_eq!(h.get_by_label("Rechercher dans les discussions").value().unwrap_or_default(), "");
+    assert_no_panic(&h);
+}
+
+/// Réglages du faux modèle qui résume le début des longues discussions.
+fn summary_fixture(server: &FixtureServer, patch: Value) {
+    server.api().post("/fixture/summary", &patch).expect("réglage du serveur de test");
+}
+
+/// Longue discussion : le serveur en résume le début avant de répondre. Le fil le dit pendant,
+/// puis marque où s'arrête le résumé, qu'on peut lire.
+#[test]
+fn a_long_conversation_is_summarized() {
+    let _gpu = gpu();
+    let (server, mut h) = open("chat_summary", "demo+chat");
+    reload_model(&mut h, &server, Some(18_000));
+    settle(&mut h, "petite fenêtre", |h| has_text(h, "/ 18\u{202F}000 tokens"));
+    h.get_by_label("Voyage en Norvège").click();
+    settle(&mut h, "longue discussion", |h| has_text(h, "ferry vers Moskenes"));
+
+    // Échec : la réponse se fait sans résumé, rien d'alarmant.
+    const BANNER: &str = "Le modèle reçoit un résumé des ";
+    summary_fixture(&server, serde_json::json!({ "hold": true, "fail": true }));
+    send(&mut h, "Merci !");
+    settle(&mut h, "résumé en cours", |h| label_exists(h, "Résumé du début de la discussion…"));
+    summary_fixture(&server, serde_json::json!({ "fail": true }));
+    settle(&mut h, "réponse sans résumé", |h| label_exists(h, "Envoyer") && has_text(h, "Bien reçu : « Merci ! »"));
+    assert!(!has_text(&h, BANNER) && !label_exists(&h, "Fermer"), "ni séparateur ni bandeau d'erreur");
+
+    summary_fixture(&server, serde_json::json!({ "hold": true }));
+    send(&mut h, "Et pour le retour ?");
+    settle(&mut h, "résumé en cours", |h| label_exists(h, "Résumé du début de la discussion…"));
+    capture(&mut h, "chat-37-resume-en-cours");
+    summary_fixture(&server, serde_json::json!({}));
+    settle(&mut h, "réponse", |h| label_exists(h, "Envoyer") && has_text(h, "Bien reçu : « Et pour le retour ? »"));
+    assert!(!label_exists(&h, "Résumé du début de la discussion…"));
+    let saved = conversation(&server, "c-long");
+    let n = saved["summary"]["messages"].as_i64().expect("résumé enregistré");
+    let label = format!("{BANNER}{n} messages au-dessus");
+    settle(&mut h, "séparateur", |h| label_exists(h, &label));
+
+    // Le texte, lu au dépliage.
+    click(&mut h, &label);
+    settle(&mut h, "résumé lu", |h| has_text(h, "Dix jours en Norvège en juin, de Bergen aux Lofoten."));
+    capture(&mut h, "chat-38-resume-deplie");
+    click(&mut h, &label);
+    settle(&mut h, "résumé replié", |h| !has_text(h, "Dix jours en Norvège en juin, de Bergen aux Lofoten."));
+    capture(&mut h, "chat-39-resume-replie");
+
+    // Toujours là à la réouverture.
+    h.get_by_label("Réponse riche en Markdown").click();
+    settle(&mut h, "autre discussion", |h| has_text(h, "Plan proposé"));
+    assert!(!has_text(&h, BANNER));
+    h.get_by_label("Voyage en Norvège").click();
+    settle(&mut h, "séparateur retrouvé", |h| label_exists(h, &label));
+    assert_no_panic(&h);
+}
+
+/// Les mêmes en sombre, dans la plus petite fenêtre : rien ne déborde.
+#[test]
+fn model_menu_search_and_summary_dark_and_narrow() {
+    let _gpu = gpu();
+    let server = FixtureServer::start("chat_narrow", "demo+chat");
+    let size = egui::vec2(720.0, 560.0);
+    let mut h = harness_in(&server, size, egui::Theme::Dark);
+    settle(&mut h, "discussion active chargée", |h| has_text(h, "Question rapide") && has_text(h, "15 h"));
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+    let model = h.query_all_by_label_contains("Modèle : ").next().expect("modèle").rect();
+    let effort = h.query_all_by_label_contains("Raisonnement du modèle : ").next().expect("raisonnement").rect();
+    let meter = h.query_all_by_label_contains(" tokens").next().expect("jauge").rect();
+    assert!(model.right() <= effort.left() && effort.right() <= meter.left() && meter.right() <= size.x, "{model:?} {effort:?} {meter:?}");
+    capture(&mut h, "dark-chat-40-etroit");
+    h.query_all_by_label_contains("Modèle : ").next().unwrap().click();
+    settle(&mut h, "modèles proposés", |h| label_exists(h, "autre-modele"));
+    assert!(screen.contains_rect(h.get_by_label("Choisir le modèle de la discussion").rect()));
+    capture(&mut h, "dark-chat-41-menu-modeles");
+    h.key_press(Key::Escape);
+    h.step();
+
+    search_for(&mut h, "boussole");
+    settle(&mut h, "un résultat", |h| has_text(h, "Voyage en Norvège — "));
+    h.query_all_by_label_contains("Voyage en Norvège — ").next().unwrap().click();
+    settle(&mut h, "message trouvé", |h| has_text(h, "Une veste imperméable"));
+    capture_now(&mut h, "dark-chat-42-message-trouve");
+    h.key_press(Key::Escape);
+    settle(&mut h, "recherche fermée", |h| label_exists(h, "Météo et sources"));
+
+    reload_model(&mut h, &server, Some(18_000));
+    settle(&mut h, "petite fenêtre", |h| has_text(h, "/ 18\u{202F}000 tokens"));
+    send(&mut h, "Et pour le retour ?");
+    settle(&mut h, "séparateur", |h| label_exists(h, "Envoyer") && has_text(h, "Le modèle reçoit un résumé des "));
+    h.query_all_by_label_contains("Le modèle reçoit un résumé des ").next().unwrap().scroll_to_me();
+    for _ in 0..6 {
+        h.step();
+    }
+    h.query_all_by_label_contains("Le modèle reçoit un résumé des ").next().unwrap().click();
+    settle(&mut h, "résumé lu", |h| has_text(h, "Dix jours en Norvège en juin, de Bergen aux Lofoten."));
+    capture(&mut h, "dark-chat-43-resume");
     assert_no_panic(&h);
 }
 

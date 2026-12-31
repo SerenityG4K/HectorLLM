@@ -9,6 +9,8 @@ license.workspace = true
 [dependencies]
 hector-core.workspace = true
 hector-browser.workspace = true
+# Fournisseurs et leurs modèles (ModelCatalog), pour le menu des modèles.
+hector-code-model.workspace = true
 egui.workspace = true
 serde.workspace = true
 serde_json.workspace = true

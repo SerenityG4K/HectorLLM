@@ -49,6 +49,7 @@ const mods = {
   wake: () => require('../utils/code/wake'),
   claudeStatus: () => require('../utils/code/claudeCode/status'),
   btw: () => require('../utils/code/btw'),
+  contextNeed: () => require('../utils/code/contextNeed'),
 }
 
 // Moteurs d'une session : 'hector' (modèle choisi dans les fournisseurs, outils d'Hector
@@ -150,7 +151,7 @@ function requireSession(id) {
  * qui attend l'utilisateur (`waiting` : 'permission', 'question', 'plan' ou null) —
  * pastilles de la barre latérale du client, sessions en arrière-plan comprises. `scratch` :
  * session sans dossier (elle travaille dans un espace à elle, utils/code/scratch.js). */
-function withBusy(session) {
+function withBusy({ systemPrompt: _engineOnly, ...session }) {
   const pending = runtime.pendingRequest(session.id)
   return { ...session, busy: runtime.isBusy(session.id), waiting: pending ? pending.kind : null, scratch: scratch.isScratchRoot(session.root) }
 }
@@ -270,6 +271,27 @@ async function shownContextLength(session, appSettings, opts) {
   const target = targetOf(session, appSettings)
   const provider = readableProvider(target)
   return provider ? contextWindow.shown(provider, target.model, opts) : null
+}
+
+/**
+ * Taille de contexte à montrer et ce que la session demande avant son premier mot
+ * (utils/code/contextNeed.js) : l'interface prévient quand le modèle est chargé trop petit.
+ * `contextNeed` est null pour Claude Code, sans modèle, et quand la taille montrée n'est que
+ * supposée (serveur qui ne la dit pas).
+ */
+async function contextState(session, appSettings, opts) {
+  const target = isClaudeCode(session) ? null : targetOf(session, appSettings)
+  const provider = target && readableProvider(target)
+  if (!provider) return { contextLength: await shownContextLength(session, appSettings, opts), contextNeed: null }
+  const { type, label, baseUrl } = target.cfg
+  const [contextLength, contextNeed] = await Promise.all([
+    contextWindow.shown(provider, target.model, opts),
+    Promise.resolve()
+      .then(() => mods.contextNeed().forSession(session, { settings: appSettings, provider, model: target.model, info: mods.prompt().normalizeProvider({ type, label, baseUrl }) }))
+      .catch((err) => { console.warn('[code] besoin en contexte inconnu :', errorMessage(err)); return null }),
+  ])
+  const supposed = contextLength !== null && (await contextWindow.read(provider, target.model)) === null
+  return { contextLength, contextNeed: supposed ? null : contextNeed }
 }
 
 /** Dossier des images collées d'une session, enregistrées pour que le modèle ait leur chemin. */
@@ -493,7 +515,7 @@ router.get('/sessions/:id', ah(async (req, res) => {
   const appSettings = settings.loadSettings()
   res.json({
     session: withBusy(session),
-    messages: mods.sessions().listMessages(session.id),
+    messages: mods.sessions().listShownMessages(session.id),
     busy: runtime.isBusy(session.id),
     pending: runtime.pendingRequest(session.id),
     // Dernier seq diffusé : s'abonner avec since = busy ? 0 : seq ne perd aucun événement.
@@ -501,15 +523,15 @@ router.get('/sessions/:id', ah(async (req, res) => {
     shells: shellList(session.id),
     tasks: taskList(session.id),
     crons: cronList(session.id),
-    contextLength: await shownContextLength(session, appSettings),
+    ...(await contextState(session, appSettings)),
   })
 }))
 
-// Taille de contexte seule, redemandée au serveur du modèle : le client la relit quand elle a pu
-// changer (retour dans la fenêtre, modèle choisi, début et fin d'une réponse).
+// Taille de contexte (et besoin de la session) seule, redemandée au serveur du modèle : le client la
+// relit quand elle a pu changer (retour dans la fenêtre, modèle choisi, début et fin d'une réponse).
 router.get('/sessions/:id/context', ah(async (req, res) => {
   const session = requireSession(req.params.id)
-  res.json({ contextLength: await shownContextLength(session, settings.loadSettings(), { fresh: true }) })
+  res.json(await contextState(session, settings.loadSettings(), { fresh: true }))
 }))
 
 /** Modifie une session (route PATCH /sessions/:id et orchestrateur). Lève une HttpError. */
@@ -615,6 +637,7 @@ router.delete('/sessions/:id', ah(async (req, res) => {
   try { mods.wake().forget(session.id) } catch { /* aucun réveil */ }
   try { require('../utils/code/scheduler').forget?.(session.id) } catch { /* aucune tâche planifiée */ }
   try { mods.engine().forgetAgents(session.id) } catch { /* aucun sous-agent */ }
+  try { mods.contextNeed().forget(session.id) } catch { /* aucun tour */ }
   try { require('../utils/code/agentThreads').forget(session.id) } catch { /* aucun fil d'agent */ }
   try { mods.shell().disposeShellManager(session.id) } catch { /* aucun shell */ }
   try { mods.fileState().dropFileState(session.id) } catch { /* aucun état */ }
@@ -770,7 +793,7 @@ function startPromptTurn({ session, resolved, images, ids, appSettings, target }
   const author = kind === 'orchestrator' ? resolved.author || null : null
   const display = typeof resolved.display === 'string' ? resolved.display : text
   const isFirst = session.title === DEFAULT_TITLE &&
-    !dao.listMessages(session.id).some((m) => m.role === 'user' && (m.kind === 'prompt' || m.kind === 'command' || m.kind === 'orchestrator'))
+    !dao.hasUserMessage(session.id, ['prompt', 'command', 'orchestrator'])
   const run = runtime.startRun(session.id, { kind })
   if (!run) return null
   const { userMessageId, assistantMessageId } = ids
@@ -924,7 +947,7 @@ function startClaudeCodeTurn({ session, resolved, images, ids, appSettings }) {
   const kind = resolved.kind === 'command' ? 'command' : 'prompt'
   const display = typeof resolved.display === 'string' ? resolved.display : text
   const isFirst = session.title === DEFAULT_TITLE &&
-    !dao.listMessages(session.id).some((m) => m.role === 'user' && (m.kind === 'prompt' || m.kind === 'command'))
+    !dao.hasUserMessage(session.id, ['prompt', 'command'])
   const run = runtime.startRun(session.id, { kind })
   if (!run) return null
   const { userMessageId, assistantMessageId } = ids
@@ -1409,7 +1432,7 @@ async function startTurnFrom(sessionId, body) {
         model: claude ? target.model || 'modèle du compte' : target.model,
         contextLength,
         usage: runtime.lastUsage(session.id) || { promptTokens: session.tokenCount || 0 },
-        messageCount: dao.listMessages(session.id).length,
+        messageCount: dao.countMessages(session.id),
         busy: runtime.isBusy(session.id),
       },
     })

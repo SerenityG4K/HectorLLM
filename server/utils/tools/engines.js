@@ -7,7 +7,8 @@
 // mis en quarantaine et les autres répondent à sa place. La redondance tient ici lieu
 // de disponibilité — c'est le seul moyen d'être stable sans contrat d'API.
 
-const cheerio = require('cheerio')
+const { lazy } = require('../lazy')
+const cheerio = lazy(() => require('cheerio'))
 
 const PER_ENGINE = 12
 const PER_DOMAIN = 2
@@ -71,7 +72,7 @@ function unwrap(href, base) {
   return url.href
 }
 
-const clean = (value) => cheerio.load(`<div>${value || ''}</div>`).text().replace(/\s+/g, ' ').trim()
+const clean = (value) => cheerio().load(`<div>${value || ''}</div>`).text().replace(/\s+/g, ' ').trim()
 
 // Mots vides, et surtout mots creux : ce sont eux qui font dérailler un moteur vers
 // une définition de dictionnaire, et eux dont la présence dans un résultat ne prouve
@@ -124,7 +125,7 @@ const ENGINES = [
     build: (query) => ({ url: 'https://html.duckduckgo.com/html/', method: 'POST', form: { q: query }, headers: HTML_HEADERS }),
     extract: (text, url) => {
       refuse(text, /anomaly-modal|unusual traffic|challenge-form/i)
-      return rows(cheerio.load(text), 'div.result:not(.result--ad):not(.result--no-result)', url, ($row) => ({
+      return rows(cheerio().load(text), 'div.result:not(.result--ad):not(.result--no-result)', url, ($row) => ({
         url: $row.find('a.result__a').first().attr('href'),
         title: $row.find('a.result__a').first().text(),
         snippet: $row.find('.result__snippet').first().text(),
@@ -136,7 +137,7 @@ const ENGINES = [
     build: (query) => ({ url: 'https://lite.duckduckgo.com/lite/', method: 'POST', form: { q: query }, headers: HTML_HEADERS }),
     extract: (text, url) => {
       refuse(text, /anomaly-modal|unusual traffic|challenge-form/i)
-      return rows(cheerio.load(text), 'a.result-link', url, ($link) => ({
+      return rows(cheerio().load(text), 'a.result-link', url, ($link) => ({
         url: $link.attr('href'),
         title: $link.text(),
         snippet: $link.closest('tr').next().find('.result-snippet').text(),
@@ -152,7 +153,7 @@ const ENGINES = [
         + (isFrench(query) ? '&setlang=fr&cc=FR' : '&setlang=en&cc=US'),
       headers: HTML_HEADERS,
     }),
-    extract: (text, url) => rows(cheerio.load(text), '#b_results > li.b_algo', url, ($row) => ({
+    extract: (text, url) => rows(cheerio().load(text), '#b_results > li.b_algo', url, ($row) => ({
       url: $row.find('h2 a').first().attr('href'),
       title: $row.find('h2').first().text(),
       snippet: $row.find('.b_caption p, .b_algoSlug, p').first().text(),
@@ -163,7 +164,7 @@ const ENGINES = [
     // Il vaut surtout comme relève quand Bing refuse.
     id: 'yahoo', label: 'Yahoo', family: 'bing', weight: 0.8,
     build: (query) => ({ url: `https://search.yahoo.com/search?p=${encodeURIComponent(query)}`, headers: HTML_HEADERS }),
-    extract: (text, url) => rows(cheerio.load(text), '#web .algo, ol.searchCenterMiddle > li', url, ($row) => ({
+    extract: (text, url) => rows(cheerio().load(text), '#web .algo, ol.searchCenterMiddle > li', url, ($row) => ({
       url: $row.find('h3 a, a[href]').first().attr('href'),
       title: $row.find('h3').first().text(),
       snippet: $row.find('.compText, p').first().text(),
@@ -176,7 +177,7 @@ const ENGINES = [
     id: 'seznam', label: 'Seznam', family: 'seznam', weight: 0.7,
     build: (query) => ({ url: `https://search.seznam.cz/?q=${encodeURIComponent(query)}`, headers: HTML_HEADERS }),
     extract: (text, url) => {
-      const $ = cheerio.load(text)
+      const $ = cheerio().load(text)
       return rows($, 'h3 > a[href^="http"]', url, ($link) => {
         const card = $link.closest('h3').parent()
         const title = $link.text().replace(/\s+/g, ' ').trim()
@@ -194,7 +195,7 @@ const ENGINES = [
     // vite : sa quarantaine fera le tri, aucun marqueur ne le devine à l'avance.
     id: 'brave', label: 'Brave Search', family: 'brave', weight: 0.9,
     build: (query) => ({ url: `https://search.brave.com/search?q=${encodeURIComponent(query)}&source=web`, headers: HTML_HEADERS }),
-    extract: (text, url) => rows(cheerio.load(text), '#results .snippet[data-type="web"], #results div.snippet', url, ($row) => ({
+    extract: (text, url) => rows(cheerio().load(text), '#results .snippet[data-type="web"], #results div.snippet', url, ($row) => ({
       url: $row.find('a[href^="http"]').first().attr('href'),
       title: $row.find('.title, .snippet-title').first().text() || $row.find('a[href^="http"]').first().text(),
       snippet: $row.find('.snippet-description, .snippet-content-truncate').first().text(),

@@ -24,7 +24,8 @@ if (Get-Process HectorLLM -ErrorAction SilentlyContinue | Where-Object { $_.Path
 Write-Host '1/4  Compilation du client (release)…'
 # L'exécutable est public : les chemins de cette machine (et le nom de son utilisateur), que le
 # compilateur met dans les messages d'erreur, sont remplacés. Le dernier préfixe l'emporte.
-$env:CARGO_ENCODED_RUSTFLAGS = @("--remap-path-prefix=$env:USERPROFILE=~", "--remap-path-prefix=$root=HectorLLM") -join [char]0x1f
+# `crt-static` : le runtime Visual C++ est dans l'exécutable, au lieu d'être demandé au PC.
+$env:CARGO_ENCODED_RUSTFLAGS = @("--remap-path-prefix=$env:USERPROFILE=~", "--remap-path-prefix=$root=HectorLLM", '-C', 'target-feature=+crt-static') -join [char]0x1f
 $env:HECTOR_PACKAGE = '1'
 Push-Location $client
 try {

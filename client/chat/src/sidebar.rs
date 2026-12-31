@@ -1,7 +1,8 @@
 //! Barre latérale « à la Claude Desktop » (`Sidebar.jsx`) : sélecteur Chat | Code,
 //! nouvelle discussion, tâches planifiées (et notifications de leurs exécutions),
-//! section Projets (dossiers repliables partageant un contexte), section
-//! Discussions (libres), zone utilisateur qui ouvre les réglages.
+//! recherche (`search.rs`, ses résultats prennent la place des listes), section Projets
+//! (dossiers repliables partageant un contexte), section Discussions (libres), zone
+//! utilisateur qui ouvre les réglages.
 //!
 //! Mouvement : la discussion ouverte est marquée d'une pastille qui glisse d'une ligne à
 //! l'autre ; les lignes entrent en cascade, les projets se déplient en douceur.
@@ -12,12 +13,13 @@ use egui::{Align2, CornerRadius, CursorIcon, Frame, Id, Margin, Rect, Response, 
 use hector_core::theme::*;
 use hector_core::util::ellipsize;
 use hector_core::motion::{self, Glide};
-use hector_core::widgets::{Btn, Tone, focus_ring, selection_shape};
+use hector_core::widgets::{Btn, Tone, focus_ring, may_cull, selection_shape};
 use hector_core::{Shared, icons, update_card};
 
 use crate::model::{Conversation, Project};
 use crate::paint::{self, Ghost};
 use crate::schedules::Run;
+use crate::search::Search;
 
 /// Ce que l'utilisateur a demandé dans la barre latérale.
 #[derive(Clone, Debug, PartialEq)]
@@ -37,6 +39,8 @@ pub enum SideAction {
     OpenRun { run: i64, conversation: String },
     /// Masquer la notification d'une exécution.
     DismissRun(i64),
+    /// Résultat de recherche : la discussion, et le message trouvé.
+    OpenFound { conversation: String, message: Option<String> },
 }
 
 /// Groupe « projet » de la barre latérale.
@@ -77,6 +81,7 @@ pub fn group<'a>(projects: &'a [Project], conversations: &'a [Conversation], act
 #[derive(Default)]
 pub struct SidebarState {
     pub expanded: HashSet<String>,
+    search: Search,
     renaming: Option<Renaming>,
     /// Rang de la ligne dessinée (cascade d'entrée), remis à zéro à chaque image.
     row: usize,
@@ -98,6 +103,8 @@ pub struct SidebarView<'a> {
     pub streaming: &'a HashSet<&'a str>,
     /// Exécutions de tâches planifiées à signaler (les plus récentes d'abord).
     pub runs: &'a [Run],
+    /// Un menu est ouvert par-dessus la fenêtre : Échap et Ctrl+F ne sont pas pour la recherche.
+    pub covered: bool,
 }
 
 const ROW_H: f32 = 38.0;
@@ -135,12 +142,24 @@ impl SidebarState {
                 run_notice(ui, r, &mut actions);
             }
         });
+        Frame::new().inner_margin(Margin { left: 12, right: 12, top: 2, bottom: 6 }).show(ui, |ui| {
+            self.search.field(ui, &shared.api, view.covered, &mut actions);
+        });
+        for text in self.search.new_texts() {
+            shared.fonts.ensure(ui.ctx(), text);
+        }
         // Liste défilante.
         let scroll_h = (ui.available_height() - USER_AREA_H - update_card::reserved(ui)).max(40.0);
-        ScrollArea::vertical().id_salt("chat-sidebar-scroll").max_height(scroll_h).auto_shrink([false, false]).show(ui, |ui| {
+        // Les listes gardent leur défilement pendant une recherche.
+        let salt = if self.search.is_open() { "chat-search-scroll" } else { "chat-sidebar-scroll" };
+        ScrollArea::vertical().id_salt(salt).max_height(scroll_h).auto_shrink([false, false]).show(ui, |ui| {
             Frame::new().inner_margin(Margin { left: 8, right: 8, top: 4, bottom: 8 }).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                self.lists(ui, view, &mut actions);
+                if self.search.is_open() {
+                    self.search.list(ui, &mut actions);
+                } else {
+                    self.lists(ui, view, &mut actions);
+                }
             });
         });
         update_card::show(ui, shared);
@@ -216,6 +235,11 @@ impl SidebarState {
         let rank = self.row;
         self.row += 1;
         let (opacity, slide) = motion::row_in(ui.ctx(), Id::unique(("chat-row-in", &c.id)), rank);
+        // Loin de la zone visible, la ligne garde sa place mais n'est pas dessinée : la liste entière
+        // l'était à chaque image. Un peu de marge, pour le passage au clavier d'une ligne à l'autre.
+        if may_cull(ui) && !ui.is_rect_visible(rect.expand(4.0 * ROW_H)) && !resp.has_focus() && self.renaming.as_ref().is_none_or(|r| r.id != c.id) {
+            return;
+        }
         let ((), painted) = motion::record(ui, opacity, |ui| self.conv_row(ui, c, rect, resp, active, streaming, actions));
         painted.transform(ui.ctx(), motion::offset(slide));
     }

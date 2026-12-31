@@ -3,8 +3,8 @@
 // Construction de l'app Express (séparée de l'écoute réseau pour rester testable).
 
 const express = require('express')
-const cors = require('cors')
 
+const { localOnly } = require('./utils/localOnly')
 const settingsRouter = require('./endpoints/settings')
 const providersRouter = require('./endpoints/providers')
 const projectsRouter = require('./endpoints/projects')
@@ -23,16 +23,11 @@ const BODY_ERRORS = {
 function createApp() {
   const app = express()
 
-  // Refuse browser requests from remote websites before reading or mutating local data.
-  app.use((req, res, next) => {
-    const origin = req.headers.origin
-    if (origin && origin !== 'null') {
-      try { if (!['127.0.0.1', 'localhost', '[::1]'].includes(new URL(origin).hostname)) return res.status(403).json({ error: 'Origine non autorisée.' }) }
-      catch { return res.status(403).json({ error: 'Origine invalide.' }) }
-    }
-    next()
-  })
-  app.use(cors({ origin: true }))
+  // Avant toute lecture du corps : aucune page web, même locale, ne parle à ce serveur.
+  // Empreinte de cache de chaque réponse, que le client ne relit jamais : jusqu'à un cinquième du temps.
+  app.disable('etag')
+  app.use(localOnly)
+  app.use(require('./utils/idleMemory').watch)
   // Hector Code accepte jusqu'à 10 images collées par message : limite plus large
   // (le corps déjà lu n'est pas relu par l'analyseur général).
   app.use('/api/code', express.json({ limit: '48mb' }))

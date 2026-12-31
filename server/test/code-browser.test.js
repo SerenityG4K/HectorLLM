@@ -1561,6 +1561,9 @@ describe('panneau : un navigateur par session (faux client perSession)', { skip:
     dao.createSession({ id: 'sess-del', root: projectDir, mode: 'default' })
     await fake.connect()
     const hello = fake.events.filter((e) => e.type === 'hello').pop()
+    // Identité de la base : stable, sinon la fenêtre effacerait les profils d'une autre.
+    assert.match(hello.base, /^[1-9]\d*$/)
+    assert.equal(hello.base, String(require('../utils/database').getDb().pragma('application_id', { simple: true })))
     assert.ok(hello.sessions.includes('sess-del'), JSON.stringify(hello))
     const del = await fetch(`${base}/api/code/sessions/sess-del`, { method: 'DELETE' })
     assert.equal(del.status, 204)

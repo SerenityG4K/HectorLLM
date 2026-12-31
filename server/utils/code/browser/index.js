@@ -102,6 +102,18 @@ function isBlankPage(url) {
   const u = String(url || '').trim().toLowerCase()
   return !u || u === 'about:blank' || (u.startsWith('data:') && u.includes('hector-blank'))
 }
+/**
+ * Identité de la base ouverte, gardée dans son en-tête. La fenêtre n'efface les profils de
+ * navigation des sessions absentes de notre liste que s'ils viennent de cette base : une autre
+ * (essai, dossier de données changé, base remise à neuf) ne sait rien d'eux.
+ */
+function databaseId() {
+  const db = require('../../database').getDb()
+  let id = db.pragma('application_id', { simple: true })
+  if (!id) db.pragma(`application_id = ${(id = require('node:crypto').randomInt(1, 2 ** 31 - 1))}`)
+  return String(id)
+}
+
 
 /** Une cible CDP « page » attachée (un onglet du panneau ou d'Edge sans fenêtre). */
 class Page extends EventEmitter {
@@ -703,7 +715,7 @@ class BrowserManager extends EventEmitter {
       try {
         // Sessions Code, et navigateurs des discussions du Chat (« chat-<id> », utils/tools/browser.js).
         const chats = require('../../tools/browser').existingSessions()
-        return { perSession: true, sessions: [...require('../../../models/codeSession').listSessions().map((s) => s.id), ...chats] }
+        return { perSession: true, base: databaseId(), sessions: [...require('../../../models/codeSession').listSessions().map((s) => s.id), ...chats] }
       } catch {
         return { perSession: true }
       }

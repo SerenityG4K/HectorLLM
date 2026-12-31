@@ -142,8 +142,11 @@ fn rejects_foreign_hosts_origins_routes_and_methods() {
     let (g, _) = start(Some(addr), Duration::from_secs(1));
     let body = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
     assert_eq!(call(g.port(), "POST", "evil.example:80", &[], body).0, 403, "rebond DNS");
-    assert_eq!(call(g.port(), "POST", &format!("localhost:{}", g.port()), &[("Origin", "https://evil.example")], body).0, 403);
-    assert_eq!(call(g.port(), "POST", &format!("localhost:{}", g.port()), &[("Origin", "http://localhost:5173")], body).0, 200);
+    for origin in ["https://evil.example", "http://localhost:5173", "null", ""] {
+        assert_eq!(call(g.port(), "POST", &host(&g), &[("Origin", origin)], body).0, 403, "page web : « {origin} »");
+    }
+    assert_eq!(call(g.port(), "POST", &host(&g), &[("Sec-Fetch-Site", "cross-site")], body).0, 403);
+    assert_eq!(call(g.port(), "POST", &format!("localhost:{}", g.port()), &[], body).0, 200);
     assert_eq!(call(g.port(), "GET", &host(&g), &[], "").0, 405);
     assert_eq!(call(g.port(), "DELETE", &host(&g), &[], "").0, 200);
     let s = TcpStream::connect(("127.0.0.1", g.port())).unwrap();

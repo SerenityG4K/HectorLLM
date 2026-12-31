@@ -84,6 +84,11 @@ class LLMProvider {
     return String(baseUrl || '').trim().replace(/\/+$/, '')
   }
 
+  /** Serveur interrogé, pour ses messages d'erreur (errors.js). */
+  get who() {
+    return { label: this.label, model: this.model, type: this.constructor.type, baseUrl: this.baseUrl }
+  }
+
   /** Clé effective : saisie, sinon première variable d'environnement définie du type. */
   resolveApiKey() {
     if (this.apiKey) return this.apiKey

@@ -25,15 +25,20 @@
 const fs = require('node:fs')
 const path = require('node:path')
 const { Router } = require('express')
-const { z } = require('zod')
-const { McpServer } = require('@modelcontextprotocol/sdk/server/mcp.js')
-const { StreamableHTTPServerTransport } = require('@modelcontextprotocol/sdk/server/streamableHttp.js')
 
 const settings = require('../models/setting')
 const runtime = require('../utils/code/runtime')
 const orchestrator = require('../utils/code/orchestrator')
 const { providerFromConfig } = require('../utils/AiProviders')
 const { isInside, normalizeInputPath } = require('../utils/code/paths')
+const { lazy } = require('../utils/lazy')
+
+// Serveur MCP et ses schémas : 15 Mo, pour ceux qui branchent un orchestrateur seulement.
+const mcp = lazy(() => ({
+  z: require('zod').z,
+  McpServer: require('@modelcontextprotocol/sdk/server/mcp.js').McpServer,
+  StreamableHTTPServerTransport: require('@modelcontextprotocol/sdk/server/streamableHttp.js').StreamableHTTPServerTransport,
+}))
 
 const router = Router()
 
@@ -81,12 +86,7 @@ function requireSession(id) {
 
 /** Dernier message « humain » (utilisateur ou orchestrateur) : début du tour courant. */
 function lastTurnStart(sessionId) {
-  const msgs = sessions().listMessages(sessionId)
-  for (let i = msgs.length - 1; i >= 0; i--) {
-    const m = msgs[i]
-    if (m.role === 'user' && m.kind !== 'memory') return m.id
-  }
-  return null
+  return sessions().lastUserMessageId(sessionId)
 }
 
 async function contextOf(session) {
@@ -128,23 +128,26 @@ function sessionLine(s) {
   return `- ${s.id} · "${s.title}" · ${state} · ${s.engine === 'claude-code' ? 'Claude Code' : `${s.providerId || '?'} / ${s.model || '?'}`} · mode ${s.mode}${reasoning}${preserve} · ${s.root}`
 }
 
-const WAIT_FIELDS = {
+const waitFields = (z) => ({
   timeout_seconds: z.number().int().min(1).max(orchestrator.MAX_WAIT_S).optional()
     .describe(`How long to wait for the turn to end or to ask something (default ${orchestrator.DEFAULT_WAIT_S}, at most ${orchestrator.CALL_WAIT_S} per call: MCP clients commonly abort a call after 60 s). On timeout the turn keeps running: call wait_for_turn again.`),
   detail: z.enum(['brief', 'full']).optional().describe('brief (default): short excerpts of tool outputs; full: long excerpts and reasoning.'),
   new_only: z.boolean().optional().describe('Only the lines added since your last report of this same turn (default false: the whole turn).'),
-}
+})
 
 // Modes qu'un orchestrateur peut demander : « Sans permissions » lui est fermé (il n'a pas
 // l'autorité de l'utilisateur). Un tour qu'il envoie est de toute façon plafonné au mode
 // Auto par les permissions, même si l'utilisateur a mis la session « Sans permissions ».
-const MODE_ENUM = z.enum(['default', 'acceptEdits', 'plan'])
+const ORCHESTRATOR_MODES = ['default', 'acceptEdits', 'plan']
 // Seul l'utilisateur valide : un orchestrateur n'a pas son autorité, et c'est par la demande
 // d'autorisation (ou AskUserQuestion) que le modèle fait valider une action risquée.
 const APPROVAL_IS_THE_USERS = 'Only the user can approve a request: allowing a call, answering a question and approving a plan are theirs, in the HectorLLM window. An orchestrator can refuse (decision "deny", or approved false) with feedback telling the model what to do instead, interrupt the turn, or send another message.'
 const MODE_NOTE = 'Permission mode: default asks before edits and commands; acceptEdits (shown as "Auto") accepts file edits in the project and has a classifier judge the other actions that would need approval; plan is read-only. bypassPermissions is not available to an orchestrator.'
 
 function buildServer() {
+  const { z, McpServer } = mcp()
+  const WAIT_FIELDS = waitFields(z)
+  const MODE_ENUM = z.enum(ORCHESTRATOR_MODES)
   const server = new McpServer({ name: SERVER_NAME, version: '1.0.0' }, {
     instructions: [
       'Hector Code orchestrator: drive Hector Code sessions (a coding agent running on a local model) as a supervisor.',
@@ -412,7 +415,7 @@ function buildServer() {
       }
       const pending = runtime.pendingRequest(id)
       if (pending) lines.push('', ...orchestrator.pendingLines(pending))
-      lines.push(`Messages: ${sessions().listMessages(id).length}`)
+      lines.push(`Messages: ${sessions().countMessages(id)}`)
       return text(lines.join('\n'))
     } catch (err) {
       return fail(errorText(err))
@@ -466,7 +469,7 @@ router.post('/mcp', async (req, res) => {
   }
   // Sans état : un serveur et un transport par requête (aucune session MCP à garder).
   const server = buildServer()
-  const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true })
+  const transport = new (mcp().StreamableHTTPServerTransport)({ sessionIdGenerator: undefined, enableJsonResponse: true })
   res.on('close', () => {
     transport.close().catch(() => {})
     server.close().catch(() => {})

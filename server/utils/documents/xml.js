@@ -3,14 +3,15 @@
 // Petit outillage XML pour les formats de bureautique : arbre domhandler produit par cheerio en
 // mode XML (noms avec préfixe, « w:p », entités décodées) et parcours simples.
 
-const cheerio = require('cheerio')
+const { lazy } = require('../lazy')
+const cheerio = lazy(() => require('cheerio'))
 
 /**
  * Racine (document) d'un texte XML. `strip` : préfixe d'espace de noms retiré des noms
  * d'éléments (« x:row » → « row »), pour les classeurs écrits avec un préfixe explicite.
  */
 function parseXml(text, { strip = null } = {}) {
-  const root = cheerio.load(String(text || ''), { xml: true }).root()[0]
+  const root = cheerio().load(String(text || ''), { xml: true }).root()[0]
   if (strip) {
     const prefix = `${strip}:`
     const walk = (n) => {

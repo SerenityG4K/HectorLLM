@@ -65,7 +65,7 @@ HectorLLM/
 ├── package.json                 # root: npm workspace (server) + orchestration scripts
 │
 ├── server/                      # ===== LOCAL SERVER (Express) =====
-│   ├── package.json             # deps: express, cors, better-sqlite3
+│   ├── package.json             # deps: express, better-sqlite3
 │   ├── index.js                 # entry point: app.listen (PORT, HECTOR_DATA_DIR)
 │   ├── app.js                   # builds the Express app (mounts the routers)
 │   ├── endpoints/               # REST/SSE routers (≈ AnythingLLM's server/endpoints)
@@ -152,7 +152,8 @@ HectorLLM/
 [server/endpoints/chat.js]  (text/event-stream response)
   • persists the user message, sets provider/model, provisional title if 1st message
   • 1st message: first asks the model for a title (SSE  event: title)
-  • loads the history (models/conversation.getHistory)
+  • loads the history (models/conversation.getHistoryRows); close to the model's context window,
+    the older part is summarized first (utils/chatSummary.js, SSE  event: summary)
   • getLLMProvider(...).streamChat({ onToken })
         └─> SSE  event: token  data: {"token": "..."}
   • at the end: persists the assistant message (accumulated content); SSE done
@@ -196,11 +197,12 @@ Base: `http://127.0.0.1:3001` (port configurable via `PORT`).
 | `PATCH /api/projects/:id`             | updates (`{ name?, context? }`)               |
 | `DELETE /api/projects/:id`            | deletes (cascades to chats + messages)        |
 | `GET  /api/conversations`             | all metadata (pinned first)                   |
-| `GET  /api/conversations/:id`         | conversation + messages                       |
+| `GET  /api/conversations/search?q=…&limit=30` | chats containing every word, in the title or in one message (case and accents ignored): `[{ conversationId, title, projectId, updatedAt, count, matches: [{ messageId, role, snippet, createdAt }] }]`; title matches first, then most recent |
+| `GET  /api/conversations/:id`         | conversation + messages + `summary` (`{ throughMessageId, text, messages, createdAt }` or null) |
 | `POST /api/conversations`            | creates (`{ id, projectId?, ... }`)           |
 | `PATCH /api/conversations/:id`        | renames and/or (un)pins (`{ title?, pinned? }`) |
 | `DELETE /api/conversations/:id`       | deletes (cascades to messages)                |
-| `POST /api/chat`                      | **SSE**: `event: attachments|token|done|title|error` |
+| `POST /api/chat`                      | **SSE**: `event: attachments|summary|token|done|title|error` |
 | `POST /api/chat/uploads?name=…`       | attached file: raw bytes → held pending + extracted text (201), see §19 |
 | `DELETE /api/chat/uploads/:id`        | removes a still-pending file (204)            |
 | `POST /api/tools/approve`             | approval for a connector tool call (`{ conversationId, toolCallId, decision: once|always|deny }`) |
@@ -225,7 +227,30 @@ same identifiers (no re-render/flicker after the stream).
 `prompt_eval_count` + `eval_count`). The server persists `conversations.token_count`
 and returns `tokenCount` in the SSE `done` event. The client combines this
 counter with the context size (`GET /api/providers/:id/context`) to
-display the usage ring (`client/chat/src/meter.rs`) above the input box.
+display the usage ring (`client/chat/src/meter.rs`) below the input box.
+
+**Model, search and summary in the Chat client**: the button under the input box opens the model
+menu shared with Hector Code (`client/core/src/model_menu.rs`); the choice is saved as
+`activeProviderId`/`activeModel` and applies from the next message, queued ones included. The sidebar
+search (`client/chat/src/search.rs`, Ctrl+F) calls `GET /api/conversations/search` and scrolls to the
+message found. When the server summarizes the beginning of a long conversation (SSE `summary` event,
+`summary` field of `GET /api/conversations/:id`), the thread shows a status line, then a separator
+after `throughMessageId` that unfolds to show the text.
+
+**Long chats** (`server/utils/chatSummary.js`): when the model's context window is known
+(`contextWindow.read`, never a supposed value) and the request goes past Hector Code's threshold
+(`context.compactionThreshold`), the older messages are summarized by the chat's own model; the model
+then receives the summary, placed at the top of the first kept message, and the recent messages word
+for word. The estimate is corrected by the last real token count (`token_count`, valid through
+`token_count_through`). SSE `summary`: `{ state: "running" }`, then `{ state: "done",
+throughMessageId, messages, before, after }` or `{ state: "failed", message }` (the turn goes on
+without it). If the model still refuses the request as too long: one summary, one retry, then the
+usual error. Original messages stay in the database and on screen. Editing, deleting or regenerating
+a summarized message drops the summaries that cover it; a fork copies those that fit.
+
+**Chat search** (`server/utils/chatSearch.js`): direct read of the database, no index; pages of 100
+messages, yields to the server every 15 ms, stops at `limit` results or when the client leaves.
+Tool output, attached files and reasoning are not searched.
 
 **Automatic title** (`server/utils/autoTitle.js`, Chat and Hector Code): a title
 request goes to the model **before** the first message, based on that message alone
@@ -469,6 +494,13 @@ Stream formats:
 - **LM Studio** `/v1/chat/completions`: OpenAI SSE, `choices[0].delta.content`,
   ending `data: [DONE]`. Compatible with llama.cpp server, LocalAI, vLLM…
 
+**Errors**: every provider error goes through `AiProviders/errors.js` (`ProviderError`: French
+message, `kind`, `status`, short `detail`). For a server run by the user (Ollama, LM Studio,
+llama.cpp, or an OpenAI-compatible server on this machine or a private network), `localErrors.js`
+supplies the message and the action that fits that server (start it, reload with a larger window,
+pull the model, free memory). JSON nested in an error is unwrapped, never shown. A context overflow
+always contains "context window": the Hector Code engine relies on it to compact and retry.
+
 ### Adding a provider
 1. Create `server/utils/AiProviders/<name>/index.js` (class extending `LLMProvider`).
 2. Register it in `server/utils/AiProviders/index.js` (`PROVIDERS`).
@@ -490,7 +522,8 @@ Stream formats:
   server), otherwise `~/.hectorllm`.
 - Tables: `projects` (id, name, **context**), `conversations` (with
   nullable `project_id`, `pinned`, `token_count`), `messages` (FK +
-  `ON DELETE CASCADE`), `settings` (key/value; config under `app_settings`).
+  `ON DELETE CASCADE`), `conversation_summaries` (summaries of the beginning of long chats, one row
+  per last summarized message, cascades with it), `settings` (key/value; config under `app_settings`).
 - Hector Code: `code_sessions` (folder, additional folders, provider/model,
   mode, todos, session rules, frozen system prompt, **`engine`**,
   `external_session_id` / `external_resume_at` for the Claude Code engine),
@@ -519,9 +552,13 @@ Stream formats:
   reply and no map tile is loaded.
 - The server started by the client lives in a `KILL_ON_JOB_CLOSE` Windows job: it does not
   outlive the client. Manifest: never administrator rights (`asInvoker`).
-- Server CORS: `origin: true` (local-only, without credentials).
-- Requests from a remote web origin are refused (`Origin` header); `/api/code`
-  additionally requires a local `Host` header (anti DNS rebinding).
+- **No web page talks to the server** (`server/utils/localOnly.js`, in front of every route, no
+  CORS): a non-local `Host` header (DNS rebinding), any `Origin` header, `null` and localhost
+  included (an HTML file opened from the disk, a sandboxed frame of a site), and any
+  cross-site `Sec-Fetch-Site` are refused. The only exception is the browser coming back from an
+  OAuth sign-in (`/api/connectors/oauth/callback`). The agents' gateway (port 3002) follows the
+  same rule. Until 0.2.6, a `null` origin was let through: opening a downloaded HTML file was
+  enough to run a command.
 - Hector Code: protected paths (`.git`, repository settings, HectorLLM
   data) always subject to confirmation outside the *Sans permissions* (No permissions) mode; a repository
   cannot grant itself rights (only its denials count); hooks only
@@ -563,7 +600,8 @@ ordinary Node** (the system one in development, the bundled `node.exe` in
 distribution): there is no more rebuilding for an Electron ABI.
 
 `npm run package` (script `client/scripts/package.ps1`):
-1. builds `HectorLLM.exe` in release;
+1. builds `HectorLLM.exe` in release, with the Visual C++ runtime inside (`crt-static`):
+   nothing to install on the user's PC;
 2. copies `server/` without its tests and installs the production dependencies there
    (`npm install --omit=dev --workspaces=false`, prebuild for the current Node);
 3. copies the current `node.exe` next to the executable (same ABI as the prebuild).
@@ -862,8 +900,8 @@ downloads; `client/chat/src/widgets/` natively draws the validated
 data. Maps are drawn locally (markers, route, scale) with a
 link to OpenStreetMap, without any remote tile. The HTML widget opens in the
 browser as a local file, with a CSP forbidding network, forms and
-navigation. Only images served by the local server are loaded. Remote web origins are
-refused by Express; the server must remain bound to the loopback interface.
+navigation. Only images served by the local server are loaded. Web pages are
+refused by Express (§8); the server must remain bound to the loopback interface.
 `tools/run_code.rs` draws a `run_code` call: collapsed code, output, result, duration, failure in
 French.
 
@@ -964,7 +1002,14 @@ resumed through `SendMessage`, can be isolated in a worktree), automatic compact
 context window (`utils/contextWindow.js`, the only cache of that size: 5 s for a server that
 sets it when loading the model, 10 min otherwise; read again after each reply, since the user
 can reload the model with another window; while it is unknown, nothing is summarized on an
-assumed one), overlong outputs saved to a file that the model
+assumed one; Ollama: `/api/ps` for a loaded model, otherwise `num_ctx` from its Modelfile, never
+the model's maximum, except for models hosted by Ollama; `utils/code/contextNeed.js` computes what a
+session needs before its first word, i.e. system prompt and tools: `minimum`, below which not even a
+first message fits, and `comfortable`, below which the conversation is summarized almost at once.
+Only numbers are kept in memory; the model's own token count and the tools really sent, MCP included,
+replace the estimate after a turn. Below `minimum` the engine neither prunes nor summarizes, so the
+conversation stays whole for the reloaded model, and an overflow becomes a French turn error that
+says how to reload the model; a nearly empty history is never summarized), overlong outputs saved to a file that the model
 can re-read (`output.js`), `<system-reminder>` reminders (plan mode, todos…). For
 small models, the decisive instructions are repeated at the decision point: a working
 reminder attached to every request ("small model" prompt, see §6), reminders in tool results
@@ -974,11 +1019,11 @@ restarts the model instead of stopping the turn. The system prompt (`prompt.js`)
 only guidance and practical information, without ethics rules. It exists in two
 versions, small and large model (§6, "Prompt version"): ≈ 32,000 characters for the
 first, ≈ 22,000 for the second, with all the tools (layout taken from Claude Code).
-With the tool definitions sent up front, this makes ≈ 31k estimated tokens for a small
-model on Windows (Bash and PowerShell) and ≈ 23k for a large one (measured on Dec. 18, 2026): a
-small model needs a window of 64k or more, because 31k exceed the compaction threshold
-of a 32k window (24,576 tokens) and the summary would be triggered on the very first turn. The
-end-to-end tests therefore simulate a 64k model.
+With the tool definitions sent up front, this makes ≈ 37k estimated tokens for a small
+model on Windows (Bash and PowerShell) and ≈ 28k for a large one by the server's
+estimate; the model's own count is lower, about 27k and 21k (Dec. 31, 2026). A small model needs a
+32k window to answer at all and 64k or more to work; the client says so above the input before
+anything is sent. The end-to-end tests therefore simulate a 64k model.
 
 **Tools** (`tools/`, Claude Code's names and behaviors):
 - files and search: `Read`, `Write`, `Edit` (one modification or a list of `edits`),
@@ -1104,7 +1149,7 @@ happens to a block (asked of the user, or refused where nobody can be asked), li
 | `GET /fs?path=` | folder browser (fallback for the native picker) |
 | `GET /commands` | "/" commands (built-in + `.hector/commands`) |
 | `GET/POST /sessions`, `GET/PATCH/DELETE /sessions/:id` | sessions (`engine` at creation; `scratch: true` instead of `root`: session without a folder, which works in `<data>/code-scratch/<id>`, created with it and deleted with it, never in the recent folders, `utils/code/scratch.js`); each session carries its live state: `busy` (a turn is running), `waiting` (`permission`, `question`, `plan` or `null`: a request awaiting the user), for the sidebar badges, and `scratch` (session without a folder, recognized by its path) |
-| `GET /sessions/:id/context` | `{ contextLength }` of the session's model, asked to its server each time; `null` while a server that loads its models on demand has not loaded this one. The client reads it again when it may have changed (`context_watch.rs`: model picked, return to the window, start and end of a reply), never continuously |
+| `GET /sessions/:id/context` | `{ contextLength, contextNeed }`: window of the session's model, asked to its server each time; `null` while a server that loads its models on demand has not loaded this one. The client reads it again when it may have changed (`context_watch.rs`: model picked, return to the window, start and end of a reply). `contextNeed` (`{ fixed, minimum, comfortable, advice }`, also in `GET /sessions/:id`) is what the session needs before its first word, `null` for Claude Code and when the window is only assumed (`context_notice.rs`), never continuously |
 | `GET /sessions/:id/events` | SSE stream of the turn |
 | `POST /sessions/:id/turn` | message, `!command`, `#note`, `/command`; `interrupt: true` cuts the running turn first (« Envoyer maintenant » (Send now)) |
 | `GET/POST/DELETE /sessions/:id/btw` | side questions ("/btw", `utils/code/btw.js`): list of the last 20 exchanges, question as an SSE stream (`start`, `token`, `done` or `error`; heartbeat every 15 s; closing the stream stops it), erasing. The session's model sees its system prompt, its history (running turn included, without the reply being written) and the previous exchanges; no tools; Claude Code's instruction for `/btw`. Nothing enters the conversation; one question at a time per session; `/clear` erases them; not yet for Claude Code sessions |
@@ -1362,6 +1407,15 @@ verification procedure: **`client/AGENTS.md`**.
   `server/` next to the executable or in the repository), without a console, in a **Windows
   job** that terminates it with the client — including the commands started by Hector
   Code — even in case of a crash. Port occupied by something else: a free port is chosen.
+- **Server memory**: the PC often runs a local model, so the server stays small.
+  - Heavy libraries that most sessions never use (cheerio, turndown, the MCP and Anthropic
+    SDKs) are loaded on first use (`utils/lazy.js`). Do not `require` one at the top of a file.
+  - The client starts Node with `--max-semi-space-size=4 --expose-gc`. Five seconds after the
+    last activity, `utils/idleMemory.js` collects once and gives the memory back to Windows,
+    never during a reply or a turn. The flag is given at launch: V8 does not support
+    changing it safely at run time.
+  - The list of sessions leaves out system prompts, and an opened session leaves out the
+    model's `history` (`listSessions`, `listShownMessages`): neither is displayed.
 - **Data**: unchanged (`~/.hectorllm` or `HECTOR_DATA_DIR`). Interface
   preferences (formerly `localStorage`): `%APPDATA%\HectorLLM\client.json`
   (`HECTOR_CLIENT_PREFS` for another file). Incident log:

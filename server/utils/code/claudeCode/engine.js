@@ -198,7 +198,7 @@ class ClaudeCodeTurn {
     this.timer = null
     const msg = this.messages.find((m) => m.id === this.assistantId)
     if (!msg) return
-    try { this.sessions.updateMessage(this.sessionId, this.assistantId, { blocks: msg.blocks || [], content: this.content, ...extra }) } catch { /* noop */ }
+    try { this.sessions.saveMessage(this.sessionId, this.assistantId, { blocks: msg.blocks || [], content: this.content, ...extra }) } catch { /* noop */ }
   }
 
   notice(level, text) {

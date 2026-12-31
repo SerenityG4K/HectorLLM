@@ -48,7 +48,8 @@ facultative comme `codeMcp`/`codeLsp` dans `server/app.js`).
   (l'ancienne est fermée). Fermeture du flux = hôte absent (le serveur repasse en headless
   pour les appels suivants ; les onglets de l'hôte sont oubliés).
 - Événements envoyés au client :
-  - `{ "type": "hello", "perSession": true, "sessions": ["…"] }` à l'ouverture : le serveur
+  - `{ "type": "hello", "perSession": true, "base": "…", "sessions": ["…"] }` à l'ouverture (`base` :
+    identité de la base ; les profils ne sont effacés que pour la leur) : le serveur
     sépare les navigateurs par session ; `sessions` = sessions Code existantes et
     navigateurs des discussions du Chat (`chat-<id>`) : le client efface les profils des
     autres, supprimées pendant que la fenêtre était fermée ;

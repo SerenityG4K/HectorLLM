@@ -42,6 +42,9 @@ after(() => {
 
 // --- Outillage de test -------------------------------------------------------------------
 
+/** Prompt court et outils de fichiers seulement : une petite fenêtre suffit à la partie fixe. */
+const lean = () => ({ prompt: { ...require('../utils/code/prompt'), buildSystemPrompt: async () => 'You are Hector Code.' }, toolModules: [filesMod.tools] })
+
 let providerCount = 0
 
 /**
@@ -964,7 +967,9 @@ test('compaction automatique à mi-tour avec une petite fenêtre : résumé, nou
   let compactionRequest = null
   const { result, events, provider, sessionId, assistantMessageId } = await run({
     root,
-    providerOptions: { contextLength: 8000 },
+    deps: lean(),
+    code: { compactThreshold: 0.35 },
+    providerOptions: { contextLength: 12000 },
     script: [
       { calls: [{ name: 'Read', args: { file_path: path.join(root, 'big.txt') } }] },
       ({ messages }) => {
@@ -994,21 +999,24 @@ test('compaction automatique à mi-tour avec une petite fenêtre : résumé, nou
   assert.deepEqual(replay[1], { role: 'assistant', content: 'Terminé après compaction.' })
 })
 
-test('fenêtre trop petite pour la partie fixe (prompt, outils) : un seul résumé par tour, pas de boucle', { skip: !hasFiles && 'tools/files.js absent' }, async () => {
-  const root = project({ 'a.txt': 'abc\n' })
-  // 3 000 jetons : le prompt système et les définitions d'outils dépassent déjà le seuil ;
-  // un résumé ne peut pas repasser dessous. Avant : un résumé à chaque étape, sans fin.
+test('fenêtre juste pour la partie fixe (prompt, outils) : un seul résumé par tour, pas de boucle', { skip: !hasFiles && 'tools/files.js absent' }, async () => {
+  const root = project({ 'a.txt': 'une ligne de texte\n'.repeat(600) })
+  // La partie fixe tient dans la fenêtre mais dépasse déjà le seuil : un résumé ne peut pas
+  // repasser dessous. Sans suspension : un résumé à chaque étape, sans fin.
   const summaryRequest = (messages) => /## Objective/.test(String(messages[1]?.content || ''))
+  const read = { calls: [{ name: 'Read', args: { file_path: path.join(root, 'a.txt') } }] }
   const { result, events, provider } = await run({
     root,
-    providerOptions: { contextLength: 3000 },
+    deps: lean(),
+    code: { compactThreshold: 0.05 },
+    providerOptions: { contextLength: 12000 },
     script: [
-      { calls: [{ name: 'Read', args: { file_path: path.join(root, 'a.txt') } }] },
+      read,
       ({ messages }) => {
         assert.ok(summaryRequest(messages), 'premier dépassement : un résumé')
         return { content: '<summary>\n1. Primary Request and Intent: lire a.txt\n8. Current Work: lecture faite\n</summary>' }
       },
-      { calls: [{ name: 'Read', args: { file_path: path.join(root, 'a.txt') } }] },
+      read,
       ({ messages }) => {
         assert.ok(!summaryRequest(messages), 'pas de second résumé dans le même tour')
         return { content: 'Fini.' }
@@ -1020,7 +1028,104 @@ test('fenêtre trop petite pour la partie fixe (prompt, outils) : un seul résum
   assert.equal(events.filter((e) => e.type === 'compact').length, 1, 'un seul message system/compact')
   const warns = events.filter((e) => e.type === 'notice' && e.level === 'warn' && /reste presque plein après le résumé/.test(e.text))
   assert.equal(warns.length, 1, 'un avertissement')
-  assert.match(warns[0].text, /sur 3\s000/)
+  assert.match(warns[0].text, /sur 12\s000/)
+})
+
+// --- Fenêtre trop petite pour les instructions et les outils ------------------------------
+
+const OVERFLOW = (n) => `Trying to keep the first 28345 tokens when context the overflows. However, the model is loaded with context length of only ${n} tokens`
+/** Refus d'un serveur, tel que les fournisseurs le traduisent. */
+const refuses = (n) => () => { throw Object.assign(new Error(`Contexte trop long pour « fake-model ». Raccourcissez la conversation. Détail : ${OVERFLOW(n)}`), { kind: 'context', detail: OVERFLOW(n) }) }
+/** Fournisseur chargé avec `size.now` jetons, relus à chaque demande. */
+const sized = (size, script) => Object.assign(fakeProvider(script), { loadsModels: true, contextTtl: 0, getContextLength: async () => size.now })
+
+test('modèle chargé trop petit : le refus du premier message dit quoi faire, sans résumé, au tour suivant non plus', async () => {
+  const root = project()
+  const provider = sized({ now: 8192 }, [refuses(8192), refuses(8192)])
+  const first = await run({ root, provider, text: 'Bonjour' })
+  assert.equal(first.result.status, 'error')
+  assert.match(first.result.error, /^Ce modèle est chargé avec 8k de contexte\. Hector Code en demande au moins \d+k : .*\d+k ou plus, puis renvoyez votre message\. Détail : Trying to keep/)
+  assert.doesNotMatch(first.result.error, /Raccourcissez/)
+  assert.equal(sessions.getMessage(first.sessionId, first.assistantMessageId).error, first.result.error, 'erreur gardée avec le tour')
+  const second = await run({ root, provider, sessionId: first.sessionId, text: 'Toujours là ?' })
+  assert.match(second.result.error, /^Ce modèle est chargé avec 8k/)
+  assert.equal(provider.calls.length, 2, 'aucun appel pour résumer un historique vide')
+  for (const { events } of [first, second]) assert.ok(!events.some((e) => e.type === 'compact' || /résumé automatique/.test(e.text || '')))
+})
+
+test('modèle rechargé trop petit avec une longue conversation : elle n’est pas résumée, et reprend entière une fois rechargé', async () => {
+  const root = project()
+  const long = Array.from({ length: 4000 }, (_, i) => `Ligne ${i} du rapport.`).join('\n')
+  const size = { now: 131072 }
+  const provider = sized(size, [{ content: long }, refuses(8192), { content: 'Suite.' }])
+  const { sessionId } = await run({ root, provider })
+  size.now = 8192
+  const refused = await run({ root, provider, sessionId, text: 'Et ensuite ?' })
+  assert.match(refused.result.error, /^Ce modèle est chargé avec 8k/)
+  assert.ok(!sessions.listMessages(sessionId).some((m) => m.kind === 'compact'))
+  size.now = 131072
+  const resumed = await run({ root, provider, sessionId, text: 'Et maintenant ?' })
+  assert.equal(resumed.result.status, 'completed', resumed.result.error)
+  assert.ok(provider.calls[2].messages.some((m) => textOf(m.content).includes('Ligne 3999 du rapport.')), 'conversation intacte')
+})
+
+test('fenêtre juste ou inconnue, refus dès les premiers mots : la consigne d’Hector Code ; conversation longue : un résumé', async () => {
+  const root = project()
+  const tight = await run({ root, provider: sized({ now: 40960 }, [refuses(40960)]), text: 'Bonjour' })
+  assert.match(tight.result.error, /^Le contexte de ce modèle \(40k\) est trop petit pour Hector Code : /)
+  const silent = await run({ root, provider: sized({ now: null }, [refuses(8192)]), text: 'Bonjour' })
+  assert.match(silent.result.error, /^Le contexte de ce modèle est trop petit pour Hector Code : /)
+  // Fenêtre large : le dépassement vient de la conversation, l'erreur du fournisseur convient.
+  const large = await run({ root, provider: sized({ now: 131072 }, [refuses(131072)]), text: 'mot '.repeat(90000) })
+  assert.match(large.result.error, /^Contexte trop long pour « fake-model »/)
+})
+
+test('modèle qui répond malgré une fenêtre trop petite (début coupé en silence) : un avertissement par tour, aucun résumé', { skip: !hasFiles && 'tools/files.js absent' }, async () => {
+  const root = project({ 'a.txt': 'abc\n' })
+  const read = { calls: [{ name: 'Read', args: { file_path: path.join(root, 'a.txt') } }] }
+  const { result, events, provider } = await run({ root, provider: sized({ now: 4096 }, [read, read, { content: 'Fini.' }]) })
+  assert.equal(result.status, 'completed', result.error)
+  assert.equal(provider.calls.length, 3)
+  const warns = events.filter((e) => e.type === 'notice' && e.level === 'warn')
+  assert.deepEqual(warns.map((e) => /^Ce modèle est chargé avec 4k de contexte\. .*\d+k ou plus\.$/.test(e.text)), [true])
+})
+
+test('contextNeed : estimation avant le premier tour, puis outils et compte réels de la session ; conseil propre à chaque serveur', async () => {
+  const need = require('../utils/code/contextNeed')
+  const root = project({ 'HECTOR.md': 'Réponds en français.\n' })
+  const settings = settingsWith()
+  const info = { type: 'lmstudio', label: 'LM Studio', isLocal: true }
+  const provider = fakeProvider([{ content: 'Bonjour.' }])
+  const ask = (id) => need.forSession(sessions.getSession(id), { settings, provider, info, model: 'fake-model' })
+  const id = `besoin-${++seq}`
+  sessions.createSession({ id, root, mode: 'default', providerId: 'fake', model: 'fake-model' })
+  const before = await ask(id)
+  assert.ok(before.fixed > 15000 && before.fixed < before.minimum && before.minimum < before.comfortable, JSON.stringify(before))
+  assert.equal(before.minimum % 4096, 0)
+  assert.match(before.advice, /^rechargez-le dans LM Studio avec \d+k ou plus$/)
+  // Instructions du projet ajoutées : relues sans attendre.
+  fs.writeFileSync(path.join(root, 'HECTOR.md'), 'Une consigne du projet.\n'.repeat(1000))
+  const bigger = await ask(id)
+  assert.ok(bigger.fixed > before.fixed + 4000, `${before.fixed} → ${bigger.fixed}`)
+
+  // Après un tour : le compte du modèle remplace la part supposée de l'estimation.
+  provider.streamChat = async ({ messages, tools, onToken, onUsage }) => {
+    onToken('Bonjour.')
+    const estimated = context.estimateTokens(messages) + context.estimateTokens(JSON.stringify(tools))
+    onUsage({ promptTokens: Math.round(estimated * 0.9), completionTokens: 5, totalTokens: Math.round(estimated * 0.9) + 5 })
+    return { toolCalls: [] }
+  }
+  const { result } = await run({ root, provider, sessionId: id })
+  assert.equal(result.status, 'completed', result.error)
+  const after = await ask(id)
+  const real = context.estimateTokens(sessions.getSession(id).systemPrompt) * 0.9
+  assert.ok(after.fixed > real && after.fixed > bigger.fixed * 1.1, `${bigger.fixed} → ${after.fixed}`)
+
+  const advice = (type, isLocal = true) => need.needOf(27000, { type, isLocal }).advice
+  assert.match(advice('ollama'), /Ollama .*OLLAMA_CONTEXT_LENGTH=65536/)
+  assert.match(advice('llamacpp'), /^relancez llama-server avec 64k ou plus \(-c 65536\)$/)
+  assert.match(advice('openai-compatible', false), /^choisissez un modèle qui en offre 64k ou plus$/)
+  assert.match(need.needOf(60000, info).advice, /128k ou plus$/)
 })
 
 test('repli texte : appels <tool_call> JSON et Qwen XML exécutés, masqués dans le flux', { skip: !hasFiles && 'tools/files.js absent' }, async () => {
@@ -1748,14 +1853,14 @@ test('décision de l’utilisateur gardée sur le bloc : qui, choix, règle, mod
 test('compaction avant le tour : le résumé précède la nouvelle demande, qui reste intacte', async () => {
   const root = project()
   // Longue réponse variée (une suite d'un même caractère serait coupée comme sortie dégénérée, n° 52).
-  const long = Array.from({ length: 2500 }, (_, i) => `Ligne ${i} du rapport.`).join('\n')
+  const long = Array.from({ length: 4000 }, (_, i) => `Ligne ${i} du rapport.`).join('\n')
   const first = await run({ root, script: [{ content: long }] })
   assert.equal(first.result.status, 'completed', first.result.error)
   const second = await run({
     root,
     sessionId: first.sessionId,
     text: 'Nouvelle demande',
-    providerOptions: { contextLength: 9000 },
+    providerOptions: { contextLength: 40960 },
     script: [{ content: '<summary>Avant : une longue réponse.</summary>' }, { content: 'Suite.' }],
   })
   assert.equal(second.result.status, 'completed', second.result.error)

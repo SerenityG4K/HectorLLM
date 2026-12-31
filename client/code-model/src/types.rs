@@ -356,6 +356,28 @@ pub struct Usage {
     pub total_tokens: Option<i64>,
 }
 
+/// Fenêtre de contexte que demande une session Hector avant son premier mot : ses instructions et
+/// ses outils partent à chaque appel du modèle (`server/utils/code/contextNeed.js`).
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct ContextNeed {
+    /// Jetons pris par les instructions et les outils.
+    pub fixed: i64,
+    /// En dessous, même un premier message ne tient pas.
+    pub minimum: i64,
+    /// En dessous, la conversation est résumée presque aussitôt.
+    pub comfortable: i64,
+    /// Quoi faire dans le serveur du modèle (suite d'une phrase).
+    pub advice: String,
+}
+
+impl ContextNeed {
+    /// None si le serveur ne le donne pas (Claude Code, fenêtre supposée, ancien serveur).
+    pub fn from_value(v: &Value) -> Option<ContextNeed> {
+        let m = v.as_object()?;
+        Some(ContextNeed { fixed: int_field(m, "fixed")?, minimum: int_field(m, "minimum")?, comfortable: int_field(m, "comfortable")?, advice: str_nonempty(m, "advice")? })
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Messages et blocs
 
